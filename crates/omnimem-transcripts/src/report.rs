@@ -247,14 +247,14 @@ mod tests {
     #[test]
     fn a_report_that_is_not_one_is_refused_without_quoting_it() {
         assert!(from_report(Client::Lumo, None, None, None, &[]).is_err());
-        let secret = "s3cr3t-in-the-wrong-place";
+        let planted = "something-in-the-wrong-place";
         for bad in [
-            json!([secret]),
-            json!({"text": secret}),
-            json!({"role": secret, "text": "x"}),
+            json!([planted]),
+            json!({"text": planted}),
+            json!({"role": planted, "text": "x"}),
         ] {
             let error = from_report(Client::Lumo, None, None, None, &[bad]).unwrap_err();
-            assert!(!error.to_string().contains(secret));
+            assert!(!error.to_string().contains(planted));
         }
         let many = vec![json!({"role": "user", "text": "x"}); MAX_REPORTED_TURNS + 1];
         assert!(from_report(Client::Lumo, None, None, None, &many).is_err());
