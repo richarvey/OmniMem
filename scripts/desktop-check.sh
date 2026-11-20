@@ -25,6 +25,9 @@ checks='
     cargo test --locked -p omnimem-desktop
     cargo build --locked -p omnimem --features desktop
     dbus-run-session -- xvfb-run --auto-servernum /cache/target/debug/omnimem desktop --smoke-test
+    # And as the app sees itself inside the Flatpak, where its menu offers
+    # less: the Flatpak build runs this too, but only at the end of a long job.
+    FLATPAK_ID=com.squarecows.OmniMem dbus-run-session -- xvfb-run --auto-servernum /cache/target/debug/omnimem desktop --smoke-test
 '
 case "${1:-}" in
     "") ;;

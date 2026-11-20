@@ -511,12 +511,24 @@ impl LogsMenu {
                 .unwrap_or_default()
         };
         let claude = menu_of(self, Source::ClaudeCode);
-        if claude.len() != 4
-            || claude[0] != "Read now"
-            || claude[1] != "Read after each session"
-            || !claude[2].starts_with("Keep Claude Code's sessions for a year")
-            || claude[3] != "Leave it at 30 days"
-        {
+        // The offer to keep sessions longer is never made inside the
+        // Flatpak, which can only read Claude Code's folder.
+        let offer: &[&str] = if self.in_flatpak {
+            &[]
+        } else {
+            &[
+                "Keep Claude Code's sessions for a year",
+                "Leave it at 30 days",
+            ]
+        };
+        let as_expected = claude.len() == 2 + offer.len()
+            && claude[0] == "Read now"
+            && claude[1] == "Read after each session"
+            && claude[2..]
+                .iter()
+                .zip(offer)
+                .all(|(item, start)| item.starts_with(start));
+        if !as_expected {
             return Err(format!("Claude Code's menu holds {claude:?}"));
         }
         let ticked = self
