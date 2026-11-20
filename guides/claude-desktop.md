@@ -120,6 +120,19 @@ If OmniMem runs on another machine, point the bridge at that URL:
 
 See [remote access](../docs/remote-access.md) for reverse proxies, tunnels and OAuth.
 
+## Session logs
+
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). Claude Desktop keeps no transcript on your machine that OmniMem can rely on. (Claude Code sessions started from the desktop app are different: they land with Claude Code's other transcripts and are read from there.) So the agent sends the session itself, with the `submit_session_log` tool. Add this to your profile preferences, or a project's instructions:
+
+```
+At the end of a session, or when I ask, call OmniMem's submit_session_log with
+client "claude-desktop" and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.
+```
+
+OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+
 ## Verifying the connection
 
 After restarting Claude Desktop, start a new conversation and ask:

@@ -127,6 +127,19 @@ Refresh tokens rotate every time they're used, but the old one doesn't die the i
 
 Clients, codes and tokens are kept in OmniMem's database, so restarting OmniMem doesn't sign claude.ai out. Codes and tokens are stored only as SHA-256 hashes, so a copy of the database has nothing in it a client could use.
 
+## Session logs
+
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). claude.ai keeps its conversations on Anthropic's servers, where OmniMem can't read them. So the agent sends the session itself, with the `submit_session_log` tool. Add this to your claude.ai profile preferences, or a project's instructions:
+
+```
+At the end of a session, or when I ask, call OmniMem's submit_session_log with
+client "claude-ai" and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.
+```
+
+OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+
 ## OAuth and access tokens together
 
 Switching on OAuth doesn't break your local setup. If `MCP_AUTH_TOKEN` is set too, `/mcp` accepts either:

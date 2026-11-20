@@ -19,6 +19,7 @@ mod classify;
 mod claude_code;
 mod jsonl;
 mod model;
+mod report;
 mod scrub;
 mod text;
 
@@ -29,6 +30,7 @@ pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
 };
+pub use report::{MAX_REPORTED_TURNS, from_report, kind_from_name};
 pub use scrub::{INPUT_SUMMARY_CHARS, OUTPUT_EXCERPT_CHARS, scrub};
 
 /// Every adapter there is, in the order they are asked about a file.

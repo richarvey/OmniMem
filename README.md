@@ -198,7 +198,7 @@ The tools, the vectors and your compiled skills behave as they did, so nothing n
 | [Configuration](docs/configuration.md) | Every setting, for the desktop app and headless installs |
 | [Features in depth](docs/features.md) | Lifecycle, graveyard, experience scoring, dedup, contradictions, briefing |
 | [The skill compiler](docs/skill-compiler.md) | Compiling experience into loadable skills |
-| [MCP tool reference](docs/mcp-tools.md) | All 49 tools |
+| [MCP tool reference](docs/mcp-tools.md) | All 50 tools |
 | [RSS and knowledge](docs/rss-knowledge.md) | Passive knowledge ingestion and promotion |
 | [Multiple machines](docs/remote-access.md) | Reverse proxies, OAuth 2.1 for claude.ai, troubleshooting |
 | [Settings panel](docs/settings-panel.md) | The desktop app's window, page by page |

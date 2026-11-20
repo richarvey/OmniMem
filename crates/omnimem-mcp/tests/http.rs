@@ -261,6 +261,109 @@ async fn a_tool_call_is_attributed_to_the_client_that_made_it() {
     shutdown.cancel();
 }
 
+/// Planted in a submitted turn. In pieces so the repository's own secret
+/// scan passes this file; made up, never live.
+const CANARY: &str = concat!("ghp_", "Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L");
+
+#[tokio::test]
+async fn an_agent_can_report_its_own_session_and_a_secret_in_it_goes_no_further() {
+    let engine = Arc::new(Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Words),
+        EngineConfig {
+            audit_log: omnimem_engine::AuditLevel::Full,
+            ..EngineConfig::default()
+        },
+    ));
+    let (base, shutdown) = start_engine(engine.clone(), None, Vec::new()).await;
+    let mut s = session(&base, None);
+    s.initialise().await;
+    let tools = s.rpc("tools/list", json!({})).await;
+    let listed = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(listed.len(), 50, "the 50th tool");
+    let tool = listed
+        .iter()
+        .find(|t| t["name"] == "submit_session_log")
+        .expect("it is listed");
+    assert!(tool["inputSchema"]["properties"]["turns"].is_object());
+
+    let report = json!({
+        "client": "claude-ai",
+        "model": "claude-opus-5-5",
+        "project": "tide-tables",
+        "turns": [
+            {"role": "user", "text": format!("Deploy it. The token is {CANARY}.")},
+            {"role": "assistant", "text": "Deploying.", "tool": "run_command", "input": format!("flyctl deploy --access-token {CANARY}"),
+             "output": format!("Error: 503 from the registry (token {CANARY})"), "outcome": "error", "exit_code": 1},
+            {"role": "assistant", "text": "The registry is refusing the push."},
+        ],
+    });
+    let (is_error, done) = s.call("submit_session_log", report.clone()).await;
+    assert!(!is_error, "{done}");
+    assert_eq!(done["status"], "recorded");
+    assert_eq!(done["turns"], 3);
+    assert!(done["redacted"].as_u64().unwrap() >= 3);
+    assert_eq!(
+        done["signals"], 2,
+        "the failure, and that the session ended on it"
+    );
+    assert!(
+        !done.to_string().contains(CANARY),
+        "the answer echoed a secret"
+    );
+
+    // Recorded as the agent's own account, which counts half.
+    let session_id = done["session_id"].as_str().unwrap();
+    let recorded = engine
+        .store()
+        .transcript_session_lookup("claude-ai", session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (recorded.origin, recorded.project.as_str()),
+        (omnimem_store::Origin::AgentReported, "tide-tables")
+    );
+    assert_eq!(recorded.models, ["claude-opus-5-5"]);
+
+    // The same report again is the same session.
+    let (_, again) = s.call("submit_session_log", report).await;
+    assert_eq!(again["status"], "already_recorded");
+    assert_eq!(engine.store().transcript_session_count().unwrap(), 1);
+
+    // Nothing the store holds has the secret in it, the audit log at its
+    // fullest included.
+    let dump = engine.store().dump().unwrap();
+    let all = format!(
+        "{}{}{}",
+        serde_json::to_string(&dump.data).unwrap(),
+        serde_json::to_string(&dump.daydream).unwrap(),
+        serde_json::to_string(&engine.store().export_audit().unwrap()).unwrap()
+    );
+    assert!(
+        !all.contains(CANARY) && !all.contains(&CANARY[8..24]),
+        "a submitted secret reached the store"
+    );
+    assert!(all.contains("[redacted:"));
+
+    // What isn't a report is refused, without repeating it.
+    let (bad, message) = s
+        .call(
+            "submit_session_log",
+            json!({"client": "netscape", "turns": [{"role": "user", "text": CANARY}]}),
+        )
+        .await;
+    assert!(bad);
+    assert!(
+        message.to_string().contains("client must be one of")
+            && !message.to_string().contains(CANARY)
+    );
+    let (empty, _) = s
+        .call("submit_session_log", json!({"client": "lumo", "turns": []}))
+        .await;
+    assert!(empty);
+    shutdown.cancel();
+}
+
 #[tokio::test]
 async fn a_bearer_token_is_required_when_configured() {
     let (base, shutdown) = start(Some("s3cret")).await;

@@ -61,6 +61,19 @@ Once it's configured, the tools are available in Duo's agentic chat:
 - "Remember this architectural decision in OmniMem"
 - "Check whether we've tried this approach before"
 
+## Session logs
+
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). GitLab Duo's conversations live on GitLab's servers, expire after 30 days of inactivity, and can't be exported. So the agent sends the session itself, with the `submit_session_log` tool. Add this to your Duo custom rules (`.gitlab/duo/chat-rules.md`, or your user-level rules):
+
+```
+At the end of a session, or when I ask, call OmniMem's submit_session_log with
+client "gitlab-duo" and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.
+```
+
+OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+
 ## Verifying the connection
 
 In the GitLab Duo chat panel, ask:

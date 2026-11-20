@@ -71,6 +71,19 @@ If Lumo asks before it calls a tool, the read-only ones are safe to allow: `reca
 
 Access tokens last an hour and Lumo refreshes them itself. After 30 days (`OAUTH_REFRESH_MAX_DAYS`, at most 90) you sign in again.
 
+## Session logs
+
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). Lumo's conversations are encrypted on Proton's servers and there is no export, which is the point of Lumo. Sending a session this way keeps to that: only what the agent chooses to send ever leaves, and it goes to your own OmniMem. So the agent sends the session itself, with the `submit_session_log` tool. Add this to your Lumo personalisation instructions:
+
+```
+At the end of a session, or when I ask, call OmniMem's submit_session_log with
+client "lumo" and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.
+```
+
+OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+
 ## Troubleshooting
 
 Watch OmniMem's log while you add the server. It logs every OAuth request, so you can see how far Lumo got:

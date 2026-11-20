@@ -1,6 +1,6 @@
 # MCP Tool Reference
 
-All 49 tools, grouped by what they're for. The names, parameters and defaults of the 48 that came from 6.x are what 6.x sent, plus a few optional parameters, so an agent that knew OmniMem 6 knows OmniMem 7. `end_validity` is the one new tool. The descriptions are shorter: the `Args:` blocks repeated the schema the client already has, and the longer guidance moved to `docs/agent-guide.md`.
+All 50 tools, grouped by what they're for. The names, parameters and defaults of the 48 that came from 6.x are what 6.x sent, plus a few optional parameters, so an agent that knew OmniMem 6 knows OmniMem 7. Two are new: `end_validity` (7.0.12) and `submit_session_log` (7.2). The descriptions are shorter: the `Args:` blocks repeated the schema the client already has, and the longer guidance moved to `docs/agent-guide.md`.
 
 You don't have to teach your agent any of this. The server sends its operating instructions in the MCP `instructions` field on connect, and each tool carries its own description, so agents pick most of it up by themselves. This page is for you.
 
@@ -78,6 +78,7 @@ Extracted facts follow their source in both cases, and neither touches `updated_
 
 | Tool | What it does |
 |---|---|
+| `submit_session_log(client, turns, model?, project?, session_id?)` | Report this session to OmniMem, for a client that keeps no log OmniMem can read: claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo, Open Design. `client` is its id (`claude-ai`, `le-chat`, `lumo`...). Each turn is `{role, text}` with `role` one of `user`, `assistant`, `system` or `tool`; a turn that used a tool adds `tool` (its name) and may add `input`, `output`, `outcome` (`ok` or `error`) and `exit_code`. At most 2,000 turns. Secrets are taken out on arrival, an index is kept and not the conversation, and the session is recorded as the agent's own account, which counts half towards a suggestion. It returns counts only: `status` (`recorded` or `already_recorded`), `session_id`, `turns`, `redacted`, `signals` and `held_for_review`. It stores no memory: `remember()` is still how to remember something now. Refused while `DAYDREAM=off`. New in 7.2 ([daydream](daydream.md)) |
 | `memory_audit(project?, namespace?, include_archived?, limit?, offset?)` | Counts by state for the whole store and by `trust`, plus a paginated list (100 by default, 500 at most) with each memory's trust |
 | `explain_memory(key)` | Full metadata for one memory, licence and provenance included, and since 7.0.12 its `valid_from`, `valid_to`, `recorded_at` and `retired_at` ([bi-temporal memory](bitemporal.md)) |
 | `why_did_you_mention(query)` | Search the recall logs to see why something surfaced |

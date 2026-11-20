@@ -152,6 +152,8 @@ pub const MEMORY_AUDIT: &str = r"Summary of all memories grouped by state. Usefu
 
 pub const END_VALIDITY: &str = r"Record that a memory stopped being true, when nothing replaces it ('we stopped using Traefik'). valid_to defaults to now. The memory stays believed and recallable, ranked lower and carrying its valid_to; recall with valid_at still finds it for the time it held. When a newer memory replaces it, propose check_contradictions(mode='resolve', outcome='supersedes') instead.";
 
+pub const SUBMIT_SESSION_LOG: &str = r"Report this session to OmniMem, for a client that keeps no log OmniMem can read (claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo). Call it at the end of a session, or when the person asks, with the turns as they happened: what was asked, what you did, each tool you used and whether it worked. Secrets are removed on arrival and nothing is stored but an index and what the session shows went wrong or was put right. It stores no memory by itself: use remember() for what should be remembered now.";
+
 pub const WHY_DID_YOU_MENTION: &str = r"Explain why a topic surfaced by searching recall logs.";
 
 pub const EXPLAIN_MEMORY: &str = r"Return full metadata for a memory key.";

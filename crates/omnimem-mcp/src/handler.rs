@@ -26,8 +26,8 @@ use crate::args::{
     FindSkills, Forget, GetSkill, Key, KeyOrQuery, ListProjects, LogAbandoned, MemoryAudit, NoArgs,
     OptionalProject, ProjectName, PromoteKnowledge, Query, Recall, RecallDetail, RecallIndex,
     RecentKnowledge, RecordExperience, Reindex, Remember, RememberDocument, RestoreFromFile, Retag,
-    RetireArg, SetLicence, SetProjectContext, SetProvenance, SuppressTopic, Topic,
-    UpdateProjectState,
+    RetireArg, SetLicence, SetProjectContext, SetProvenance, SubmitSessionLog, SuppressTopic,
+    Topic, UpdateProjectState,
 };
 use crate::descriptions as d;
 
@@ -149,6 +149,11 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         Tool::new("explain_memory", d::EXPLAIN_MEMORY, schema::<Key>()),
         Tool::new("end_validity", d::END_VALIDITY, schema::<EndValidity>()),
+        Tool::new(
+            "submit_session_log",
+            d::SUBMIT_SESSION_LOG,
+            schema::<SubmitSessionLog>(),
+        ),
         Tool::new("reindex", d::REINDEX, schema::<Reindex>()),
         Tool::new("set_licence", d::SET_LICENCE, schema::<SetLicence>()),
         Tool::new(
@@ -386,6 +391,26 @@ fn dispatch(engine: &Engine, name: &str, args: Value) -> Result<Value, CallError
         "end_validity" => {
             let a: EndValidity = parse(args)?;
             e.end_validity(&a.key, a.valid_to.as_deref(), a.reason.as_deref())?
+        }
+        "submit_session_log" => {
+            let a: SubmitSessionLog = parse(args)?;
+            let turns: Vec<Value> = a
+                .turns
+                .into_iter()
+                .map(|t| {
+                    json!({
+                        "role": t.role, "text": t.text, "tool": t.tool, "input": t.input,
+                        "output": t.output, "outcome": t.outcome, "exit_code": t.exit_code,
+                    })
+                })
+                .collect();
+            e.submit_session_log(
+                &a.client,
+                a.session_id.as_deref(),
+                a.model.as_deref(),
+                a.project.as_deref(),
+                &turns,
+            )?
         }
         "explain_memory" => e.explain_memory(&parse::<Key>(args)?.key)?,
         "reindex" => e.reindex(parse::<Reindex>(args)?.namespace.as_deref())?,
@@ -872,7 +897,7 @@ mod tests {
     #[test]
     fn every_listed_tool_dispatches() {
         let names: Vec<String> = tools().iter().map(|t| t.name.to_string()).collect();
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), 50);
         for name in names {
             let schema = tools()
                 .into_iter()

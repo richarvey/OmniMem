@@ -184,6 +184,50 @@ pub struct EndValidity {
     pub reason: Option<String>,
 }
 
+/// One turn of a reported session.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SessionTurn {
+    /// user, assistant, system or tool.
+    pub role: String,
+    /// What was said.
+    #[serde(default)]
+    pub text: String,
+    /// The tool this turn used, if it used one.
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// What the tool was asked: the command, the path, the query.
+    #[serde(default)]
+    pub input: Option<String>,
+    /// What came back, or its first part.
+    #[serde(default)]
+    pub output: Option<String>,
+    /// ok or error.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct SubmitSessionLog {
+    /// Which client this is: claude-ai, claude-desktop, le-chat, lumo,
+    /// gitlab-duo, open-design, or another OmniMem has a guide for.
+    pub client: String,
+    /// The session's turns, in the order they happened.
+    pub turns: Vec<SessionTurn>,
+    /// The model that ran the session.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The client's own id for the session, if it has one. Without it the
+    /// same report sent twice is still one session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct KeyOrQuery {

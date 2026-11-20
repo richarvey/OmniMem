@@ -123,6 +123,19 @@ Open Design                  OmniMem
 
 Because it's a public client, OmniMem neither issues nor asks for a `client_secret`. The `code_verifier` is what proves the token request came from whoever started the flow. Access tokens last an hour and refresh automatically; a refresh chain lasts 30 days by default (`OAUTH_REFRESH_MAX_DAYS`), with the same rotation grace window claude.ai relies on.
 
+## Session logs
+
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). Open Design keeps its chats in a database of its own, which OmniMem doesn't read yet. So the agent sends the session itself, with the `submit_session_log` tool. Add this to the instructions you give your Open Design agent:
+
+```
+At the end of a session, or when I ask, call OmniMem's submit_session_log with
+client "open-design" and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.
+```
+
+OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+
 ## OAuth and access tokens together
 
 If you also set `MCP_AUTH_TOKEN`, local clients like Claude Code keep using the access token while Open Design uses OAuth. `/mcp` accepts either.

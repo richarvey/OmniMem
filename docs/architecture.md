@@ -52,7 +52,7 @@ The other commands are for moving data and poking at a store: `import` (a 6.x ba
 | `omnimem-store` | SQLite schema and migrations, the in-memory vector matrix, filtered exact k-NN, backup import and export, the OAuth tables |
 | `omnimem-engine` | The recall pipeline, dedup, contradictions, lifecycle, experience, projects and domains, lineage, chunking, dates, the skill compiler, scan and transfer, maintenance, enrichment |
 | `omnimem-llm` | The Anthropic Messages client, with retries |
-| `omnimem-mcp` | The 49 tools and their descriptions, the instructions, bearer and OAuth 2.1 auth, the Host and Origin guard |
+| `omnimem-mcp` | The 50 tools and their descriptions, the instructions, bearer and OAuth 2.1 auth, the Host and Origin guard |
 | `omnimem-rss` | Feed fetching and parsing, summary and digest modes, the licence gate, the scheduler |
 | `omnimem-settings` | The settings panel's pages, rendered in-process. No HTTP routes |
 | `omnimem-app` | What the server and the desktop app share: opening the engine, running the services, the data folder, the single-instance lock |

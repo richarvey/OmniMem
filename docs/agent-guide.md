@@ -204,6 +204,26 @@ At the end of every session, without exception:
 
 -----
 
+### Reporting the session (clients with no log)
+
+Claude Code, Codex, Cursor and the other coding clients keep a log of each session that OmniMem can read for itself. A chat client (claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo) doesn't. There, when the person has asked for it, call `submit_session_log` at the end of the session:
+
+```
+submit_session_log(
+  client="claude-ai",
+  model="<the model you are>",
+  project="<project>",
+  turns=[
+    {"role": "user", "text": "what was asked"},
+    {"role": "assistant", "text": "what you said", "tool": "the tool's name",
+     "input": "what you asked it", "output": "what came back", "outcome": "error", "exit_code": 1},
+    ...
+  ]
+)
+```
+
+Report it as it happened, failures included: a session where everything is said to have worked teaches nothing. Do not leave out a tool call because it failed, and do not tidy up what the person said. Secrets are removed on arrival, so there is no need to redact, and no reason to summarise. It stores no memory and replaces nothing above: keep calling `remember()` and `record_experience()` as you go.
+
 ### Key Principles
 
 - **Prefer `deprioritise` over `forget`** — humans usually mean "stop surfacing this" not "destroy this forever"

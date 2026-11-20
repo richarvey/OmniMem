@@ -504,6 +504,60 @@ impl Engine {
         Ok(out)
     }
 
+    /// Record a session an agent reported itself (`submit_session_log`).
+    ///
+    /// It goes through the gate on arrival like any other log, is recorded
+    /// as agent-reported (which counts half towards a suggestion, since the
+    /// model chose what to say), and the detectors run over it. The answer
+    /// is counts only: nothing that was sent is echoed back.
+    pub fn submit_session_log(
+        &self,
+        client: &str,
+        session_id: Option<&str>,
+        model: Option<&str>,
+        project: Option<&str>,
+        turns: &[Value],
+    ) -> Result<Value> {
+        self.daydream_allowed()?;
+        let known = Client::parse(client).ok_or_else(|| {
+            let ids: Vec<&str> = Client::ALL.iter().map(|c| c.id()).collect();
+            invalid(format!("client must be one of: {}", ids.join(", ")))
+        })?;
+        if !self.log_source_allowed(known) {
+            return Err(invalid(format!(
+                "session logs from {} aren't being read (DAYDREAM_SOURCES leaves it out)",
+                known.label()
+            )));
+        }
+        let gate = self.scrub_gate()?;
+        let lexicon = Lexicon::from_env();
+        let raw = omnimem_transcripts::from_report(known, session_id, model, None, turns)
+            .map_err(|e| invalid(e.to_string()))?;
+        let sha256 = raw.source.sha256.clone();
+        let (session, report) = scrub(raw, &gate, 0, project);
+        let shown_id = session.id.clone();
+        let turns_read = session.turns.len();
+        let mut out = LogImport::default();
+        self.record_session(
+            session,
+            &report,
+            Origin::AgentReported,
+            false,
+            &sha256,
+            &gate,
+            &lexicon,
+            &mut out,
+        )?;
+        Ok(json!({
+            "status": if out.sessions_unchanged > 0 { "already_recorded" } else { "recorded" },
+            "session_id": shown_id.as_str(),
+            "turns": turns_read,
+            "redacted": report.total(),
+            "signals": out.signals,
+            "held_for_review": report.quarantined,
+        }))
+    }
+
     /// Read a log file, or every session file under a folder.
     pub fn import_log_path(&self, path: &Path, options: &ImportOptions<'_>) -> Result<LogImport> {
         self.daydream_allowed()?;
