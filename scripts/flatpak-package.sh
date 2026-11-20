@@ -100,6 +100,41 @@ docker run --rm --privileged \
             flatpak install --user -y --noninteractive --reinstall \"/dist/\$BUNDLE\" >/dev/null
             timeout 300 xvfb-run --auto-servernum \
                 flatpak run --command=omnimem \"\$app\" desktop --smoke-test
+
+            # Daydream finds session logs from inside the sandbox, through
+            # the read-only folders the manifest asks for: a made-up Claude
+            # Code session under the home folder, and a made-up OpenCode
+            # store under the data folder, which the sandbox sees under its
+            # own. Then one is read through the scrub gate. The folders belong
+            # to this test and are taken away again whatever happens.
+            fixtures=crates/omnimem-transcripts/tests/fixtures
+            planted=\"\$HOME/.claude \$HOME/.local/share/opencode\"
+            for folder in \$planted; do
+                if [ -e \"\$folder\" ]; then
+                    echo \"\$folder is already there, and this test will not use it\" >&2
+                    exit 1
+                fi
+            done
+            trap \"rm -rf \$planted\" EXIT
+            mkdir -p \"\$HOME/.claude\" \"\$HOME/.local/share\"
+            cp -r \"\$fixtures/claude-code/projects\" \"\$HOME/.claude/projects\"
+            cp -r \"\$fixtures/opencode/legacy-json\" \"\$HOME/.local/share/opencode\"
+            # (grep reads to the end here, not -q: under pipefail a grep that
+            # stops at its first match can fail the command feeding it.)
+            sources=\$(flatpak run --command=omnimem \"\$app\" logs sources)
+            echo \"\$sources\" | grep -A1 \"^claude-code\" | grep \"\.claude/projects  ([1-9][0-9]* logs\\?)\" >/dev/null \
+                || { echo \"the sandbox did not find the Claude Code sessions:\"; echo \"\$sources\"; exit 1; } >&2
+            echo \"\$sources\" | grep -A1 \"^opencode\" | grep \"opencode  ([1-9][0-9]* logs\\?)\" >/dev/null \
+                || { echo \"the sandbox did not find the OpenCode store:\"; echo \"\$sources\"; exit 1; } >&2
+            scanned=\$(flatpak run --command=omnimem \"\$app\" logs scan --client claude-code \"\$HOME/.claude/projects\")
+            echo \"\$scanned\" | grep \"[1-9][0-9]* sessions\\?\" >/dev/null \
+                || { echo \"the sandbox could not read a session it found:\"; echo \"\$scanned\"; exit 1; } >&2
+            # And it can only read them: nothing can be written there.
+            if flatpak run --command=sh \"\$app\" -c \"touch \$HOME/.claude/written 2>/dev/null\"; then
+                echo \"the sandbox can write to a client folder it should only read\" >&2
+                exit 1
+            fi
+            echo \"Flatpak: session logs found and read inside the sandbox, read-only\"
         "
     '
 

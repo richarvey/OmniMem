@@ -150,6 +150,9 @@ async fn render(
                     "label": source.label,
                     "reads_files": source.reads_files,
                     "allowed": source.allowed,
+                    "reports_session_end": source.reports_session_end,
+                    "after_sessions": source.after_sessions,
+                    "keeps_days": source.keeps_days,
                     "roots": source.roots,
                     "sessions": source.sessions,
                     "quarantined": source.quarantined,
@@ -447,6 +450,37 @@ pub(crate) async fn daydream(State(state): State<PanelState>) -> Response {
 }
 
 /// POST `/logs/source`: switch one of a client's folders on or off.
+/// Switch reading one client's sessions as each ends on or off: the
+/// person's own switch, which `DAYDREAM=hooks` has to be set for as well.
+pub(crate) async fn after_sessions(
+    State(state): State<PanelState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let Some(engine) = state.engine() else {
+        return starting(&state);
+    };
+    let Some(client) = form
+        .get("client")
+        .and_then(|c| Client::parse(c))
+        .filter(|&c| omnimem_engine::logs::reports_session_end(c))
+    else {
+        return back("sources", true, "That client can't say when a session ends");
+    };
+    let on = form.get("on").is_some_and(|on| on == "1");
+    match blocking(move || engine.set_reads_after_sessions(client, on)).await {
+        Ok(()) => back(
+            "sources",
+            false,
+            &if on {
+                format!("{} sessions are read as each one ends", client.label())
+            } else {
+                format!("{} sessions are read only when you ask", client.label())
+            },
+        ),
+        Err(failure) => failure,
+    }
+}
+
 pub(crate) async fn source(
     State(state): State<PanelState>,
     Form(form): Form<HashMap<String, String>>,
@@ -470,7 +504,8 @@ pub(crate) async fn source(
         if !known {
             return Ok(false);
         }
-        let state = if std::path::Path::new(&path).is_dir() {
+        // A folder, or for a client that keeps one, its database.
+        let state = if std::path::Path::new(&path).exists() {
             SourceState::Found
         } else {
             SourceState::Missing

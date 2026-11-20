@@ -249,6 +249,51 @@ pub(crate) fn daydream(engine: &omnimem_engine::Engine, no_import: bool, json: b
     Ok(())
 }
 
+/// `logs sources` where OmniMem has no database yet: where each client keeps
+/// its sessions and what is there, which needs none.
+pub(crate) fn sources_without_a_store(json: bool) -> Result<()> {
+    print_sources(omnimem_engine::logs::discover_log_sources(), json)
+}
+
+fn print_sources(sources: Vec<omnimem_engine::logs::LogSource>, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&sources)?);
+        return Ok(());
+    }
+    for source in sources {
+        let how = match (source.reads_files, source.allowed) {
+            (false, _) => "no files to read: by upload, or from the agent itself",
+            (true, false) => "left out by DAYDREAM_SOURCES",
+            (true, true) => "",
+        };
+        println!(
+            "{:<16} {:<18} {} recorded{}{}",
+            source.client,
+            source.label,
+            plural(source.sessions, "session", "sessions"),
+            if source.quarantined > 0 {
+                format!(", {} held", source.quarantined)
+            } else {
+                String::new()
+            },
+            if how.is_empty() {
+                String::new()
+            } else {
+                format!("  ({how})")
+            },
+        );
+        for root in source.roots {
+            let state = match (root.exists, root.enabled) {
+                (false, _) => "not there".to_owned(),
+                (true, false) => "switched off".to_owned(),
+                (true, true) => plural(root.files, "log", "logs"),
+            };
+            println!("    {}  ({state})", root.path);
+        }
+    }
+    Ok(())
+}
+
 /// The other two, on the database.
 pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
     let engine = crate::hook::open_engine(db)?;
@@ -256,43 +301,7 @@ pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
         LogsCommand::Daydream { .. } => unreachable!("handled with the embedding model loaded"),
         LogsCommand::Scan { .. } => unreachable!("handled before a database is looked for"),
         LogsCommand::Sources { json } => {
-            let sources = engine.log_sources().map_err(|e| anyhow!("{e}"))?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&sources)?);
-                return Ok(());
-            }
-            for source in sources {
-                let how = match (source.reads_files, source.allowed) {
-                    (false, _) => "no files to read: by upload, or from the agent itself",
-                    (true, false) => "left out by DAYDREAM_SOURCES",
-                    (true, true) => "",
-                };
-                println!(
-                    "{:<16} {:<18} {} recorded{}{}",
-                    source.client,
-                    source.label,
-                    plural(source.sessions, "session", "sessions"),
-                    if source.quarantined > 0 {
-                        format!(", {} held", source.quarantined)
-                    } else {
-                        String::new()
-                    },
-                    if how.is_empty() {
-                        String::new()
-                    } else {
-                        format!("  ({how})")
-                    },
-                );
-                for root in source.roots {
-                    let state = match (root.exists, root.enabled) {
-                        (false, _) => "not there".to_owned(),
-                        (true, false) => "switched off".to_owned(),
-                        (true, true) => plural(root.files, "log", "logs"),
-                    };
-                    println!("    {}  ({state})", root.path);
-                }
-            }
-            Ok(())
+            print_sources(engine.log_sources().map_err(|e| anyhow!("{e}"))?, json)
         }
         LogsCommand::Import {
             path,

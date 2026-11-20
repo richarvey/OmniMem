@@ -752,6 +752,20 @@ pub fn secret_settings() -> Vec<&'static str> {
         .collect()
 }
 
+/// Set one setting in a settings file, leaving the rest as they are. Says
+/// whether the file changed. For the desktop app's menu, which changes a
+/// setting without the Configuration page; like a save there, it takes
+/// effect in this process at the next start.
+pub fn set_file_setting(path: &Path, name: &str, value: &str) -> Result<bool, String> {
+    let mut values = read_file(path)?;
+    if values.get(name).map(String::as_str) == Some(value) {
+        return Ok(false);
+    }
+    values.insert(name.to_owned(), value.to_owned());
+    write_file(path, &values)?;
+    Ok(true)
+}
+
 fn read_file(path: &Path) -> Result<BTreeMap<String, String>, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(parse_settings(&text)),

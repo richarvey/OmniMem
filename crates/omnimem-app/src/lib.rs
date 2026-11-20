@@ -10,6 +10,7 @@
 pub mod client_files;
 pub mod codex;
 pub mod cursor;
+pub mod daydream;
 mod instance;
 pub mod kiro;
 pub mod opencode;

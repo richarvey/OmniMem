@@ -222,6 +222,46 @@ fn import_takes_a_project_a_client_and_refuses_what_makes_no_sense() {
 }
 
 #[test]
+fn where_the_logs_are_needs_no_database() {
+    // Before OmniMem has ever run here: nothing to open, and nothing made.
+    let scratch = Scratch::new("no-db");
+    let project = scratch
+        .0
+        .join(".claude/projects/-home-dev-projects-tide-tables");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::copy(
+        scratch.fixture(),
+        project.join(format!("{SESSION_ID}.jsonl")),
+    )
+    .unwrap();
+    let sources = scratch.run(&["logs", "sources"], &[]);
+    assert!(
+        sources.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sources.stderr)
+    );
+    let shown = text(&sources);
+    assert!(
+        shown.contains("claude-code") && shown.contains(".claude/projects  (1 log)"),
+        "{shown}"
+    );
+    assert!(shown.contains("0 sessions recorded"), "{shown}");
+    assert!(
+        !scratch.db().exists(),
+        "asking where the logs are made a database"
+    );
+
+    // Reading them does need one, and says so.
+    let import = scratch.run(&["logs", "import", "--client", "claude-code"], &[]);
+    assert!(!import.status.success());
+    assert!(
+        String::from_utf8_lossy(&import.stderr).contains("start OmniMem once first"),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+}
+
+#[test]
 fn a_clients_own_folder_is_found_and_read() {
     let scratch = Scratch::new("client").with_db();
     // HOME is the scratch folder, so this is where Claude Code would keep them.

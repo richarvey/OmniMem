@@ -27,6 +27,22 @@ finish-args:
   # Start at login: the menu's entry in ~/.config/autostart, which runs the
   # app through `flatpak run`.
   - --filesystem=xdg-config/autostart:create
+  # Daydream reads the session logs your AI clients keep, when you ask it
+  # to: each client's own folder, read-only, and nothing wider. Never the
+  # home folder. A folder that isn't there is simply not mounted. The xdg
+  # ones also appear under the app's own data and config folders, which is
+  # where the adapters look for them inside the sandbox.
+  - --filesystem=~/.claude:ro
+  - --filesystem=~/.codex:ro
+  - --filesystem=~/.cursor:ro
+  - --filesystem=~/.vibe:ro
+  - --filesystem=xdg-data/opencode:ro
+  # The Kiro CLI's database, under either name it has had.
+  - --filesystem=xdg-data/amazon-q:ro
+  - --filesystem=xdg-data/kiro-cli:ro
+  # GitHub Copilot's chats, which VS Code keeps.
+  - --filesystem=xdg-config/Code:ro
+  - '--filesystem=xdg-config/Code - Insiders:ro'
 modules:
   - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
 

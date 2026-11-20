@@ -499,6 +499,94 @@ fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
 }
 
 #[test]
+fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
+    let dir = scratch("after-sessions");
+    let path = dir.join("session.jsonl");
+    std::fs::write(&path, fixture()).unwrap();
+    let shown = path.to_str().unwrap();
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    // On for every client until a person says otherwise.
+    assert!(e.reads_after_sessions(Client::ClaudeCode).unwrap());
+    let claude = |e: &Engine| {
+        e.log_sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.client == "claude-code")
+            .unwrap()
+    };
+    assert!(claude(&e).after_sessions && claude(&e).reports_session_end);
+    assert!(
+        claude(&e).keeps_days.is_some(),
+        "Claude Code deletes old sessions"
+    );
+
+    // Queued, and then switched off before the worker got to it: not read.
+    assert!(
+        e.enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+            .unwrap()
+    );
+    e.set_reads_after_sessions(Client::ClaudeCode, false)
+        .unwrap();
+    assert!(!claude(&e).after_sessions);
+    assert!(e.process_next_enrichment().unwrap());
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+
+    // Off for that client alone, and nothing more is queued for it.
+    assert!(
+        !e.enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+            .unwrap()
+    );
+    assert!(e.reads_after_sessions(Client::Cursor).unwrap());
+    assert!(
+        e.enqueue_session_log(Client::Cursor, Some(shown), None)
+            .unwrap()
+    );
+    // A person can still read it themselves.
+    assert_eq!(e.import_log_path(&path, &disk()).unwrap().sessions_new, 1);
+
+    // And on again.
+    e.set_reads_after_sessions(Client::ClaudeCode, true)
+        .unwrap();
+    assert!(e.reads_after_sessions(Client::ClaudeCode).unwrap());
+    assert!(
+        e.enqueue_session_log(Client::ClaudeCode, Some(shown), Some("x"))
+            .unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn claude_codes_retention_is_read_from_its_settings_and_nowhere_else() {
+    use omnimem_engine::logs::{claude_code_cleanup_days, claude_code_settings_path};
+    use omnimem_transcripts::Env;
+    let dir = scratch("retention");
+    assert_eq!(
+        claude_code_settings_path(&Env::new("/home/dev", &[])).unwrap(),
+        std::path::Path::new("/home/dev/.claude/settings.json")
+    );
+    assert_eq!(
+        claude_code_settings_path(&Env::new(
+            "/home/dev",
+            &[("CLAUDE_CONFIG_DIR", "/srv/claude")]
+        ))
+        .unwrap(),
+        std::path::Path::new("/srv/claude/settings.json")
+    );
+    let settings = dir.join("settings.json");
+    assert_eq!(claude_code_cleanup_days(&settings), None, "no file");
+    std::fs::write(&settings, r#"{"model": "x"}"#).unwrap();
+    assert_eq!(claude_code_cleanup_days(&settings), None, "not said");
+    std::fs::write(&settings, r#"{"cleanupPeriodDays": 90}"#).unwrap();
+    assert_eq!(claude_code_cleanup_days(&settings), Some(90));
+    std::fs::write(&settings, "not json").unwrap();
+    assert_eq!(claude_code_cleanup_days(&settings), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_scan_says_what_an_import_would_find_and_writes_nothing() {
     let dir = scratch("scan");
     let path = dir.join("session.jsonl");

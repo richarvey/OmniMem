@@ -20,6 +20,7 @@ omnimem-core.workspace = true
 omnimem-engine.workspace = true
 omnimem-settings.workspace = true
 omnimem-store.workspace = true
+omnimem-transcripts.workspace = true
 open.workspace = true
 serde_json.workspace = true
 url.workspace = true

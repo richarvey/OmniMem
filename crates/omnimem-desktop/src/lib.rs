@@ -8,6 +8,7 @@
 
 mod clients;
 pub mod icon;
+mod logs;
 mod model;
 mod smoke;
 
@@ -57,6 +58,10 @@ enum AppEvent {
     ClientDone(Client, Result<(), String>),
     /// The newest release, when it is newer than this one (or no longer is).
     Update(Option<String>),
+    /// Where the clients' session logs stand, read on a thread of its own.
+    Logs(Result<model::LogsStatus, String>),
+    /// Something chosen from the Session logs menu finished.
+    LogsDone(logs::Action, Result<String, String>),
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -86,12 +91,14 @@ struct TrayMenu {
     codex_hooks: MenuItem,
     kiro: MenuItem,
     kiro_hooks: MenuItem,
+    /// Session logs: Daydream now, and a submenu for each installed client.
+    logs: logs::LogsMenu,
     start_at_login: CheckMenuItem,
     quit: MenuItem,
 }
 
 impl TrayMenu {
-    fn new(login: Option<&AutoLaunch>) -> Result<Self> {
+    fn new(login: Option<&AutoLaunch>, in_flatpak: bool) -> Result<Self> {
         let enabled = login.and_then(|l| l.is_enabled().ok()).unwrap_or(false);
         let this = Self {
             menu: Menu::new(),
@@ -109,6 +116,7 @@ impl TrayMenu {
             codex_hooks: client_menu_item(Client::CodexHooks),
             kiro: client_menu_item(Client::Kiro),
             kiro_hooks: client_menu_item(Client::KiroHooks),
+            logs: logs::LogsMenu::new(in_flatpak)?,
             start_at_login: CheckMenuItem::new("Start at login", login.is_some(), enabled, None),
             quit: MenuItem::new("Quit OmniMem", true, None),
         };
@@ -128,6 +136,8 @@ impl TrayMenu {
                 &this.codex_hooks,
                 &this.kiro,
                 &this.kiro_hooks,
+                &PredefinedMenuItem::separator(),
+                &this.logs.submenu,
                 &this.start_at_login,
                 &PredefinedMenuItem::separator(),
                 &this.quit,
@@ -202,6 +212,8 @@ struct App {
     /// The client items in the menu now, in order.
     clients_shown: RefCell<Vec<Client>>,
     clients_checked: Option<Instant>,
+    /// What the smoke test found in the Session logs menu.
+    smoke_logs: Option<String>,
     /// The newer release the tray is announcing.
     update: Option<String>,
     started: Instant,
@@ -442,6 +454,7 @@ impl App {
         self.state = state;
         if url_changed {
             self.check_clients();
+            self.check_logs();
         }
         if self.open_when_running && model::mcp_url(&self.state).is_some() {
             self.open_settings();
@@ -721,6 +734,49 @@ impl App {
         self.check_clients();
     }
 
+    /// What the work behind the Session logs menu needs, once the services
+    /// have opened the engine.
+    fn logs_context(&self) -> Option<logs::Context> {
+        let engine = self.engine.lock().ok()?.clone()?;
+        Some(logs::Context {
+            engine,
+            settings_file: self.options.data_dir.join(SETTINGS_FILE),
+            hook_base: self.hook_base.clone(),
+            opencode_plugin: self.opencode_plugin.clone(),
+            in_flatpak: self.in_flatpak,
+        })
+    }
+
+    /// Read where the clients' session logs stand, on a thread of its own:
+    /// it walks their folders.
+    fn check_logs(&self) {
+        let Some(cx) = self.logs_context() else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(AppEvent::Logs(logs::status(&cx)));
+        });
+    }
+
+    /// Do what a Session logs item asked, on a thread of its own: a read can
+    /// take a while.
+    fn logs_action(&mut self, action: logs::Action) {
+        let (Some(cx), Some(status)) = (self.logs_context(), self.menu.logs.status().cloned())
+        else {
+            return;
+        };
+        if self.menu.logs.is_busy(action) {
+            return;
+        }
+        self.menu.logs.started(action);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = logs::perform(&cx, action, &status);
+            let _ = proxy.send_event(AppEvent::LogsDone(action, result));
+        });
+    }
+
     fn copy_mcp_url(&mut self) {
         let Some(url) = model::mcp_url(&self.state).map(str::to_owned) else {
             return;
@@ -797,6 +853,17 @@ impl App {
                     self.open_when_running = true;
                 }
                 if self.options.smoke_test {
+                    // The Session logs menu, through its real items.
+                    match self.menu.logs.smoke() {
+                        Ok(found) => self.smoke_logs = Some(found),
+                        Err(problem) => {
+                            error!(problem, "smoke test: the Session logs menu");
+                            *control_flow = ControlFlow::ExitWithCode(1);
+                            return;
+                        }
+                    }
+                }
+                if self.options.smoke_test {
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
                         let result = tokio::runtime::Builder::new_multi_thread()
@@ -832,7 +899,20 @@ impl App {
                     .is_some_and(|at| at.elapsed() >= CLIENT_RECHECK)
                 {
                     self.check_clients();
+                    self.check_logs();
                 }
+            }
+            Event::UserEvent(AppEvent::Logs(status)) => match status {
+                Ok(status) => self.menu.logs.set_status(status),
+                Err(problem) => warn!(problem, "could not read where the session logs stand"),
+            },
+            Event::UserEvent(AppEvent::LogsDone(action, result)) => {
+                match &result {
+                    Ok(found) => info!(?action, found, "session logs"),
+                    Err(problem) => warn!(?action, problem, "session logs"),
+                }
+                self.menu.logs.finished(action, result);
+                self.check_logs();
             }
             Event::UserEvent(AppEvent::State(state)) => self.set_state(state),
             Event::UserEvent(AppEvent::Update(latest)) => self.set_update(latest),
@@ -875,6 +955,8 @@ impl App {
                     self.change_client(Client::Kiro);
                 } else if id == self.menu.kiro_hooks.id() {
                     self.change_client(Client::KiroHooks);
+                } else if let Some(action) = self.menu.logs.action(id) {
+                    self.logs_action(action);
                 } else if id == self.menu.start_at_login.id() {
                     self.toggle_start_at_login();
                 } else if id == self.menu.quit.id() {
@@ -883,7 +965,10 @@ impl App {
             }
             Event::UserEvent(AppEvent::Smoke(result)) => match result {
                 Ok(found) => {
-                    println!("smoke test passed: tray icon and settings panel over HTTP ({found})");
+                    println!(
+                        "smoke test passed: tray icon, {} and settings panel over HTTP ({found})",
+                        self.smoke_logs.as_deref().unwrap_or("no Session logs menu")
+                    );
                     *control_flow = ControlFlow::ExitWithCode(0);
                 }
                 Err(problem) => {
@@ -1027,8 +1112,9 @@ pub fn run(options: DesktopOptions) -> Result<()> {
     let hook_base = omnimem_app::opencode::this_program()
         .map(|program| omnimem_app::shell::hook_base(&program, Some(&options.db)))
         .ok();
+    let in_flatpak = std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty());
     let mut app = App {
-        menu: TrayMenu::new(login.as_ref())?,
+        menu: TrayMenu::new(login.as_ref(), in_flatpak)?,
         options,
         proxy,
         panel,
@@ -1055,9 +1141,10 @@ pub fn run(options: DesktopOptions) -> Result<()> {
         kiro_hooks: ClientSlot::default(),
         clients_shown: RefCell::new(CLIENTS.to_vec()),
         clients_checked: None,
+        smoke_logs: None,
         update: None,
         started: Instant::now(),
-        in_flatpak: std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty()),
+        in_flatpak,
     };
     // Every client item starts in the menu; none belongs there until its
     // settings have been read against the running services.

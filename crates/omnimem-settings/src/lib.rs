@@ -84,7 +84,7 @@ pub use access::{
     AccessConfig, PRINTED_CODE_LIFETIME, TRAY_CODE_LIFETIME, admin_panel_enabled,
     mint_sign_in_code, sign_in_url,
 };
-pub use configuration::{SecretStore, SettingsFileSecrets, secret_settings};
+pub use configuration::{SecretStore, SettingsFileSecrets, secret_settings, set_file_setting};
 
 /// Where the panel is served on the HTTP server, `$baseURL/admin`. Routes
 /// and the redirects handlers build are panel paths ("/memories"); links in
@@ -339,6 +339,7 @@ impl Panel {
             .route("/logs/import", post(logs::import))
             .route("/logs/daydream", post(logs::daydream))
             .route("/logs/source", post(logs::source))
+            .route("/logs/after", post(logs::after_sessions))
             .route("/logs/session", post(logs::session))
             .route("/logs/rules", post(logs::rules))
             .route("/logs/rules/test", post(logs::test_rules))

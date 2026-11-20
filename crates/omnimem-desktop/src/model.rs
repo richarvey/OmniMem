@@ -5,6 +5,10 @@ use omnimem_app::ServiceState;
 
 use crate::clients::{Client, Presence, host_of};
 
+/// A client whose session logs are read, as the adapters name it. (`Client`
+/// here is a client OmniMem is added to.)
+pub use omnimem_transcripts::Client as Source;
+
 /// The server's address, which the settings panel sits under at `/admin`,
 /// from the MCP URL the services report.
 pub fn server_base(mcp_url: &str) -> &str {
@@ -176,6 +180,194 @@ pub fn tooltip(update: Option<&str>) -> String {
         Some(latest) => format!("OmniMem: {latest} is out"),
         None => "OmniMem".to_owned(),
     }
+}
+
+/// Where OmniMem's hook that reports a session ending stands in a client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndHook {
+    /// The client has none, or this app can't use it (inside the Flatpak).
+    None,
+    /// In place.
+    Ready,
+    /// Not there, and this app puts it there when the reading is switched on.
+    Addable,
+    /// Not there, and something else comes first: these words say what.
+    Needs(String),
+}
+
+/// One client whose session logs OmniMem reads, as the tray shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogClient {
+    pub source: Source,
+    /// One of the folders it keeps sessions in is on this machine.
+    pub installed: bool,
+    pub hook: EndHook,
+    /// The person's own switch for reading its sessions as each ends: on
+    /// until they turn it off.
+    pub after_sessions: bool,
+    /// How many days of sessions the client keeps, when it deletes them.
+    pub keeps_days: Option<u64>,
+}
+
+impl LogClient {
+    /// Whether its sessions are being read as each one ends: the setting,
+    /// the person's switch and the hook all have to be there.
+    pub fn reading_after_sessions(&self, hooks_mode: bool) -> bool {
+        hooks_mode && self.after_sessions && self.hook == EndHook::Ready
+    }
+}
+
+/// What the Session logs submenu is drawn from.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LogsStatus {
+    /// `DAYDREAM=off`: nothing is read.
+    pub off: bool,
+    /// `DAYDREAM=hooks`, as the settings file now says.
+    pub hooks_mode: bool,
+    pub clients: Vec<LogClient>,
+    /// The offer to have Claude Code keep sessions longer has been answered.
+    pub retention_asked: bool,
+}
+
+/// How long the tray offers to have Claude Code keep its sessions.
+pub const KEEP_DAYS: u64 = omnimem_app::daydream::KEEP_DAYS;
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// What a read found, for the menu: counts and nothing from a session.
+pub fn import_summary(new: usize, carried_on: usize, unreadable: usize) -> String {
+    let mut parts = Vec::new();
+    if new > 0 {
+        parts.push(count(new, "new session", "new sessions"));
+    }
+    if carried_on > 0 {
+        parts.push(format!("{carried_on} carried on"));
+    }
+    if parts.is_empty() {
+        parts.push("nothing new".to_owned());
+    }
+    if unreadable > 0 {
+        parts.push(format!(
+            "{} couldn't be read",
+            count(unreadable, "file", "files")
+        ));
+    }
+    parts.join(", ")
+}
+
+/// What Daydream now did, for the menu.
+pub fn daydream_summary(new_sessions: usize, suggestions: usize) -> String {
+    match (new_sessions, suggestions) {
+        (0, 0) => "nothing new".to_owned(),
+        (n, 0) => format!(
+            "{}, nothing to suggest",
+            count(n, "new session", "new sessions")
+        ),
+        (0, s) => format!("{} in Settings", count(s, "suggestion", "suggestions")),
+        (n, s) => format!(
+            "{}, {} in Settings",
+            count(n, "new session", "new sessions"),
+            count(s, "suggestion", "suggestions")
+        ),
+    }
+}
+
+/// An item that starts some work: its text and whether it can be clicked,
+/// from its name, whether the work is under way and how it last went.
+fn work_item(
+    name: &str,
+    doing: &str,
+    busy: bool,
+    last: Option<&Result<String, String>>,
+) -> (String, bool) {
+    if busy {
+        return (doing.to_owned(), false);
+    }
+    match last {
+        None => (name.to_owned(), true),
+        Some(Ok(found)) => (format!("{name} ({found})"), true),
+        Some(Err(problem)) => (format!("{name} (failed: {})", clip(problem, 60)), true),
+    }
+}
+
+/// Daydream now, at the top of the Session logs submenu.
+pub fn daydream_now_item(
+    status: Option<&LogsStatus>,
+    busy: bool,
+    last: Option<&Result<String, String>>,
+) -> (String, bool) {
+    match status {
+        // The services aren't running yet.
+        None => ("Daydream now".to_owned(), false),
+        Some(status) if status.off => (
+            "Session logs are switched off in Settings".to_owned(),
+            false,
+        ),
+        Some(_) => work_item("Daydream now", "Daydreaming…", busy, last),
+    }
+}
+
+/// A client's Read now.
+pub fn read_now_item(busy: bool, last: Option<&Result<String, String>>) -> (String, bool) {
+    work_item("Read now", "Reading…", busy, last)
+}
+
+/// A client's Read after each session: its text, whether it can be clicked
+/// and whether it is ticked. `None` for a client with no hook to say a
+/// session has ended, which has no such item.
+pub fn after_sessions_item(
+    client: &LogClient,
+    hooks_mode: bool,
+    busy: bool,
+) -> Option<(String, bool, bool)> {
+    const TEXT: &str = "Read after each session";
+    match &client.hook {
+        EndHook::None => None,
+        EndHook::Needs(what) => Some((format!("{TEXT} ({what})"), false, false)),
+        EndHook::Ready | EndHook::Addable => Some((
+            TEXT.to_owned(),
+            !busy,
+            client.reading_after_sessions(hooks_mode),
+        )),
+    }
+}
+
+/// The offer to have Claude Code keep its sessions for longer, made once
+/// its sessions are being read as they end: the texts of the yes and the no.
+/// Not inside the Flatpak, which can only read Claude Code's folder.
+pub fn retention_offer(
+    client: &LogClient,
+    status: &LogsStatus,
+    in_flatpak: bool,
+) -> Option<(String, String)> {
+    let days = client.keeps_days?;
+    (client.source == Source::ClaudeCode
+        && !in_flatpak
+        && !status.retention_asked
+        && days < KEEP_DAYS
+        && client.reading_after_sessions(status.hooks_mode))
+    .then(|| {
+        (
+            format!("Keep Claude Code's sessions for a year (it deletes them after {days} days)"),
+            format!("Leave it at {days} days"),
+        )
+    })
+}
+
+/// The clients with a submenu under Session logs: the installed ones, and
+/// none while nothing is read.
+pub fn log_clients_shown(status: &LogsStatus) -> Vec<Source> {
+    if status.off {
+        return Vec::new();
+    }
+    status
+        .clients
+        .iter()
+        .filter(|client| client.installed)
+        .map(|client| client.source)
+        .collect()
 }
 
 /// The MCP URL, once there is one to copy.
@@ -430,6 +622,168 @@ mod tests {
             item(Client::VibeHooks, Presence::Here, false),
             ("✓ Hooks in Mistral Vibe".into(), false)
         );
+    }
+
+    fn log_client(source: Source, hook: EndHook) -> LogClient {
+        LogClient {
+            source,
+            installed: true,
+            hook,
+            after_sessions: true,
+            keeps_days: (source == Source::ClaudeCode).then_some(30),
+        }
+    }
+
+    #[test]
+    fn only_installed_clients_get_a_session_logs_submenu() {
+        let mut status = LogsStatus {
+            clients: vec![
+                log_client(Source::ClaudeCode, EndHook::Ready),
+                LogClient {
+                    installed: false,
+                    ..log_client(Source::Codex, EndHook::None)
+                },
+                log_client(Source::Cursor, EndHook::Addable),
+            ],
+            ..LogsStatus::default()
+        };
+        assert_eq!(
+            log_clients_shown(&status),
+            [Source::ClaudeCode, Source::Cursor]
+        );
+        // With daydream off there is nothing to offer.
+        status.off = true;
+        assert!(log_clients_shown(&status).is_empty());
+        assert_eq!(
+            daydream_now_item(Some(&status), false, None),
+            (
+                "Session logs are switched off in Settings".to_owned(),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn daydream_now_and_read_now_say_how_the_last_one_went() {
+        let status = LogsStatus::default();
+        assert_eq!(
+            daydream_now_item(None, false, None),
+            ("Daydream now".to_owned(), false)
+        );
+        assert_eq!(
+            daydream_now_item(Some(&status), false, None),
+            ("Daydream now".to_owned(), true)
+        );
+        assert_eq!(
+            daydream_now_item(Some(&status), true, None),
+            ("Daydreaming…".to_owned(), false)
+        );
+        let found = Ok(daydream_summary(3, 1));
+        assert_eq!(
+            daydream_now_item(Some(&status), false, Some(&found)).0,
+            "Daydream now (3 new sessions, 1 suggestion in Settings)"
+        );
+        assert_eq!(daydream_summary(0, 0), "nothing new");
+        assert_eq!(daydream_summary(1, 0), "1 new session, nothing to suggest");
+        assert_eq!(daydream_summary(0, 2), "2 suggestions in Settings");
+
+        assert_eq!(read_now_item(false, None), ("Read now".to_owned(), true));
+        assert_eq!(read_now_item(true, None), ("Reading…".to_owned(), false));
+        assert_eq!(import_summary(0, 0, 0), "nothing new");
+        assert_eq!(import_summary(2, 1, 0), "2 new sessions, 1 carried on");
+        assert_eq!(
+            import_summary(0, 0, 1),
+            "nothing new, 1 file couldn't be read"
+        );
+        let failed = Err("the store is busy".to_owned());
+        assert_eq!(
+            read_now_item(false, Some(&failed)),
+            ("Read now (failed: the store is busy)".to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn reading_after_each_session_takes_the_setting_the_switch_and_the_hook() {
+        let ready = log_client(Source::ClaudeCode, EndHook::Ready);
+        // Ticked only with DAYDREAM=hooks.
+        assert_eq!(
+            after_sessions_item(&ready, true, false),
+            Some(("Read after each session".to_owned(), true, true))
+        );
+        assert_eq!(
+            after_sessions_item(&ready, false, false),
+            Some(("Read after each session".to_owned(), true, false))
+        );
+        // The person's own switch, off.
+        let stopped = LogClient {
+            after_sessions: false,
+            ..ready.clone()
+        };
+        assert!(!after_sessions_item(&stopped, true, false).unwrap().2);
+        // A hook this app can add is offered, unticked until it is there.
+        let addable = log_client(Source::Cursor, EndHook::Addable);
+        assert_eq!(
+            after_sessions_item(&addable, true, false),
+            Some(("Read after each session".to_owned(), true, false))
+        );
+        // One it can't says what comes first, and can't be clicked.
+        let needs = log_client(
+            Source::OpenCode,
+            EndHook::Needs("add OmniMem's hooks to OpenCode first".to_owned()),
+        );
+        assert_eq!(
+            after_sessions_item(&needs, true, false),
+            Some((
+                "Read after each session (add OmniMem's hooks to OpenCode first)".to_owned(),
+                false,
+                false
+            ))
+        );
+        // A client that can't say a session ended has no such item.
+        assert_eq!(
+            after_sessions_item(&log_client(Source::Codex, EndHook::None), true, false),
+            None
+        );
+        // Nothing is clickable while a change is under way.
+        assert!(!after_sessions_item(&ready, true, true).unwrap().1);
+    }
+
+    #[test]
+    fn claude_codes_retention_is_offered_once_and_only_when_it_matters() {
+        let claude = log_client(Source::ClaudeCode, EndHook::Ready);
+        let status = LogsStatus {
+            hooks_mode: true,
+            clients: vec![claude.clone()],
+            ..LogsStatus::default()
+        };
+        let (yes, no) = retention_offer(&claude, &status, false).unwrap();
+        assert_eq!(
+            yes,
+            "Keep Claude Code's sessions for a year (it deletes them after 30 days)"
+        );
+        assert_eq!(no, "Leave it at 30 days");
+        // Not before its sessions are being read as they end.
+        let manual = LogsStatus {
+            hooks_mode: false,
+            ..status.clone()
+        };
+        assert_eq!(retention_offer(&claude, &manual, false), None);
+        // Not twice.
+        let asked = LogsStatus {
+            retention_asked: true,
+            ..status.clone()
+        };
+        assert_eq!(retention_offer(&claude, &asked, false), None);
+        // Not when it already keeps a year or more.
+        let long = LogClient {
+            keeps_days: Some(400),
+            ..claude.clone()
+        };
+        assert_eq!(retention_offer(&long, &status, false), None);
+        // Not in the Flatpak, which can't write there, and not for another client.
+        assert_eq!(retention_offer(&claude, &status, true), None);
+        let cursor = log_client(Source::Cursor, EndHook::Ready);
+        assert_eq!(retention_offer(&cursor, &status, false), None);
     }
 
     #[test]

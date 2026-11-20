@@ -27,6 +27,7 @@ Start OmniMem and the icon appears. The first start downloads the embedding mode
 - **Settings…**: the settings panel
 - **Copy MCP URL**: for pasting into your agent's config
 - **Add to Claude Desktop** and **Add to Claude Code**: sets either up for you, checking first so it's never added twice, and offering to switch an `omnimem` entry that points at another server (a 6.x install) to this one
+- **Session logs** (from 7.2): **Daydream now**, and a submenu for each AI client whose sessions are on this machine, to read them now or as each one ends. See [daydream](daydream.md)
 - **Start at login**
 - **Quit OmniMem**
 

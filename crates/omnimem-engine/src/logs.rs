@@ -175,6 +175,16 @@ pub struct LogSource {
     pub reads_files: bool,
     /// Whether `DAYDREAM_SOURCES` lets this client's logs be read.
     pub allowed: bool,
+    /// Whether the client can say a session has ended (a hook of OmniMem's
+    /// in it), so its log can be read then.
+    pub reports_session_end: bool,
+    /// The person's own switch for reading this client's sessions as each
+    /// ends. On until they turn it off; `DAYDREAM=hooks` has to hold too.
+    pub after_sessions: bool,
+    /// How many days of sessions the client keeps before deleting them,
+    /// when it deletes them at all and says so somewhere OmniMem can read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeps_days: Option<u64>,
     pub roots: Vec<LogRoot>,
     /// Sessions recorded from this client, and how many of them are held.
     pub sessions: usize,
@@ -190,6 +200,40 @@ pub struct LogRoot {
     /// The person's own switch for this folder.
     pub enabled: bool,
     pub last_import_at: Option<f64>,
+}
+
+/// The clients a person has said not to read after each session: a kv hash,
+/// client id to "1". Not there, a client is read whenever `DAYDREAM=hooks`
+/// and `DAYDREAM_SOURCES` allow.
+const AFTER_SESSIONS_OFF: &str = "meta:daydream:after_sessions_off";
+
+/// Whether a client has a hook of OmniMem's that reports a session ending:
+/// Claude Code's SessionEnd, Cursor's `stop`, OpenCode's idle event.
+pub fn reports_session_end(client: Client) -> bool {
+    matches!(
+        client,
+        Client::ClaudeCode | Client::Cursor | Client::OpenCode
+    )
+}
+
+/// How many days of sessions Claude Code keeps when its settings don't say.
+pub const CLAUDE_CODE_KEEPS_DAYS: u64 = 30;
+
+/// Claude Code's own settings file: `settings.json` in `CLAUDE_CONFIG_DIR`,
+/// or in `~/.claude`. Never `~/.claude.json`, which running sessions rewrite.
+pub fn claude_code_settings_path(env: &Env) -> Option<std::path::PathBuf> {
+    match env.var("CLAUDE_CONFIG_DIR") {
+        Some(dir) => Some(Path::new(dir).join("settings.json")),
+        None => env.home_join(".claude/settings.json"),
+    }
+}
+
+/// `cleanupPeriodDays` as a settings file gives it: Claude Code deletes a
+/// session's transcript that many days after it was last used, when it next
+/// starts. `None` when the file doesn't say, which is 30.
+pub fn claude_code_cleanup_days(settings: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(settings).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?["cleanupPeriodDays"].as_u64()
 }
 
 fn unix(time: SystemTime) -> f64 {
@@ -416,6 +460,46 @@ impl Engine {
             .daydream_sources
             .as_ref()
             .is_none_or(|allowed| allowed.iter().any(|id| id == client.id()))
+    }
+
+    /// The person's own switch for reading a client's sessions as each one
+    /// ends. It is on until they turn it off, and `DAYDREAM=hooks` and
+    /// `DAYDREAM_SOURCES` have to allow it as well.
+    pub fn reads_after_sessions(&self, client: Client) -> Result<bool> {
+        Ok(self
+            .store
+            .hash_get_all(AFTER_SESSIONS_OFF)?
+            .is_none_or(|off| !off.contains_key(client.id())))
+    }
+
+    pub fn set_reads_after_sessions(&self, client: Client, on: bool) -> Result<()> {
+        if on {
+            self.store
+                .hash_delete_fields(AFTER_SESSIONS_OFF, &[client.id()])?;
+        } else {
+            let mut off = omnimem_store::Fields::new();
+            off.insert(client.id().to_owned(), "1".to_owned());
+            self.store.hash_set(AFTER_SESSIONS_OFF, &off)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a log is under a folder the person has switched off.
+    fn under_a_folder_switched_off(&self, client: Client, path: &Path) -> Result<bool> {
+        let Some(adapter) = adapter_for(client) else {
+            return Ok(false);
+        };
+        for root in adapter.roots(&Env::from_process()) {
+            if path.starts_with(&root)
+                && self
+                    .store
+                    .transcript_source(client.id(), &root.to_string_lossy())?
+                    .is_some_and(|source| !source.enabled)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Record one scrubbed session and run the detectors over it.
@@ -971,49 +1055,12 @@ impl Engine {
     /// What discovery finds: every guide client, whether its files can be
     /// read, where they are and what has been read from them.
     pub fn log_sources(&self) -> Result<Vec<LogSource>> {
-        let env = Env::from_process();
-        let counts = self.store.transcript_session_counts()?;
-        let known = self.store.transcript_sources()?;
-        Ok(Client::ALL
-            .into_iter()
-            .map(|client| {
-                let adapter = adapter_for(client);
-                let roots = adapter.map_or_else(Vec::new, |adapter| {
-                    adapter
-                        .roots(&env)
-                        .into_iter()
-                        .map(|root| {
-                            let path = root.to_string_lossy().into_owned();
-                            let row = known
-                                .iter()
-                                .find(|s| s.client == client.id() && s.path == path);
-                            let exists = root.exists();
-                            LogRoot {
-                                files: if exists {
-                                    adapter.files(&root).len()
-                                } else {
-                                    0
-                                },
-                                exists,
-                                enabled: row.is_none_or(|r| r.enabled),
-                                last_import_at: row.and_then(|r| r.last_import_at),
-                                path,
-                            }
-                        })
-                        .collect()
-                });
-                let (sessions, quarantined) = counts.get(client.id()).copied().unwrap_or_default();
-                LogSource {
-                    client: client.id(),
-                    label: client.label(),
-                    reads_files: adapter.is_some(),
-                    allowed: self.log_source_allowed(client),
-                    roots,
-                    sessions,
-                    quarantined,
-                }
-            })
-            .collect())
+        Ok(sources_from(
+            &self.store.transcript_session_counts()?,
+            &self.store.transcript_sources()?,
+            self.store.hash_get_all(AFTER_SESSIONS_OFF)?.as_ref(),
+            &|client| self.log_source_allowed(client),
+        ))
     }
 
     /// Hand a finished session's log to the queue, for the worker to read
@@ -1025,7 +1072,10 @@ impl Engine {
         path: Option<&str>,
         project: Option<&str>,
     ) -> Result<bool> {
-        if self.config.daydream != DaydreamMode::Hooks || !self.log_source_allowed(client) {
+        if self.config.daydream != DaydreamMode::Hooks
+            || !self.log_source_allowed(client)
+            || !self.reads_after_sessions(client)?
+        {
             return Ok(false);
         }
         queue_session_log(&self.store, client, path, project)?;
@@ -1046,6 +1096,11 @@ impl Engine {
             settled: true,
         };
         match job["path"].as_str().filter(|p| !p.is_empty()) {
+            // Switched off since it was queued, or its folder was: not read.
+            Some(_) if !self.reads_after_sessions(client)? => Ok(LogImport::default()),
+            Some(path) if self.under_a_folder_switched_off(client, Path::new(path))? => {
+                Ok(LogImport::default())
+            }
             Some(path) => {
                 wait_until_still(Path::new(path));
                 self.import_log_path(Path::new(path), &options)
@@ -1054,6 +1109,69 @@ impl Engine {
             None => self.import_client_logs(client, &options),
         }
     }
+}
+
+/// What discovery finds with no store to ask: where each client keeps its
+/// sessions on this machine and how many logs are there, with nothing read
+/// and every switch as it starts. For a machine OmniMem hasn't run on yet.
+pub fn discover_log_sources() -> Vec<LogSource> {
+    sources_from(&BTreeMap::new(), &[], None, &|_| true)
+}
+
+fn sources_from(
+    counts: &BTreeMap<String, (usize, usize)>,
+    known: &[omnimem_store::TranscriptSource],
+    off: Option<&omnimem_store::Fields>,
+    allowed: &dyn Fn(Client) -> bool,
+) -> Vec<LogSource> {
+    let env = Env::from_process();
+    Client::ALL
+        .into_iter()
+        .map(|client| {
+            let adapter = adapter_for(client);
+            let roots = adapter.map_or_else(Vec::new, |adapter| {
+                adapter
+                    .roots(&env)
+                    .into_iter()
+                    .map(|root| {
+                        let path = root.to_string_lossy().into_owned();
+                        let row = known
+                            .iter()
+                            .find(|s| s.client == client.id() && s.path == path);
+                        let exists = root.exists();
+                        LogRoot {
+                            files: if exists {
+                                adapter.files(&root).len()
+                            } else {
+                                0
+                            },
+                            exists,
+                            enabled: row.is_none_or(|r| r.enabled),
+                            last_import_at: row.and_then(|r| r.last_import_at),
+                            path,
+                        }
+                    })
+                    .collect()
+            });
+            let (sessions, quarantined) = counts.get(client.id()).copied().unwrap_or_default();
+            LogSource {
+                client: client.id(),
+                label: client.label(),
+                reads_files: adapter.is_some(),
+                allowed: allowed(client),
+                reports_session_end: reports_session_end(client),
+                after_sessions: off.is_none_or(|off| !off.contains_key(client.id())),
+                keeps_days: (client == Client::ClaudeCode).then(|| {
+                    claude_code_settings_path(&env)
+                        .and_then(|path| claude_code_cleanup_days(&path))
+                        .unwrap_or(CLAUDE_CODE_KEEPS_DAYS)
+                }),
+                roots,
+                sessions,
+                quarantined,
+            }
+        })
+        .collect()
 }
 
 /// The queue's name for a session log job.

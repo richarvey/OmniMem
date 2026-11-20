@@ -12,6 +12,7 @@ From 7.0 to 7.0.9 the panel lived only in the desktop app's window, served over 
 - **Settings…**, which opens the panel in your browser, already signed in
 - **Copy MCP URL**, for pasting into a client's config
 - **Add to Claude Desktop** and **Add to Claude Code**, which check the client's settings and add OmniMem, or switch an `omnimem` entry pointing elsewhere to this server, but never add it twice
+- **Session logs** (from 7.2): **Daydream now**, and a submenu for each AI client whose sessions are on this machine, to read them now or as each one ends. See [daydream](daydream.md)
 - **Start at login**
 - **Quit OmniMem**
 

@@ -131,7 +131,7 @@ omnimem logs scan --client claude-code ~/.claude/projects   # a dry run: what th
 omnimem logs import --client claude-code        # read them
 ```
 
-With `DAYDREAM=hooks`, the SessionEnd hook hands each finished session over as it ends. Claude Code deletes transcripts older than `cleanupPeriodDays` (30 by default) when it starts, so read them before then, or use the hook.
+With `DAYDREAM=hooks`, the SessionEnd hook hands each finished session over as it ends. Claude Code deletes transcripts older than `cleanupPeriodDays` (30 by default) when it starts, so read them before then, or use the hook. The desktop app offers once to raise that to a year for you, in `~/.claude/settings.json` with a copy of the old file kept, and the panel's Session logs page says what it is now.
 
 ## Verifying the connection
 

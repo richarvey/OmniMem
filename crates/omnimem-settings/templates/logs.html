@@ -68,6 +68,8 @@
             <div class="text-dim">{% if not r.exists %}Not there on this machine{% elif not r.enabled %}Switched off{% else %}{{ r.files|thousands }} log{{ '' if r.files == 1 else 's' }}{% if r.last_import_at %}, last read {{ r.last_import_at|epoch_date }}{% endif %}{% endif %}</div>
             {% endfor %}
             {% if not s.allowed %}<div class="text-dim">Left out by <span class="mono">DAYDREAM_SOURCES</span></div>{% endif %}
+            {% if s.reports_session_end and s.allowed and data.mode == 'hooks' %}<div class="text-dim">{% if s.after_sessions %}Read as each session ends, once its hook is in place{% else %}Not read as sessions end: only when you ask{% endif %}</div>{% endif %}
+            {% if s.keeps_days %}<div class="text-dim">{{ s.label }} deletes a session {{ s.keeps_days|thousands }} day{{ '' if s.keeps_days == 1 else 's' }} after it was last used, so anything older has gone. That is <span class="mono">cleanupPeriodDays</span> in its own settings.</div>{% endif %}
           {% else %}
             <div>No files OmniMem can read. Its agent can report a session itself{% if s.export_link %}, or you can <a href="{{ s.export_link }}" target="_blank" rel="noopener">export your conversations</a> and upload the file{% endif %}.</div>
             <details class="fold">
@@ -88,6 +90,13 @@
               <button type="submit" class="btn btn-ghost btn-sm" aria-label="{{ 'Stop reading' if r.enabled else 'Read' }} {{ s.label }} logs in {{ r.path }}">{{ 'Stop' if r.enabled else 'Switch on' }}</button>
             </form>
             {% endif %}{% endfor %}
+            {% if s.reports_session_end and s.allowed and data.mode == 'hooks' %}
+            <form method="POST" action="{{ admin }}/logs/after" class="inline-form">
+              <input type="hidden" name="client" value="{{ s.client }}">
+              <input type="hidden" name="on" value="{{ '0' if s.after_sessions else '1' }}">
+              <button type="submit" class="btn btn-ghost btn-sm" aria-label="{{ 'Stop reading' if s.after_sessions else 'Read' }} {{ s.label }} sessions as each one ends">{{ 'Not after sessions' if s.after_sessions else 'After each session' }}</button>
+            </form>
+            {% endif %}
             <form method="POST" action="{{ admin }}/logs/import" class="inline-form">
               <input type="hidden" name="client" value="{{ s.client }}">
               <button type="submit" class="btn btn-secondary btn-sm" aria-label="Read {{ s.label }} logs now">Read now</button>

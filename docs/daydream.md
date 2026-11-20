@@ -53,6 +53,29 @@ Add `--json` to any of them for one JSON object.
 
 **Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
 
+## In the tray menu
+
+The desktop app's menu has **Session logs**, once OmniMem is running:
+
+- **Daydream now** reads what is new from every client and then suggests, as the panel's button does. The item says how it went: "2 new sessions, 1 suggestion in Settings".
+- Under it, a submenu for each client whose sessions are on this machine, and only those:
+  - **Read now** reads that client's logs.
+  - **Read after each session** is there for the clients with a hook that says when a session has ended: Claude Code, Cursor and OpenCode. Tick it and OmniMem sets `DAYDREAM=hooks` for you and reads each of that client's sessions as it ends. Untick it to stop, for that client alone. For Cursor it adds the hook itself. For Claude Code and OpenCode it needs OmniMem's hooks to be there already, and says so when they aren't.
+
+Everything is read by the app on your own machine. With `DAYDREAM=off` the submenu says session logs are switched off and offers nothing.
+
+### Claude Code deletes old sessions
+
+Claude Code deletes a session's transcript 30 days after it was last used, each time it starts. That is `cleanupPeriodDays` in its `settings.json`. So the first time you tick **Read after each session** for Claude Code, its submenu offers once to keep them for a year. Say yes and OmniMem sets `cleanupPeriodDays` to 365 in `~/.claude/settings.json`, leaving everything else in the file as it was and a copy of the old file beside it (`settings.json.omnimem-backup`). It only ever raises the number, and it never touches `~/.claude.json`. Say no and it doesn't ask again.
+
+Either way the panel's **Sources** tab says how long Claude Code keeps sessions at the moment, so you know how far back a read can reach.
+
+### In the Flatpak
+
+The Flatpak can read the folders where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, the Kiro CLI and VS Code keep their sessions, and nothing else of yours: each is read-only, and none of them is your home folder. That is enough for **Daydream now** and **Read now**.
+
+It isn't enough for **Read after each session**, which the Flatpak's menu doesn't offer: a client running outside the sandbox can't start the OmniMem inside it, so no hook can report in. Nor can it change Claude Code's settings, so there is no offer to keep sessions longer. If your client keeps its sessions somewhere else (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`), the sandbox can't see them: upload them on the panel's Session logs page, or give the app access yourself with `flatpak override --user --filesystem=/that/folder:ro com.squarecows.OmniMem`.
+
 ## After each session, if you want that
 
 Set `DAYDREAM=hooks` and each session is read when its client says it has ended. The hook itself does no reading: it puts the log on a queue and returns, and the running app reads it from there, so a hook is never slowed down.
@@ -64,6 +87,8 @@ Set `DAYDREAM=hooks` and each session is read when its client says it has ended.
 | OpenCode | The plugin tells OmniMem when a session goes idle | `omnimem install-hooks --opencode` |
 
 With the default, `DAYDREAM=manual`, those hooks hand nothing over. `DAYDREAM_SOURCES` narrows the clients (`claude-code,cursor`).
+
+Each of those three clients also has a switch of its own, on until you turn it off: **Read after each session** in the tray, or the button on the panel's Sources tab. Off, that client's sessions are read only when you ask, while the others carry on. Switching a folder off on the Sources tab goes further: nothing under it is read by any route, a session a hook reports included.
 
 ## The scrub gate
 
@@ -146,4 +171,6 @@ A database is always opened read-only, and nothing is written to it or beside it
 
 ## Still to come in 7.2
 
-- Session logs in the tray menu
+- Reading a claude.ai or Le Chat account export. Each needs a real export to build from
+- The Kiro IDE's own chat history, which has no published format yet
+

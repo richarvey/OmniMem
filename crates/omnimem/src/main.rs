@@ -423,6 +423,11 @@ fn main() -> Result<()> {
             db.must_exist(Some("start OmniMem once first"))?;
             logs_cli::daydream(&open_engine(&db.path)?, no_import, json)
         }
+        // Where the logs are needs no database: before OmniMem has run
+        // here, it says what is there to read.
+        Command::Logs {
+            action: logs_cli::LogsCommand::Sources { json },
+        } if !db.path.exists() => logs_cli::sources_without_a_store(json),
         Command::Logs { action } => {
             db.must_exist(Some("start OmniMem once first"))?;
             logs_cli::run(&db.path, action)

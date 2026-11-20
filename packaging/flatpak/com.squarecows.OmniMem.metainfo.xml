@@ -55,6 +55,16 @@
       omnimem.org show how for each one.
     </p>
     <p>
+      OmniMem can also learn from the session logs your AI clients keep, which
+      it calls daydreaming. For that, and only that, the Flatpak can read the
+      folders where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, Kiro
+      and VS Code keep their sessions. The access is read-only, it is to those
+      folders and never your home folder, and nothing is read until you
+      choose Session logs in the menu. Every log goes through a filter that
+      takes out passwords and keys before anything is kept, and what OmniMem
+      learns is only a suggestion until you accept it.
+    </p>
+    <p>
       The tray icon needs a desktop that shows tray icons. On GNOME that means
       the AppIndicator extension; without it OmniMem opens the settings panel
       instead and says so.

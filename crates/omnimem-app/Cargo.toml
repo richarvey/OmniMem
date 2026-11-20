@@ -19,6 +19,7 @@ omnimem-mcp.workspace = true
 omnimem-rss.workspace = true
 omnimem-settings.workspace = true
 omnimem-store.workspace = true
+omnimem-transcripts.workspace = true
 # blocking: the update check runs on a thread of its own, like the RSS scheduler.
 reqwest.workspace = true
 serde_json.workspace = true

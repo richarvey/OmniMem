@@ -10,6 +10,7 @@ use omnimem_engine::{DaydreamMode, Engine, EngineConfig};
 use omnimem_scrub::RawText;
 use omnimem_settings::Panel;
 use omnimem_store::Store;
+use omnimem_transcripts::Client;
 
 const SESSION_ID: &str = "dba0082e-c68e-42d4-afa9-26dcc91fb9b0";
 /// Planted in the fixture. In pieces so the repository's own secret scan
@@ -646,6 +647,32 @@ async fn the_browser_is_told_the_rules_to_scan_with_and_never_a_secret() {
     let whole = text(&settings);
     assert!(
         !whole.contains("plain-lowercase") && !whole.contains("salt") && !whole.contains("hash")
+    );
+}
+
+#[tokio::test]
+async fn one_clients_sessions_can_be_left_unread_as_they_end() {
+    let (panel, engine) = setup();
+    // Only a client with a hook that says a session ended has the switch.
+    let refused = post(&panel, "/logs/after", "client=codex&on=0").await;
+    assert!(
+        location(&refused).contains("error="),
+        "{}",
+        location(&refused)
+    );
+    let off = post(&panel, "/logs/after", "client=claude-code&on=0").await;
+    assert!(said(&off).contains("only when you ask"), "{}", said(&off));
+    assert!(!engine.reads_after_sessions(Client::ClaudeCode).unwrap());
+    assert!(engine.reads_after_sessions(Client::Cursor).unwrap());
+    let on = post(&panel, "/logs/after", "client=claude-code&on=1").await;
+    assert!(said(&on).contains("as each one ends"), "{}", said(&on));
+    assert!(engine.reads_after_sessions(Client::ClaudeCode).unwrap());
+
+    // The page says how long Claude Code keeps sessions, whatever that is here.
+    let page = text(&get(&panel, "/logs").await);
+    assert!(
+        page.contains("cleanupPeriodDays"),
+        "the retention line is missing"
     );
 }
 
