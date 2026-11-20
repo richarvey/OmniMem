@@ -10,7 +10,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use omnimem_scrub::Scrubber;
-use omnimem_transcripts::{Client, Env, Input, ToolStatus, adapter_for, scrub, sha256_hex};
+use omnimem_transcripts::{Client, Env, ToolStatus, adapter_for, scrub};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = std::env::args()
@@ -37,21 +37,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut quarantined = 0u64;
     for root in adapter.roots(&env) {
         for path in adapter.files(&root) {
-            let Ok(data) = std::fs::read(&path) else {
-                unread += 1;
-                continue;
-            };
             files += 1;
-            bytes += data.len() as u64;
-            let name = path.to_string_lossy();
-            let Ok(parsed) = adapter.parse(&Input::whole(&name, &data)) else {
+            bytes += std::fs::metadata(&path).map_or(0, |m| m.len());
+            // By its path: a session can be a database or a folder of files,
+            // which no one file's bytes hold.
+            let Ok(parsed) = adapter.parse_path(&path, &env) else {
                 unread += 1;
                 continue;
             };
             skipped += parsed.skipped as u64;
-            let hash = sha256_hex(&data);
-            for mut raw in parsed.sessions {
-                raw.source.sha256.clone_from(&hash);
+            for raw in parsed.sessions {
                 let (session, report) = scrub(raw, &gate, 0, None);
                 sessions += 1;
                 turns += session.turns.len() as u64;

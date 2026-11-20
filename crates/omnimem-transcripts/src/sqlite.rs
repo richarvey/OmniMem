@@ -1,4 +1,5 @@
-//! A client's SQLite file, opened so that nothing is written to it.
+//! A client's SQLite file, opened so that nothing is written to it or
+//! beside it.
 //!
 //! Every query here is fixed text: nothing read from a database is ever put
 //! into SQL. Values are taken as whatever type the row holds, since SQLite
@@ -21,13 +22,59 @@ pub(crate) const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// ([`bounded`]), so it is never read into memory.
 pub(crate) const MAX_VALUE_BYTES: i64 = 64 * 1024 * 1024;
 
-/// Open a database read-only. The client may have it open too, so a lock is
-/// waited for briefly and then given up on.
+/// The name of a file as a `file:` URI's path: everything but the plainest
+/// characters percent-encoded, so nothing in a name is read as a parameter.
+fn uri_path(path: &Path) -> Option<String> {
+    use std::fmt::Write as _;
+    let text = path.to_str()?;
+    let text = if cfg!(windows) {
+        // C:\a\b is file:///C:/a/b.
+        let text = text.replace('\\', "/");
+        if text.as_bytes().get(1) == Some(&b':') {
+            format!("/{text}")
+        } else {
+            text
+        }
+    } else {
+        text.to_owned()
+    };
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    Some(out)
+}
+
+/// Open a database read-only, leaving nothing behind.
+///
+/// A database in WAL mode can't be read through an ordinary read-only
+/// connection without SQLite making its `-wal` and `-shm` files beside it
+/// if they aren't there, and a read-only connection can't take them away
+/// again. So when there is no `-wal` file (the client isn't running, and
+/// everything it wrote is in the database itself) the file is opened as
+/// immutable, which reads it as it is and touches nothing. When there is
+/// one, the client's latest writes are in it: the ordinary read-only open
+/// reads them, uses the files the client already made, and waits briefly for
+/// a lock before giving up.
 pub(crate) fn open(path: &Path) -> Result<Connection, ParseError> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
+    // A file that isn't there is not a database to be made.
+    if !path.is_file() {
+        return Err(ParseError::Unreadable);
+    }
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match uri_path(path).filter(|_| !Path::new(&log).exists()) {
+        Some(uri) => Connection::open_with_flags(
+            format!("file:{uri}?immutable=1"),
+            read_only | OpenFlags::SQLITE_OPEN_URI,
+        ),
+        None => Connection::open_with_flags(path, read_only),
+    }
     .map_err(|_| ParseError::Unreadable)?;
     let _ = conn.busy_timeout(Duration::from_secs(2));
     // Read-only twice over, and nothing a file's own schema defines (a view,
@@ -103,5 +150,25 @@ pub(crate) fn number(row: &Row<'_>, index: usize) -> Option<f64> {
         Ok(ValueRef::Integer(number)) => Some(number as f64),
         Ok(ValueRef::Real(number)) => Some(number),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_files_name_cannot_add_a_parameter_to_its_uri() {
+        if cfg!(windows) {
+            return;
+        }
+        assert_eq!(
+            uri_path(Path::new("/home/dev/.local/share/opencode/opencode.db")).unwrap(),
+            "/home/dev/.local/share/opencode/opencode.db"
+        );
+        assert_eq!(
+            uri_path(Path::new("/a b/c?mode=rwc&x#y%z.db")).unwrap(),
+            "/a%20b/c%3Fmode%3Drwc%26x%23y%25z.db"
+        );
     }
 }

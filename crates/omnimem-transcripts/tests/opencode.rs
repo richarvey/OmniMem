@@ -318,6 +318,50 @@ fn reading_a_database_leaves_it_as_it_was() {
 }
 
 #[test]
+fn a_database_in_wal_mode_is_read_with_what_its_log_holds() {
+    // OpenCode keeps its database in WAL mode. While it is open, what was
+    // written last is in `opencode.db-wal`, not yet in the file itself.
+    let path = db("wal", "v1");
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    let mode: String = writer
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE session SET version = '1.19.7';")
+        .unwrap();
+    assert!(path.with_extension("db-wal").is_file());
+    let before = std::fs::read(&path).unwrap();
+    let parsed = OpenCode.parse_path(&path, &env()).unwrap();
+    let (session, _) = clean(parsed.sessions.into_iter().next().unwrap(), 0);
+    assert_eq!(session.client_version.as_str(), "1.19.7");
+    assert_eq!(session.turns.len(), 9);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(writer);
+
+    // With OpenCode closed the log is gone, and the file says it is in WAL
+    // mode all the same.
+    let listing = || {
+        let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(listing(), ["opencode.db"]);
+    let before = std::fs::read(&path).unwrap();
+    let parsed = OpenCode.parse_path(&path, &env()).unwrap();
+    assert_eq!(parsed.sessions.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        listing(),
+        ["opencode.db"],
+        "reading it left files beside it"
+    );
+}
+
+#[test]
 fn a_row_that_is_not_json_costs_that_row_only() {
     let path = db("torn", "v1");
     let conn = rusqlite::Connection::open(&path).unwrap();
