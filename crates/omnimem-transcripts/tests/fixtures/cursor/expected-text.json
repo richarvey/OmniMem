@@ -1,0 +1,65 @@
+{
+  "client": "cursor",
+  "id": "earlier-session",
+  "client_version": "",
+  "models": [],
+  "project": "",
+  "started_at": null,
+  "ended_at": null,
+  "source": {
+    "path": "",
+    "sha256": "",
+    "byte_start": 0,
+    "byte_end": 0
+  },
+  "turns": [
+    {
+      "index": 0,
+      "role": "user",
+      "text": "Which module rounds the totals?"
+    },
+    {
+      "index": 1,
+      "role": "assistant",
+      "text": "I'll search for it.",
+      "tool_calls": [
+        {
+          "name": "Grep",
+          "kind": "search",
+          "input_summary": "pattern: fn round\npath: /home/dev/projects/ledger/src",
+          "output_excerpt": "",
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "role": "assistant",
+      "text": "`money.rs`, in `round_half_even`."
+    },
+    {
+      "index": 3,
+      "role": "user",
+      "text": "no, I meant the invoice totals, not the ledger ones."
+    },
+    {
+      "index": 4,
+      "role": "assistant",
+      "text": "",
+      "tool_calls": [
+        {
+          "name": "Shell",
+          "kind": "shell",
+          "input_summary": "command: rg -n \"fn total\" ../invoices/src\ndescription: Find the invoice totals",
+          "output_excerpt": "",
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "role": "assistant",
+      "text": "That is `invoices/src/tax.rs`, which calls the same helper."
+    }
+  ]
+}

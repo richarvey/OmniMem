@@ -94,6 +94,21 @@ fn all() -> Vec<Fixture> {
             "user-data/User/globalStorage/emptyWindowChatSessions/e2c8f4a6-71b3-4d9e-b0a5-3c6d8e1f2a47.jsonl",
         ),
         file(Client::Copilot, "copilot", "chat-export.json"),
+        file(
+            Client::Cursor,
+            "cursor",
+            "projects/home-dev-projects-ledger/agent-transcripts/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c.jsonl",
+        ),
+        file(
+            Client::Cursor,
+            "cursor",
+            "projects/home-dev-projects-ledger/agent-transcripts/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c/subagents/explore-1.jsonl",
+        ),
+        file(
+            Client::Cursor,
+            "cursor",
+            "projects/home-dev-projects-ledger/agent-transcripts/earlier-session.txt",
+        ),
     ]
 }
 
