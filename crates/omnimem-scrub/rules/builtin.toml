@@ -180,9 +180,14 @@ keywords = ["secret", "token", "pass", "pwd", "key", "credential"]
 # A dump of five or more of them in one output is a .env file: drop it whole.
 blockAt = 5
 
-[rules.allowlist]
+[[rules.allowlists]]
 description = "Switches, small numbers and references to another variable"
 regexes = ['''^(?i:true|false|yes|no|on|off|null|none|nil|\d{1,5}|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>)$''']
+
+[[rules.allowlists]]
+description = "A setting that says where a secret is kept, not what it is"
+regexTarget = "match"
+regexes = ['''(?i)_(?:file|path|dir)=''']
 
 [[rules]]
 id = "password-flag"
