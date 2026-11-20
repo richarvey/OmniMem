@@ -313,6 +313,16 @@ pub struct ScrubberBuilder {
     known: KnownSecrets,
     key: Option<[u8; 32]>,
     quarantine_blocks: u32,
+    allow: Vec<(Option<String>, Allow)>,
+}
+
+/// An allowlist entry a person added beside the rule files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// A value matching this regex is not a secret.
+    Regex(String),
+    /// A value containing this word (in any case) is not a secret.
+    Stopword(String),
 }
 
 impl Default for ScrubberBuilder {
@@ -324,6 +334,7 @@ impl Default for ScrubberBuilder {
             known: KnownSecrets::default(),
             key: None,
             quarantine_blocks: DEFAULT_QUARANTINE_BLOCKS,
+            allow: Vec::new(),
         }
     }
 }
@@ -371,6 +382,46 @@ impl ScrubberBuilder {
         self
     }
 
+    /// Let a value through: for one rule (by id), or for every rule with
+    /// `None`. An entry for a rule the gate doesn't have does nothing, which
+    /// errs towards redacting.
+    pub fn allow(mut self, rule: Option<&str>, entry: Allow) -> Self {
+        self.allow.push((rule.map(str::to_lowercase), entry));
+        self
+    }
+
+    /// Apply what the settings say. `get` reads a setting (pass
+    /// `omnimem_core::env::var`): `SCRUB_RULES_FILE`, `SCRUB_PII` and
+    /// `SCRUB_QUARANTINE_BLOCKS`, plus the values of OmniMem's own secret
+    /// settings ([`SECRET_SETTINGS`]), registered as known secrets with the
+    /// salt the builder already has. Each problem is an error, never a
+    /// quietly smaller gate.
+    pub fn with_settings(mut self, get: &dyn Fn(&str) -> Option<String>) -> Result<Self, Error> {
+        if let Some(path) = get("SCRUB_RULES_FILE").filter(|p| !p.trim().is_empty()) {
+            let text = std::fs::read_to_string(path.trim()).map_err(|e| Error::Setting {
+                setting: "SCRUB_RULES_FILE",
+                message: format!("can't read {}: {e}", path.trim()),
+            })?;
+            self = self.rules_toml(path.trim().to_owned(), text);
+        }
+        if let Some(pii) = get("SCRUB_PII") {
+            self = self.pii_classes(PiiClass::parse_list(&pii)?);
+        }
+        if let Some(blocks) = get("SCRUB_QUARANTINE_BLOCKS").filter(|b| !b.trim().is_empty()) {
+            let blocks = blocks.trim().parse().map_err(|_| Error::Setting {
+                setting: "SCRUB_QUARANTINE_BLOCKS",
+                message: format!("{:?} is not a whole number", blocks.trim()),
+            })?;
+            self = self.quarantine_blocks(blocks);
+        }
+        for name in SECRET_SETTINGS {
+            if let Some(value) = get(name) {
+                self.known.add(name, &value);
+            }
+        }
+        Ok(self)
+    }
+
     pub fn build(self) -> Result<Scrubber, Error> {
         let mut rules: Vec<Rule> = Vec::new();
         let mut allowlists: Vec<Allowlist> = Vec::new();
@@ -396,6 +447,17 @@ impl ScrubberBuilder {
         }
         for (name, text) in &self.files {
             merge(rules::parse(text, name)?, &|_| true);
+        }
+        for (rule, entry) in &self.allow {
+            let list = Allowlist::from_entry(entry)?;
+            match rule {
+                None => allowlists.push(list),
+                Some(id) => {
+                    if let Some(rule) = rules.iter_mut().find(|r| &r.id == id) {
+                        rule.allowlists.push(list);
+                    }
+                }
+            }
         }
         // One pass over the text that says which rules can match at all. A
         // very large rule file (gitleaks' own 220 rules) makes a set too big
@@ -502,38 +564,15 @@ impl Scrubber {
         })
     }
 
-    /// The gate as the settings configure it. `get` reads a setting (pass
-    /// `omnimem_core::env::var`): `SCRUB_RULES_FILE`, `SCRUB_PII` and
-    /// `SCRUB_QUARANTINE_BLOCKS`, plus the values of OmniMem's own secret
-    /// settings ([`SECRET_SETTINGS`]), registered as known secrets. Each
-    /// problem is an error, never a quietly smaller gate.
+    /// The gate as the settings configure it, with nothing from a store:
+    /// [`ScrubberBuilder::with_settings`] on an empty builder, the secrets
+    /// hashed with a salt that lasts as long as the process.
     #[cfg(feature = "os-random")]
     pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Scrubber, Error> {
-        let mut builder = Scrubber::builder();
-        if let Some(path) = get("SCRUB_RULES_FILE").filter(|p| !p.trim().is_empty()) {
-            let text = std::fs::read_to_string(path.trim()).map_err(|e| Error::Setting {
-                setting: "SCRUB_RULES_FILE",
-                message: format!("can't read {}: {e}", path.trim()),
-            })?;
-            builder = builder.rules_toml(path.trim().to_owned(), text);
-        }
-        if let Some(pii) = get("SCRUB_PII") {
-            builder = builder.pii_classes(PiiClass::parse_list(&pii)?);
-        }
-        if let Some(blocks) = get("SCRUB_QUARANTINE_BLOCKS").filter(|b| !b.trim().is_empty()) {
-            let blocks = blocks.trim().parse().map_err(|_| Error::Setting {
-                setting: "SCRUB_QUARANTINE_BLOCKS",
-                message: format!("{:?} is not a whole number", blocks.trim()),
-            })?;
-            builder = builder.quarantine_blocks(blocks);
-        }
-        let mut known = KnownSecrets::with_random_salt();
-        for name in SECRET_SETTINGS {
-            if let Some(value) = get(name) {
-                known.add(name, &value);
-            }
-        }
-        builder.known_secrets(known).build()
+        Scrubber::builder()
+            .known_secrets(KnownSecrets::with_random_salt())
+            .with_settings(get)?
+            .build()
     }
 
     /// The rules in force, in the order they run.
@@ -930,6 +969,35 @@ mod tests {
             "{out}"
         );
         assert_eq!(report.counts.get(KNOWN_SECRET_RULE), Some(&1));
+    }
+
+    #[test]
+    fn a_persons_allowlist_entry_lets_a_value_through() {
+        let text = "password: hunter2correcthorse";
+        let per_rule = Scrubber::builder()
+            .allow(
+                Some("password-assignment"),
+                Allow::Stopword("Hunter2".into()),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(per_rule.scan(&RawText::from(text)).0.as_str(), text);
+        let global = Scrubber::builder()
+            .allow(None, Allow::Regex("^hunter2".into()))
+            .build()
+            .unwrap();
+        assert_eq!(global.scan(&RawText::from(text)).0.as_str(), text);
+        let other_rule = Scrubber::builder()
+            .allow(Some("no-such-rule"), Allow::Stopword("hunter2".into()))
+            .build()
+            .unwrap();
+        assert_ne!(other_rule.scan(&RawText::from(text)).0.as_str(), text);
+        assert!(
+            Scrubber::builder()
+                .allow(None, Allow::Regex("(".into()))
+                .build()
+                .is_err()
+        );
     }
 
     #[test]

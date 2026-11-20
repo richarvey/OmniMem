@@ -490,6 +490,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Off, or any of email, phone, ip and tailnet, separated by commas. Each one named is taken out of session logs as secrets are: email addresses, phone numbers, private and Tailscale IP addresses, and tailnet host names.",
             ),
             setting(
+                "TRANSCRIPT_RETENTION",
+                "Keep scrubbed session text",
+                Kind::Text,
+                "none",
+                "none, the default, keeps no text from a session log: only an index of what was read and what was found. scrubbed:30 keeps each session's turns, with the secrets already taken out, for 30 days (any number of days works), so they can be read again when a rule or a detector improves.",
+            ),
+            setting(
                 "SCRUB_QUARANTINE_BLOCKS",
                 "Hold a session after (dropped segments)",
                 Kind::Integer,
@@ -770,6 +777,33 @@ fn validate(setting: &Setting, value: &str) -> Result<(), String> {
         Kind::Flag => matches!(value, "true" | "false"),
         Kind::Choice(choices) => choices.contains(&value),
     };
+    // Two settings are text with a shape of their own. Saying so here is
+    // kinder than the gate refusing to build later.
+    if ok
+        && setting.name == "TRANSCRIPT_RETENTION"
+        && omnimem_engine::parse_transcript_retention(value).is_none()
+    {
+        return Err(format!(
+            "{} (TRANSCRIPT_RETENTION) must be none, or scrubbed: and a number of days, such as scrubbed:30",
+            setting.label
+        ));
+    }
+    if ok
+        && setting.name == "SCRUB_PII"
+        && !value.trim().eq_ignore_ascii_case("off")
+        && !value
+            .split(',')
+            .map(str::trim)
+            .filter(|class| !class.is_empty())
+            .all(|class| {
+                ["email", "phone", "ip", "tailnet"].contains(&class.to_ascii_lowercase().as_str())
+            })
+    {
+        return Err(format!(
+            "{} (SCRUB_PII) must be off, or any of email, phone, ip and tailnet separated by commas",
+            setting.label
+        ));
+    }
     if ok {
         Ok(())
     } else {
@@ -1034,5 +1068,28 @@ mod tests {
         assert!(validate(find("RSS_REQUIRE_LICENCE"), "yes").is_err());
         assert!(validate(find("UPDATE_CHECK"), "false").is_ok());
         assert!(validate(find("UPDATE_CHECK"), "off").is_err());
+    }
+
+    #[test]
+    fn the_session_log_settings_have_shapes_of_their_own() {
+        let find = |name: &str| settings().find(|s| s.name == name).unwrap();
+        for good in ["none", "scrubbed:30", "scrubbed:1"] {
+            assert!(
+                validate(find("TRANSCRIPT_RETENTION"), good).is_ok(),
+                "{good}"
+            );
+        }
+        for bad in ["scrubbed", "scrubbed:0", "30", "raw:7"] {
+            assert!(
+                validate(find("TRANSCRIPT_RETENTION"), bad).is_err(),
+                "{bad}"
+            );
+        }
+        for good in ["off", "email", "email, ip", "phone,tailnet"] {
+            assert!(validate(find("SCRUB_PII"), good).is_ok(), "{good}");
+        }
+        for bad in ["emails", "email;ip", "everything"] {
+            assert!(validate(find("SCRUB_PII"), bad).is_err(), "{bad}");
+        }
     }
 }

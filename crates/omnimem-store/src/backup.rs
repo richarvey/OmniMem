@@ -60,6 +60,11 @@ pub struct BackupFile {
     pub feeds: Option<Vec<Value>>,
     /// The audit log's rows, when the backup was made with them.
     pub audit: Option<Vec<Value>>,
+    /// The daydream tables (session log index, signals, scrub rules), when
+    /// the store held any. `None` for every store that never read a log, and
+    /// for every backup made before 7.2. [`Store::restore_backup`] leaves it
+    /// alone: it is merged by [`Store::restore_daydream`], through the gate.
+    pub daydream: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -97,6 +102,8 @@ struct BackupOut<'a> {
     feeds: Option<&'a Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audit: Option<&'a Vec<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daydream: Option<&'a Value>,
 }
 
 impl<'a> From<&'a BackupFile> for BackupOut<'a> {
@@ -106,6 +113,7 @@ impl<'a> From<&'a BackupFile> for BackupOut<'a> {
             data: &backup.data,
             feeds: backup.feeds.as_ref(),
             audit: backup.audit.as_ref(),
+            daydream: backup.daydream.as_ref(),
         }
     }
 }
@@ -202,11 +210,21 @@ impl BackupFile {
                 ));
             }
         };
+        let daydream = match top.remove("daydream") {
+            None | Some(Value::Null) => None,
+            Some(section @ Value::Object(_)) => Some(section),
+            Some(_) => {
+                return Err(StoreError::Backup(
+                    "the backup's `daydream` is not an object".into(),
+                ));
+            }
+        };
         Ok(Self {
             metadata: top.remove("metadata").unwrap_or(Value::Null),
             data,
             feeds,
             audit,
+            daydream,
         })
     }
 }
@@ -551,11 +569,15 @@ impl Store {
             "namespaces": counts,
             "version": env!("CARGO_PKG_VERSION"),
         });
+        drop(rows);
+        drop(stmt);
+        drop(conn);
         Ok(BackupFile {
             metadata,
             data,
             feeds: None,
             audit: None,
+            daydream: self.dump_daydream()?,
         })
     }
 }

@@ -23,6 +23,7 @@ mod reindex;
 mod schema;
 mod store;
 mod time;
+mod transcripts;
 mod vectors;
 
 pub use audit::{Actor, AuditLevel, AuditQuery, AuditRow, Op, OpGuard, ScopeGuard, enter, op};
@@ -38,6 +39,12 @@ pub use store::{
 pub use store::{
     known_at, retired_at_of, time_of, trust_at, trust_of, valid_at, valid_at_as_known,
     valid_from_of, valid_to_known_at, valid_to_of, valid_to_recorded_at,
+};
+pub use transcripts::{
+    DaydreamRestore, DaydreamSignal, Detail, NewSession, NewSignal, Origin, Recorded,
+    RetainedToolCall, RetainedTurn, ScrubFingerprint, ScrubRule, ScrubRuleKind, SourceKind,
+    SourceState, StoredToolCall, StoredTurn, TRANSCRIPT_KEY_PREFIX, TranscriptSession,
+    TranscriptSource,
 };
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;

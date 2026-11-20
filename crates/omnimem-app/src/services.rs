@@ -81,6 +81,9 @@ pub fn open_engine(db: &Path) -> Result<Engine> {
     if let Err(e) = engine.prune_audit() {
         tracing::warn!(error = %e, "could not prune the audit log");
     }
+    if let Err(e) = engine.purge_expired_transcripts() {
+        tracing::warn!(error = %e, "could not drop retained session log text");
+    }
     if let Some(llm) = AnthropicConfig::from_env() {
         let client = AnthropicClient::new(llm).context("starting the Anthropic client")?;
         engine = engine.with_llm(Arc::new(client));

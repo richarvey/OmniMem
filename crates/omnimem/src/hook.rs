@@ -429,25 +429,16 @@ fn added_lines(patch: &str) -> String {
 /// the worst place for one, because recall will helpfully put it back into a
 /// later session's context.
 ///
-/// The scrub gate (`omnimem-scrub`) does the work: the full built-in rule
-/// pack, `SCRUB_RULES_FILE` and `SCRUB_PII` when they are set, and OmniMem's
-/// own secrets (`MCP_AUTH_TOKEN`, the API key) matched by fingerprint. A rule
-/// file that won't load fails closed: the record is not written at all,
-/// rather than written through a smaller gate.
-fn redact(text: &str) -> Option<String> {
-    use std::sync::OnceLock;
-    static GATE: OnceLock<Option<omnimem_scrub::Scrubber>> = OnceLock::new();
-    let gate = GATE.get_or_init(|| {
-        match omnimem_scrub::Scrubber::from_settings(&|name| omnimem_core::env::var(name)) {
-            Ok(gate) => Some(gate),
-            Err(e) => {
-                eprintln!("omnimem hook: the scrub gate didn't load, so nothing is recorded: {e}");
-                None
-            }
-        }
-    });
-    let (clean, _) = gate.as_ref()?.scan(&omnimem_scrub::RawText::from(text));
-    Some(clean.into_string())
+/// The scrub gate (`omnimem-scrub`) does the work, built from the store
+/// (`omnimem_engine::scrub_gate`): the full built-in rule pack, a person's own
+/// rules, the secrets they registered and OmniMem's own (`MCP_AUTH_TOKEN`,
+/// the API key) matched by fingerprint, and `SCRUB_RULES_FILE` and
+/// `SCRUB_PII` when they are set. A gate that won't build fails closed: the
+/// record is not written at all, rather than written through a smaller gate.
+fn redact(gate: &omnimem_scrub::Scrubber, text: &str) -> String {
+    gate.scan(&omnimem_scrub::RawText::from(text))
+        .0
+        .into_string()
 }
 
 /// What a session did, read back from its transcript.
@@ -533,7 +524,14 @@ fn read_transcript(path: &Path) -> SessionWork {
 /// abandoned after two messages, has nothing worth a permanent record, and
 /// writing one anyway is how a store fills with noise that outranks the
 /// memories somebody meant to keep.
-fn session_record(work: &SessionWork) -> Option<String> {
+fn session_record(work: &SessionWork, gate: &omnimem_scrub::Scrubber) -> Option<String> {
+    let text = session_text(work)?;
+    let text: String = redact(gate, &text).chars().take(MAX_RECORD_CHARS).collect();
+    Some(text)
+}
+
+/// [`session_record`] before the gate: only ever handed to it.
+fn session_text(work: &SessionWork) -> Option<String> {
     if work.edits == 0 || work.closing_summary.trim().is_empty() {
         return None;
     }
@@ -548,8 +546,6 @@ fn session_record(work: &SessionWork) -> Option<String> {
         files.sort();
         text.push_str(&format!("\n\nFiles changed: {}", files.join(", ")));
     }
-    let text = redact(&text)?;
-    let text: String = text.chars().take(MAX_RECORD_CHARS).collect();
     Some(text)
 }
 
@@ -705,14 +701,27 @@ fn record_session(db: &Path, project: &str, payload: &Value) -> Result<()> {
         return Ok(());
     };
     let work = read_transcript(Path::new(path));
-    let Some(content) = session_record(&work) else {
+    // Nothing worth a record: don't open the store for it.
+    if session_text(&work).is_none() {
         return Ok(());
-    };
+    }
 
     // SessionEnd can fire more than once for one session (a /clear followed by
     // an exit), and a duplicate record is worse than none: it doubles the
     // session's weight in every later recall.
     let store = std::sync::Arc::new(Store::open(db)?);
+    let gate = match omnimem_engine::scrub_gate(&store) {
+        Ok(gate) => gate,
+        Err(e) => {
+            // Fail closed, and say why: the message names a rule file or a
+            // rule, never anything from the session.
+            eprintln!("omnimem hook: {e}");
+            return Ok(());
+        }
+    };
+    let Some(content) = session_record(&work, &gate) else {
+        return Ok(());
+    };
     let marker = format!(
         "meta:session_log:{}",
         payload
@@ -900,6 +909,11 @@ mod tests {
         assert!(reason.contains("specific reason"), "{reason}");
     }
 
+    /// The gate a store with nothing of its own in it builds.
+    fn gate() -> omnimem_scrub::Scrubber {
+        omnimem_engine::scrub_gate(&Store::open_in_memory().unwrap()).unwrap()
+    }
+
     #[test]
     fn credentials_never_reach_the_store() {
         // A transcript is where secrets surface. Recall would put anything
@@ -946,7 +960,7 @@ mod tests {
         {
             // The message names the case, never the text: a failure here means
             // the secret came through, so printing it would log it.
-            let clean = redact(line).expect("the built-in gate loads");
+            let clean = redact(&gate(), line);
             assert!(!clean.contains(secret), "case {case} not redacted");
             assert!(
                 clean.contains("[redacted:"),
@@ -955,7 +969,7 @@ mod tests {
         }
         let ordinary = "Implemented make_limiter with pellham and the suite passed.";
         assert_eq!(
-            redact(ordinary).as_deref(),
+            Some(redact(&gate(), ordinary)).as_deref(),
             Some(ordinary),
             "ordinary prose must survive"
         );
@@ -970,13 +984,13 @@ mod tests {
             closing_summary: "I looked at the config and it seems fine.".into(),
             ..Default::default()
         };
-        assert!(session_record(&read_only).is_none());
+        assert!(session_record(&read_only, &gate()).is_none());
 
         let silent = SessionWork {
             edits: 3,
             ..Default::default()
         };
-        assert!(session_record(&silent).is_none());
+        assert!(session_record(&silent, &gate()).is_none());
     }
 
     #[test]
@@ -987,7 +1001,8 @@ mod tests {
             files: vec!["shard.rs".into(), "Cargo.toml".into()],
             edits: 2,
         };
-        let record = session_record(&work).expect("a session that changed files is worth keeping");
+        let record =
+            session_record(&work, &gate()).expect("a session that changed files is worth keeping");
         assert!(
             record.contains("Asked to: implement rate limiting"),
             "{record}"

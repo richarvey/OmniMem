@@ -143,6 +143,11 @@ pub struct EngineConfig {
     /// maintenance pass; 0, the default since 7.0.11, keeps them for ever,
     /// since `known_at` reads history only as far back as the log goes.
     pub audit_retention_days: u32,
+    /// `TRANSCRIPT_RETENTION`: how many days a session log's scrubbed turns
+    /// are kept, so the detectors can run over them again. `None`, the
+    /// default (`none`), keeps no turn text at all; `scrubbed:<days>` is the
+    /// only other value.
+    pub transcript_retention_days: Option<u32>,
     /// `DEPRIORITISED_WEIGHT`
     pub deprioritised_weight: f64,
     /// `TRUST_DISPUTED_WEIGHT`: how much a memory in a confirmed, unresolved
@@ -231,6 +236,7 @@ impl Default for EngineConfig {
             graveyard_scope: GraveyardScope::Project,
             audit_log: AuditLevel::Lifecycle,
             audit_retention_days: 0,
+            transcript_retention_days: None,
             deprioritised_weight: 0.2,
             trust_disputed_weight: 0.8,
             trust_candidate_weight: 0.9,
@@ -304,6 +310,29 @@ const NON_NEGATIVE: std::ops::RangeInclusive<f64> = 0.0..=f64::MAX;
 
 /// `GRAVEYARD_SCOPE`, falling back to the default (with a warning) on a value
 /// that is neither `project` nor `all`, like the numeric settings do.
+/// `TRANSCRIPT_RETENTION` read: `Some(None)` for `none` (or nothing),
+/// `Some(Some(days))` for `scrubbed:<days>` with at least one day, and `None`
+/// when it is neither.
+pub fn parse_transcript_retention(raw: &str) -> Option<Option<u32>> {
+    let raw = raw.trim().to_ascii_lowercase();
+    if raw.is_empty() || raw == "none" {
+        return Some(None);
+    }
+    raw.strip_prefix("scrubbed:")
+        .and_then(|days| days.trim().parse::<u32>().ok())
+        .filter(|&days| days >= 1)
+        .map(Some)
+}
+
+/// What isn't a value keeps nothing, which is the safe way to be wrong.
+fn transcript_retention() -> Option<u32> {
+    let raw = text("TRANSCRIPT_RETENTION")?;
+    parse_transcript_retention(&raw).unwrap_or_else(|| {
+        warn!("TRANSCRIPT_RETENTION={raw:?} is not none or scrubbed:<days>; keeping no turn text");
+        None
+    })
+}
+
 fn graveyard_scope(default: GraveyardScope) -> GraveyardScope {
     match text("GRAVEYARD_SCOPE") {
         None => default,
@@ -410,6 +439,7 @@ impl EngineConfig {
             graveyard_scope: graveyard_scope(d.graveyard_scope),
             audit_log: audit_level_from_env(),
             audit_retention_days: number("AUDIT_RETENTION_DAYS", d.audit_retention_days),
+            transcript_retention_days: transcript_retention(),
             deprioritised_weight: float("DEPRIORITISED_WEIGHT", d.deprioritised_weight, UNIT),
             trust_disputed_weight: float("TRUST_DISPUTED_WEIGHT", d.trust_disputed_weight, UNIT),
             trust_candidate_weight: float("TRUST_CANDIDATE_WEIGHT", d.trust_candidate_weight, UNIT),
@@ -566,6 +596,25 @@ mod tests {
             0.0
         );
         assert_eq!(float("OMNIMEM_TEST_UNSET", 0.25, UNIT), 0.25);
+    }
+
+    #[test]
+    fn transcript_retention_keeps_nothing_unless_asked_properly() {
+        assert_eq!(EngineConfig::default().transcript_retention_days, None);
+        assert_eq!(parse_transcript_retention("none"), Some(None));
+        assert_eq!(parse_transcript_retention(""), Some(None));
+        assert_eq!(parse_transcript_retention("scrubbed:30"), Some(Some(30)));
+        assert_eq!(parse_transcript_retention(" Scrubbed: 7 "), Some(Some(7)));
+        for wrong in [
+            "scrubbed",
+            "scrubbed:0",
+            "scrubbed:-1",
+            "raw:30",
+            "30",
+            "yes",
+        ] {
+            assert_eq!(parse_transcript_retention(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

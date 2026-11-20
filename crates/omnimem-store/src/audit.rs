@@ -388,6 +388,17 @@ const BOOKKEEPING: [&str; 16] = [
     "trust_offered",
 ];
 
+/// Empty what earlier rows said about `key`, keeping who, when, the action
+/// and the reason: what a deleted session log leaves behind. Returns how
+/// many rows changed.
+pub(crate) fn scrub_events(conn: &Connection, key: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE audit SET changed_from = '{}', changed_to = '{}'
+          WHERE key = ?1 AND (changed_from != '{}' OR changed_to != '{}')",
+        [key],
+    )?)
+}
+
 fn scrub_map(map: &mut Map<String, Value>) -> bool {
     let before = map.len();
     map.retain(|name, _| KEPT.contains(&name.as_str()) || BOOKKEEPING.contains(&name.as_str()));
@@ -723,6 +734,24 @@ impl Recorder {
             ("trust_offered".to_owned(), Value::from(offered)),
         ]);
         self.insert(conn, "restore_trust_refused", key, &from, &to)
+    }
+
+    /// Something that isn't a memory changed (a session log was read,
+    /// released or deleted), recorded when the log is at `level` or above.
+    /// `detail` is counts and switches only: these rows never hold text, so
+    /// `scrub_forgotten` has nothing to take out of them.
+    pub(crate) fn event(
+        &self,
+        conn: &Connection,
+        action: &str,
+        level: AuditLevel,
+        key: &str,
+        detail: Map<String, Value>,
+    ) -> Result<()> {
+        if !self.enabled() || self.level < level {
+            return Ok(());
+        }
+        self.insert(conn, action, key, &Map::new(), &detail)
     }
 
     /// Topics added to or removed from the suppressed set, one row each.

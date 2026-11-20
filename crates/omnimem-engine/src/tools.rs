@@ -1552,11 +1552,18 @@ impl Engine {
         {
             return error("Invalid backup audit format");
         }
+        if value
+            .get("daydream")
+            .is_some_and(|d| !d.is_object() && !d.is_null())
+        {
+            return error("Invalid backup daydream format");
+        }
         let backup = BackupFile::from_value(value).unwrap_or(BackupFile {
             metadata: Value::Null,
             data: Map::new(),
             feeds: None,
             audit: None,
+            daydream: None,
         });
         if let Some(bad) = backup
             .data
@@ -1584,6 +1591,19 @@ impl Engine {
             }
             if let Some(audit) = &backup.audit {
                 result["audit_in_backup"] = json!(audit.len());
+            }
+            if let Some(daydream) = &backup.daydream {
+                let count = |name: &str| {
+                    daydream
+                        .get(name)
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                };
+                result["daydream_in_backup"] = json!({
+                    "sessions": count("sessions"),
+                    "sources": count("sources"),
+                    "scrub_rules": count("scrub_rules"),
+                });
             }
             return Ok(result);
         }
@@ -1633,6 +1653,22 @@ impl Engine {
                 Err(e) => {
                     warn!(error = %e, "could not restore the audit log");
                     result["audit"] = json!({"error": "could not restore the audit log"});
+                }
+            }
+        }
+        if let Some(section) = &backup.daydream {
+            // Through the gate: a backup is a file, and nothing in it is
+            // taken as already scrubbed. Only a backup that carries the
+            // section adds anything here.
+            let restored = self
+                .scrub_gate()
+                .and_then(|gate| Ok(self.store.restore_daydream(section, &gate)?));
+            match restored {
+                Ok(report) => result["daydream"] = json!(report),
+                Err(e) => {
+                    warn!(error = %e, "could not restore the session log index");
+                    result["daydream"] =
+                        json!({"error": "could not restore the session log index"});
                 }
             }
         }

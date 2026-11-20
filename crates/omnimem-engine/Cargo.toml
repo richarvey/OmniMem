@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 omnimem-core.workspace = true
+omnimem-scrub.workspace = true
 omnimem-store.workspace = true
 regex.workspace = true
 serde.workspace = true

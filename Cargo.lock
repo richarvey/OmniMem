@@ -3091,6 +3091,7 @@ version = "7.2.0-dev"
 dependencies = [
  "chrono",
  "omnimem-core",
+ "omnimem-scrub",
  "omnimem-store",
  "regex",
  "serde",
@@ -3162,6 +3163,7 @@ name = "omnimem-scrub"
 version = "7.2.0-dev"
 dependencies = [
  "getrandom 0.4.3",
+ "omnimem-scrub",
  "proptest",
  "regex",
  "serde",
@@ -3206,7 +3208,9 @@ dependencies = [
 name = "omnimem-store"
 version = "7.2.0-dev"
 dependencies = [
+ "getrandom 0.4.3",
  "omnimem-core",
+ "omnimem-scrub",
  "rusqlite",
  "serde",
  "serde_json",

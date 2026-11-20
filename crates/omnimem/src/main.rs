@@ -709,6 +709,21 @@ fn import(db: &Database, file: &Path, no_embed: bool) -> Result<()> {
         let (added, skipped) = store.merge_audit(rows)?;
         eprintln!("audit log: {added} rows added, {skipped} already there");
     }
+    if let Some(section) = &backup.daydream {
+        // Through the scrub gate, as everything read from a session log is.
+        let gate = omnimem_engine::scrub_gate(&store)?;
+        let restored = store.restore_daydream(section, &gate)?;
+        eprintln!(
+            "session logs: {} sessions and {} signals added, {} sessions already there",
+            restored.sessions, restored.signals, restored.sessions_already_present
+        );
+        if restored.fingerprints_other_salt > 0 {
+            eprintln!(
+                "{} registered secrets came from another store and can't be matched here: register them again",
+                restored.fingerprints_other_salt
+            );
+        }
+    }
     eprintln!(
         "imported {} into {} in {:.1}s",
         file.display(),

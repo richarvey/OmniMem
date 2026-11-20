@@ -303,6 +303,9 @@ impl Engine {
         if let Err(e) = self.prune_audit() {
             error!(error = %e, "could not prune the audit log");
         }
+        if let Err(e) = self.purge_expired_transcripts() {
+            error!(error = %e, "could not drop retained session log text");
+        }
         let mut archived = Vec::new();
         match self.find_all_duplicates(Namespace::Episodic, None, Some(project)) {
             Ok(clusters) => {

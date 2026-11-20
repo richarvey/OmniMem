@@ -1,0 +1,1533 @@
+//! Session logs and what daydream found in them (schema 7).
+//!
+//! What is kept is an index, not the conversation: which sources there are
+//! and how far each was read, one row per session with the scrub gate's
+//! report, and the signals the detectors found. A turn's text is stored only
+//! when `TRANSCRIPT_RETENTION` asks for it, already scrubbed, and it goes
+//! when its time is up.
+//!
+//! Text only gets in as [`CleanText`], so nothing reaches these tables that
+//! hasn't been through the gate. Text read back out comes as [`RawText`]: the
+//! caller scans it again, which changes nothing in text the gate wrote and
+//! catches anything a newer rule would. That is also why a backup's daydream
+//! section is restored through [`Store::restore_daydream`], which takes the
+//! gate: a backup is a file, and a file can be edited.
+
+use std::collections::BTreeMap;
+
+use omnimem_scrub::{
+    Allow, CleanText, Fingerprint, KnownSecrets, RawText, Report, ScanSession, Scrubber,
+    ScrubberBuilder,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::audit::AuditLevel;
+use crate::time::now;
+use crate::{Result, Store, StoreError};
+
+/// The audit log's key for a session: `transcript:<client>:<session id>`.
+pub const TRANSCRIPT_KEY_PREFIX: &str = "transcript:";
+
+/// How a session reached OmniMem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Read from the client's own files.
+    Disk,
+    /// Uploaded through the settings panel.
+    Upload,
+    /// Handed over by a session-end hook.
+    Hook,
+    /// Sent by the agent itself through `submit_session_log`: the model
+    /// chose what to report, so it counts half.
+    AgentReported,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disk => "disk",
+            Self::Upload => "upload",
+            Self::Hook => "hook",
+            Self::AgentReported => "agent_reported",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        [Self::Disk, Self::Upload, Self::Hook, Self::AgentReported]
+            .into_iter()
+            .find(|o| o.as_str() == raw)
+    }
+}
+
+/// Whether a source is a client's folder or one log file in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Root,
+    File,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::File => "file",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        if raw == "root" {
+            Self::Root
+        } else {
+            Self::File
+        }
+    }
+}
+
+/// What discovery last found at a source's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    Found,
+    Missing,
+    Unreadable,
+}
+
+impl SourceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Found => "found",
+            Self::Missing => "missing",
+            Self::Unreadable => "unreadable",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "missing" => Self::Missing,
+            "unreadable" => Self::Unreadable,
+            _ => Self::Found,
+        }
+    }
+}
+
+/// Where logs are, and how far one was read.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranscriptSource {
+    pub id: i64,
+    pub client: String,
+    pub path: String,
+    pub kind: SourceKind,
+    pub state: SourceState,
+    pub enabled: bool,
+    /// How many bytes of an append-only log have been read.
+    pub byte_offset: u64,
+    /// The file's size when it was last read.
+    pub size: u64,
+    /// SHA-256 of the bytes before `byte_offset`: if the file no longer
+    /// starts with them it was rewritten, and is read from the start.
+    pub prefix_sha256: String,
+    pub last_import_at: Option<f64>,
+    pub created_at: f64,
+}
+
+/// A tool call in a retained turn, going in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StoredToolCall {
+    pub name: CleanText,
+    pub input_summary: CleanText,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error_class: String,
+}
+
+/// A retained turn, going in: scrubbed text only.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StoredTurn {
+    pub index: u32,
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ts: Option<f64>,
+    pub text: CleanText,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<StoredToolCall>,
+}
+
+/// A tool call in a retained turn, coming back: scan it again before use.
+#[derive(Debug, Deserialize)]
+pub struct RetainedToolCall {
+    pub name: RawText,
+    pub input_summary: RawText,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub error_class: String,
+}
+
+/// A retained turn, coming back: scan it again before use.
+#[derive(Debug, Deserialize)]
+pub struct RetainedTurn {
+    pub index: u32,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub ts: Option<f64>,
+    pub text: RawText,
+    #[serde(default)]
+    pub tool_calls: Vec<RetainedToolCall>,
+}
+
+/// A session to record. Everything a transcript supplied is [`CleanText`].
+#[derive(Debug, Clone, Copy)]
+pub struct NewSession<'a> {
+    /// The adapter's own id for the client (`claude-code`, `codex`...).
+    pub client: &'a str,
+    pub session_id: &'a CleanText,
+    pub client_version: &'a CleanText,
+    pub models: &'a [CleanText],
+    pub project: &'a CleanText,
+    pub origin: Origin,
+    pub started_at: Option<f64>,
+    pub ended_at: Option<f64>,
+    /// The file it was read from, or the name of the upload. Empty for an
+    /// agent's own report.
+    pub source_path: &'a str,
+    /// SHA-256 of the bytes the session was read from.
+    pub source_sha256: &'a str,
+    pub byte_start: u64,
+    pub byte_end: u64,
+    pub turn_count: u32,
+    /// What the gate found while scanning it.
+    pub report: &'a Report,
+    /// Scrubbed turns to keep, and until when (`TRANSCRIPT_RETENTION`).
+    pub retain: Option<(&'a [StoredTurn], f64)>,
+}
+
+/// What recording a session did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    /// Not seen before.
+    New(i64),
+    /// Seen before from different bytes (an append-only log that grew): the
+    /// row is replaced and its signals dropped, to be found again.
+    Updated(i64),
+    /// The same session from the same bytes: nothing changed.
+    Unchanged(i64),
+}
+
+impl Recorded {
+    pub fn id(self) -> i64 {
+        match self {
+            Self::New(id) | Self::Updated(id) | Self::Unchanged(id) => id,
+        }
+    }
+}
+
+/// A session as recorded.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TranscriptSession {
+    pub id: i64,
+    pub client: String,
+    pub session_id: String,
+    pub client_version: String,
+    pub models: Vec<String>,
+    pub project: String,
+    pub origin: Origin,
+    pub started_at: Option<f64>,
+    pub ended_at: Option<f64>,
+    pub source_path: String,
+    pub source_sha256: String,
+    pub byte_start: u64,
+    pub byte_end: u64,
+    pub turn_count: u32,
+    /// The gate's report: counts and positions, never a value.
+    pub findings: Value,
+    pub quarantined: bool,
+    pub imported_at: f64,
+    pub daydreamed_at: Option<f64>,
+    /// Whether scrubbed turns are kept for it.
+    pub retained: bool,
+}
+
+impl TranscriptSession {
+    /// Its key in the audit log.
+    pub fn audit_key(&self) -> String {
+        audit_key(&self.client, &self.session_id)
+    }
+}
+
+fn audit_key(client: &str, session_id: &str) -> String {
+    format!("{TRANSCRIPT_KEY_PREFIX}{client}:{session_id}")
+}
+
+/// A value in a signal's detail: a number, or text that has been scrubbed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Detail {
+    Number(i64),
+    Text(CleanText),
+}
+
+/// Something a detector found in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSignal {
+    pub detector: &'static str,
+    pub turn_index: u32,
+    pub tool: CleanText,
+    pub error_class: &'static str,
+    /// What makes two signals the same pattern, for counting across
+    /// sessions. A detector builds it from names and hashes, not from text.
+    pub signal_key: String,
+    pub excerpt: CleanText,
+    pub detail: BTreeMap<&'static str, Detail>,
+}
+
+/// A signal as recorded, with what the reinforcement gate needs to know of
+/// its session. `excerpt` and `tool` come back raw: scan them before use.
+#[derive(Debug)]
+pub struct DaydreamSignal {
+    pub id: i64,
+    pub session: i64,
+    pub client: String,
+    pub session_id: String,
+    pub origin: Origin,
+    pub project: String,
+    pub models: Vec<String>,
+    pub detector: String,
+    pub turn_index: u32,
+    pub tool: RawText,
+    pub error_class: String,
+    pub signal_key: String,
+    pub excerpt: RawText,
+    pub detail: Value,
+}
+
+/// What a row of `scrub_rules` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrubRuleKind {
+    /// A rule file in gitleaks' format; `rule` is its label.
+    Rules,
+    /// A regex a value may match to be let through; `rule` is the rule id it
+    /// applies to, or empty for every rule.
+    AllowRegex,
+    /// A word a value may contain to be let through.
+    AllowStopword,
+}
+
+impl ScrubRuleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rules => "rules",
+            Self::AllowRegex => "allow_regex",
+            Self::AllowStopword => "allow_stopword",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        [Self::Rules, Self::AllowRegex, Self::AllowStopword]
+            .into_iter()
+            .find(|k| k.as_str() == raw)
+    }
+}
+
+/// A person's own rule file or allowlist entry.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ScrubRule {
+    pub id: i64,
+    pub kind: ScrubRuleKind,
+    pub rule: String,
+    pub body: String,
+    pub enabled: bool,
+    pub created_at: f64,
+}
+
+/// A registered secret as the store keeps it: never the value.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ScrubFingerprint {
+    pub id: i64,
+    pub label: String,
+    pub len: usize,
+    pub created_at: f64,
+}
+
+/// What restoring a backup's daydream section did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DaydreamRestore {
+    pub sources: usize,
+    pub sessions: usize,
+    pub sessions_already_present: usize,
+    pub signals: usize,
+    pub scrub_rules: usize,
+    pub fingerprints: usize,
+    /// Fingerprints hashed with another store's salt, which this store can't
+    /// match against: register those secrets again.
+    pub fingerprints_other_salt: usize,
+    pub skipped_invalid: usize,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// A random 32 bytes kept in `store_meta` under `name`, made on first use.
+fn store_secret(conn: &Connection, name: &str) -> Result<[u8; 32]> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT value FROM store_meta WHERE name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(bytes) = existing.as_deref().and_then(unhex)
+        && let Ok(bytes) = <[u8; 32]>::try_from(bytes)
+    {
+        return Ok(bytes);
+    }
+    let mut bytes = [0u8; 32];
+    // The OS random source failing is not something to limp on from.
+    getrandom::fill(&mut bytes).expect("the OS random source");
+    conn.execute(
+        "INSERT INTO store_meta (name, value) VALUES (?1, ?2)
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        params![name, hex(&bytes)],
+    )?;
+    Ok(bytes)
+}
+
+fn models_of(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+const SESSION_COLUMNS: &str = "id, client, session_id, client_version, models, project, origin, started_at, ended_at,
+     source_path, source_sha256, byte_start, byte_end, turn_count, findings, quarantined, imported_at,
+     daydreamed_at, turns IS NOT NULL";
+
+fn session_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptSession> {
+    Ok(TranscriptSession {
+        id: row.get(0)?,
+        client: row.get(1)?,
+        session_id: row.get(2)?,
+        client_version: row.get(3)?,
+        models: models_of(&row.get::<_, String>(4)?),
+        project: row.get(5)?,
+        origin: Origin::parse(&row.get::<_, String>(6)?).unwrap_or(Origin::Disk),
+        started_at: row.get(7)?,
+        ended_at: row.get(8)?,
+        source_path: row.get(9)?,
+        source_sha256: row.get(10)?,
+        byte_start: row.get::<_, i64>(11)?.max(0) as u64,
+        byte_end: row.get::<_, i64>(12)?.max(0) as u64,
+        turn_count: row.get::<_, i64>(13)?.max(0) as u32,
+        findings: serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or(Value::Null),
+        quarantined: row.get(15)?,
+        imported_at: row.get(16)?,
+        daydreamed_at: row.get(17)?,
+        retained: row.get(18)?,
+    })
+}
+
+fn source_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptSource> {
+    Ok(TranscriptSource {
+        id: row.get(0)?,
+        client: row.get(1)?,
+        path: row.get(2)?,
+        kind: SourceKind::parse(&row.get::<_, String>(3)?),
+        state: SourceState::parse(&row.get::<_, String>(4)?),
+        enabled: row.get(5)?,
+        byte_offset: row.get::<_, i64>(6)?.max(0) as u64,
+        size: row.get::<_, i64>(7)?.max(0) as u64,
+        prefix_sha256: row.get(8)?,
+        last_import_at: row.get(9)?,
+        created_at: row.get(10)?,
+    })
+}
+
+const SOURCE_COLUMNS: &str = "id, client, path, kind, state, enabled, byte_offset, size, prefix_sha256, last_import_at, created_at";
+
+/// Blank the text of the signals behind memories about to be forgotten.
+///
+/// A daydreamed memory names the pattern it came from in its `signal_key`
+/// field. Forgetting it must take the words with it, so the excerpts those
+/// signals quote are emptied, in the delete's own transaction. The rows stay
+/// (detector, tool, error class), so the pattern still counts as seen.
+pub(crate) fn scrub_signals_of(conn: &Connection, memory_keys: &[&str]) -> Result<usize> {
+    if memory_keys.is_empty() {
+        return Ok(0);
+    }
+    let marks = std::iter::repeat_n("?", memory_keys.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let signal_keys: Vec<String> = {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT json_extract(fields, '$.signal_key') FROM memories
+              WHERE key IN ({marks}) AND json_extract(fields, '$.signal_key') IS NOT NULL"
+        ))?;
+        stmt.query_map(rusqlite::params_from_iter(memory_keys), |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let mut scrubbed = 0;
+    for key in signal_keys.iter().filter(|k| !k.is_empty()) {
+        scrubbed += conn.execute(
+            "UPDATE daydream_signals SET excerpt = '', detail = '{}' WHERE signal_key = ?1 AND (excerpt != '' OR detail != '{}')",
+            [key],
+        )?;
+    }
+    Ok(scrubbed)
+}
+
+impl Store {
+    // ── sources ────────────────────────────────────────────────────────────
+
+    /// Record a place logs are read from, or what discovery now finds there.
+    /// A source already known keeps its offset and its enabled switch.
+    pub fn transcript_source_upsert(
+        &self,
+        client: &str,
+        path: &str,
+        kind: SourceKind,
+        state: SourceState,
+    ) -> Result<TranscriptSource> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO transcript_sources (client, path, kind, state, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (client, path) DO UPDATE SET state = excluded.state, kind = excluded.kind",
+            params![client, path, kind.as_str(), state.as_str(), now()],
+        )?;
+        Ok(conn.query_row(
+            &format!(
+                "SELECT {SOURCE_COLUMNS} FROM transcript_sources WHERE client = ?1 AND path = ?2"
+            ),
+            params![client, path],
+            source_of,
+        )?)
+    }
+
+    /// Every source, by client then path.
+    pub fn transcript_sources(&self) -> Result<Vec<TranscriptSource>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SOURCE_COLUMNS} FROM transcript_sources ORDER BY client, path"
+        ))?;
+        let rows = stmt.query_map([], source_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn transcript_source(&self, client: &str, path: &str) -> Result<Option<TranscriptSource>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                &format!("SELECT {SOURCE_COLUMNS} FROM transcript_sources WHERE client = ?1 AND path = ?2"),
+                params![client, path],
+                source_of,
+            )
+            .optional()?)
+    }
+
+    pub fn transcript_source_set_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE transcript_sources SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )? == 1)
+    }
+
+    /// How far a log has now been read.
+    pub fn transcript_source_progress(
+        &self,
+        id: i64,
+        byte_offset: u64,
+        size: u64,
+        prefix_sha256: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "UPDATE transcript_sources SET byte_offset = ?2, size = ?3, prefix_sha256 = ?4, last_import_at = ?5, state = 'found'
+              WHERE id = ?1",
+            params![id, byte_offset as i64, size as i64, prefix_sha256, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Forget a source. The sessions read from it stay.
+    pub fn transcript_source_delete(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM transcript_sources WHERE id = ?1", [id])?
+            == 1)
+    }
+
+    // ── sessions ───────────────────────────────────────────────────────────
+
+    /// Record a session that has been through the gate.
+    ///
+    /// A session is the same session when its client and id match. From the
+    /// same bytes it is left alone; from different ones (a log that grew) its
+    /// row is replaced and its signals dropped, so the detectors run over the
+    /// whole of it again.
+    pub fn transcript_session_put(&self, session: &NewSession<'_>) -> Result<Recorded> {
+        let models = serde_json::to_string(&session.models).unwrap_or_else(|_| "[]".to_owned());
+        let findings = serde_json::to_string(session.report).unwrap_or_else(|_| "{}".to_owned());
+        let (turns, retain_until) = match session.retain {
+            Some((turns, until)) => (
+                Some(serde_json::to_string(turns).unwrap_or_else(|_| "[]".to_owned())),
+                Some(until),
+            ),
+            None => (None, None),
+        };
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let existing: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT id, source_sha256 FROM transcript_sessions WHERE client = ?1 AND session_id = ?2",
+                params![session.client, session.session_id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, sha)) = &existing
+            && sha == session.source_sha256
+            && !sha.is_empty()
+        {
+            return Ok(Recorded::Unchanged(*id));
+        }
+        let at = now();
+        let recorded = if let Some((id, _)) = existing {
+            tx.execute("DELETE FROM daydream_signals WHERE session = ?1", [id])?;
+            tx.execute(
+                "UPDATE transcript_sessions SET client_version = ?2, models = ?3, project = ?4, origin = ?5,
+                        started_at = ?6, ended_at = ?7, source_path = ?8, source_sha256 = ?9, byte_start = ?10,
+                        byte_end = ?11, turn_count = ?12, findings = ?13, quarantined = ?14, imported_at = ?15,
+                        daydreamed_at = NULL, turns = ?16, retain_until = ?17
+                  WHERE id = ?1",
+                params![
+                    id,
+                    session.client_version.as_str(),
+                    models,
+                    session.project.as_str(),
+                    session.origin.as_str(),
+                    session.started_at,
+                    session.ended_at,
+                    session.source_path,
+                    session.source_sha256,
+                    session.byte_start as i64,
+                    session.byte_end as i64,
+                    session.turn_count,
+                    findings,
+                    session.report.quarantined,
+                    at,
+                    turns,
+                    retain_until,
+                ],
+            )?;
+            Recorded::Updated(id)
+        } else {
+            tx.execute(
+                "INSERT INTO transcript_sessions (client, session_id, client_version, models, project, origin,
+                        started_at, ended_at, source_path, source_sha256, byte_start, byte_end, turn_count,
+                        findings, quarantined, imported_at, turns, retain_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    session.client,
+                    session.session_id.as_str(),
+                    session.client_version.as_str(),
+                    models,
+                    session.project.as_str(),
+                    session.origin.as_str(),
+                    session.started_at,
+                    session.ended_at,
+                    session.source_path,
+                    session.source_sha256,
+                    session.byte_start as i64,
+                    session.byte_end as i64,
+                    session.turn_count,
+                    findings,
+                    session.report.quarantined,
+                    at,
+                    turns,
+                    retain_until,
+                ],
+            )?;
+            Recorded::New(tx.last_insert_rowid())
+        };
+        // Counts only: a report has no values in it, and neither does this.
+        let detail = Map::from_iter([
+            ("client".to_owned(), json!(session.client)),
+            ("origin".to_owned(), json!(session.origin.as_str())),
+            ("turns".to_owned(), json!(session.turn_count)),
+            ("findings".to_owned(), json!(session.report.total())),
+            (
+                "dropped_segments".to_owned(),
+                json!(session.report.dropped_segments),
+            ),
+            ("quarantined".to_owned(), json!(session.report.quarantined)),
+        ]);
+        self.recorder().event(
+            &tx,
+            "log_import",
+            AuditLevel::Writes,
+            &audit_key(session.client, session.session_id.as_str()),
+            detail,
+        )?;
+        tx.commit()?;
+        Ok(recorded)
+    }
+
+    pub fn transcript_session(&self, id: i64) -> Result<Option<TranscriptSession>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM transcript_sessions WHERE id = ?1"),
+                [id],
+                session_of,
+            )
+            .optional()?)
+    }
+
+    /// Sessions, most recently imported first.
+    pub fn transcript_sessions(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<TranscriptSession>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM transcript_sessions ORDER BY imported_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+        ))?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], session_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn transcript_session_count(&self) -> Result<usize> {
+        let n: i64 =
+            self.conn()
+                .query_row("SELECT count(*) FROM transcript_sessions", [], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// (sessions, quarantined) per client, for the Sources list.
+    pub fn transcript_session_counts(&self) -> Result<BTreeMap<String, (usize, usize)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT client, count(*), sum(quarantined) FROM transcript_sessions GROUP BY client",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            ))
+        })?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (client, sessions, quarantined) = row?;
+            out.insert(
+                client,
+                (sessions.max(0) as usize, quarantined.max(0) as usize),
+            );
+        }
+        Ok(out)
+    }
+
+    /// Sessions the detectors haven't run over yet, oldest first. A
+    /// quarantined session isn't among them until a person releases it.
+    pub fn transcript_sessions_to_daydream(&self) -> Result<Vec<TranscriptSession>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM transcript_sessions
+              WHERE daydreamed_at IS NULL AND quarantined = 0 ORDER BY imported_at, id"
+        ))?;
+        let rows = stmt.query_map([], session_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The scrubbed turns kept for a session, if retention kept any and
+    /// their time isn't up. They come back raw: scan them before use.
+    pub fn transcript_session_turns(&self, id: i64) -> Result<Option<Vec<RetainedTurn>>> {
+        let raw: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT turns FROM transcript_sessions WHERE id = ?1 AND (retain_until IS NULL OR retain_until > ?2)",
+                params![id, now()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
+
+    /// Drop retained turns whose time is up. Returns how many sessions lost
+    /// their text. The maintenance pass and opening the engine call this.
+    pub fn purge_expired_transcripts(&self) -> Result<usize> {
+        Ok(self.conn().execute(
+            "UPDATE transcript_sessions SET turns = NULL, retain_until = NULL
+              WHERE turns IS NOT NULL AND retain_until IS NOT NULL AND retain_until <= ?1",
+            [now()],
+        )?)
+    }
+
+    /// Let a quarantined session through to the detectors: a person's call.
+    pub fn transcript_session_release(&self, id: i64) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let key: Option<(String, String)> = tx
+            .query_row(
+                "UPDATE transcript_sessions SET quarantined = 0 WHERE id = ?1 AND quarantined = 1 RETURNING client, session_id",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((client, session_id)) = key else {
+            return Ok(false);
+        };
+        self.recorder().event(
+            &tx,
+            "log_release",
+            AuditLevel::Lifecycle,
+            &audit_key(&client, &session_id),
+            Map::from_iter([("quarantined".to_owned(), json!(false))]),
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Delete a session, its signals and any turns kept for it, and empty
+    /// what the audit log said about it: the earlier rows keep who, when and
+    /// what happened, and lose their detail.
+    pub fn transcript_session_delete(&self, id: i64) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let key: Option<(String, String)> = tx
+            .query_row(
+                "DELETE FROM transcript_sessions WHERE id = ?1 RETURNING client, session_id",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((client, session_id)) = key else {
+            return Ok(false);
+        };
+        let key = audit_key(&client, &session_id);
+        let scrubbed = crate::audit::scrub_events(&tx, &key)?;
+        let mut detail = Map::new();
+        if scrubbed > 0 {
+            detail.insert("scrubbed".to_owned(), json!(scrubbed));
+        }
+        self.recorder()
+            .event(&tx, "log_delete", AuditLevel::Lifecycle, &key, detail)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    // ── signals ────────────────────────────────────────────────────────────
+
+    /// Record what the detectors found in a session, replacing whatever was
+    /// recorded for it before, and mark it daydreamed.
+    pub fn daydream_signals_put(&self, session: i64, signals: &[NewSignal]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM daydream_signals WHERE session = ?1", [session])?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO daydream_signals (session, detector, turn_index, tool, error_class, signal_key, excerpt, detail)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for signal in signals {
+                stmt.execute(params![
+                    session,
+                    signal.detector,
+                    signal.turn_index,
+                    signal.tool.as_str(),
+                    signal.error_class,
+                    signal.signal_key,
+                    signal.excerpt.as_str(),
+                    serde_json::to_string(&signal.detail).unwrap_or_else(|_| "{}".to_owned()),
+                ])?;
+            }
+        }
+        tx.execute(
+            "UPDATE transcript_sessions SET daydreamed_at = ?2 WHERE id = ?1",
+            params![session, now()],
+        )?;
+        tx.commit()?;
+        Ok(signals.len())
+    }
+
+    /// Every signal from a session that isn't quarantined, in a fixed order
+    /// (session, turn, detector, id), so whatever is built from them is the
+    /// same on every run.
+    pub fn daydream_signals(&self) -> Result<Vec<DaydreamSignal>> {
+        self.signals_where("s.quarantined = 0", &[])
+    }
+
+    /// One session's signals.
+    pub fn daydream_signals_of(&self, session: i64) -> Result<Vec<DaydreamSignal>> {
+        self.signals_where("g.session = ?1", &[&session])
+    }
+
+    fn signals_where(
+        &self,
+        condition: &str,
+        args: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<DaydreamSignal>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT g.id, g.session, s.client, s.session_id, s.origin, s.project, s.models, g.detector,
+                    g.turn_index, g.tool, g.error_class, g.signal_key, g.excerpt, g.detail
+               FROM daydream_signals g JOIN transcript_sessions s ON s.id = g.session
+              WHERE {condition}
+              ORDER BY s.client, s.session_id, g.turn_index, g.detector, g.id"
+        ))?;
+        let rows = stmt.query_map(args, |row| {
+            Ok(DaydreamSignal {
+                id: row.get(0)?,
+                session: row.get(1)?,
+                client: row.get(2)?,
+                session_id: row.get(3)?,
+                origin: Origin::parse(&row.get::<_, String>(4)?).unwrap_or(Origin::Disk),
+                project: row.get(5)?,
+                models: models_of(&row.get::<_, String>(6)?),
+                detector: row.get(7)?,
+                turn_index: row.get::<_, i64>(8)?.max(0) as u32,
+                tool: RawText::new(row.get::<_, String>(9)?),
+                error_class: row.get(10)?,
+                signal_key: row.get(11)?,
+                excerpt: RawText::new(row.get::<_, String>(12)?),
+                detail: serde_json::from_str(&row.get::<_, String>(13)?).unwrap_or(Value::Null),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn daydream_signal_count(&self) -> Result<usize> {
+        let n: i64 = self
+            .conn()
+            .query_row("SELECT count(*) FROM daydream_signals", [], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    // ── the gate's own records ─────────────────────────────────────────────
+
+    /// The key placeholders are hashed with, made the first time it is asked
+    /// for and kept, so one secret reads as the same placeholder in every
+    /// session this store reads.
+    pub fn scrub_placeholder_key(&self) -> Result<[u8; 32]> {
+        store_secret(&self.conn(), "scrub_placeholder_key")
+    }
+
+    fn scrub_salt(&self) -> Result<[u8; 32]> {
+        store_secret(&self.conn(), "scrub_salt")
+    }
+
+    /// Register a secret by its fingerprint. The value is hashed here and
+    /// never stored; `None` when it is too short to register.
+    pub fn scrub_fingerprint_add(
+        &self,
+        label: &str,
+        value: &str,
+    ) -> Result<Option<ScrubFingerprint>> {
+        let known = KnownSecrets::new(self.scrub_salt()?.to_vec());
+        let Some(fingerprint) = known.fingerprint(label, value) else {
+            return Ok(None);
+        };
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO scrub_fingerprints (label, len, hash, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (hash) DO UPDATE SET label = excluded.label",
+            params![label, fingerprint.len as i64, hex(&fingerprint.hash), now()],
+        )?;
+        Ok(Some(conn.query_row(
+            "SELECT id, label, len, created_at FROM scrub_fingerprints WHERE hash = ?1",
+            [hex(&fingerprint.hash)],
+            fingerprint_of,
+        )?))
+    }
+
+    pub fn scrub_fingerprints(&self) -> Result<Vec<ScrubFingerprint>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, label, len, created_at FROM scrub_fingerprints ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([], fingerprint_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn scrub_fingerprint_delete(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM scrub_fingerprints WHERE id = ?1", [id])?
+            == 1)
+    }
+
+    /// The registered secrets, ready for the gate.
+    pub fn known_secrets(&self) -> Result<KnownSecrets> {
+        let mut known = KnownSecrets::new(self.scrub_salt()?.to_vec());
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT label, len, hash FROM scrub_fingerprints ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (label, len, hash) = row?;
+            if let Some(hash) = unhex(&hash).and_then(|h| <[u8; 32]>::try_from(h).ok()) {
+                known.insert(Fingerprint {
+                    label,
+                    len: len.max(0) as usize,
+                    hash,
+                });
+            }
+        }
+        Ok(known)
+    }
+
+    /// Add a rule file or an allowlist entry. One already there is returned
+    /// as it is.
+    pub fn scrub_rule_add(&self, kind: ScrubRuleKind, rule: &str, body: &str) -> Result<ScrubRule> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO scrub_rules (kind, rule, body, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (kind, rule, body) DO NOTHING",
+            params![kind.as_str(), rule, body, now()],
+        )?;
+        Ok(conn.query_row(
+            "SELECT id, kind, rule, body, enabled, created_at FROM scrub_rules WHERE kind = ?1 AND rule = ?2 AND body = ?3",
+            params![kind.as_str(), rule, body],
+            rule_of,
+        )?)
+    }
+
+    pub fn scrub_rules(&self) -> Result<Vec<ScrubRule>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id, kind, rule, body, enabled, created_at FROM scrub_rules ORDER BY created_at, id")?;
+        let rows = stmt.query_map([], rule_of)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn scrub_rule_set_enabled(&self, id: i64, enabled: bool) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE scrub_rules SET enabled = ?2 WHERE id = ?1",
+            params![id, enabled],
+        )? == 1)
+    }
+
+    pub fn scrub_rule_delete(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM scrub_rules WHERE id = ?1", [id])?
+            == 1)
+    }
+
+    /// A gate builder carrying everything this store holds for it: the
+    /// placeholder key, the registered secrets, and a person's enabled rule
+    /// files and allowlist entries. The caller adds what the settings say
+    /// (`ScrubberBuilder::with_settings`) and builds it.
+    pub fn gate_builder(&self) -> Result<ScrubberBuilder> {
+        let mut builder = Scrubber::builder()
+            .placeholder_key(self.scrub_placeholder_key()?)
+            .known_secrets(self.known_secrets()?);
+        for rule in self.scrub_rules()?.into_iter().filter(|r| r.enabled) {
+            builder = match rule.kind {
+                ScrubRuleKind::Rules => {
+                    let name = if rule.rule.is_empty() {
+                        format!("custom rules {}", rule.id)
+                    } else {
+                        rule.rule
+                    };
+                    builder.rules_toml(name, rule.body)
+                }
+                ScrubRuleKind::AllowRegex => builder.allow(
+                    Some(rule.rule.as_str()).filter(|r| !r.is_empty()),
+                    Allow::Regex(rule.body),
+                ),
+                ScrubRuleKind::AllowStopword => builder.allow(
+                    Some(rule.rule.as_str()).filter(|r| !r.is_empty()),
+                    Allow::Stopword(rule.body),
+                ),
+            };
+        }
+        Ok(builder)
+    }
+
+    // ── backups ────────────────────────────────────────────────────────────
+
+    /// The daydream tables as a backup carries them, or `None` when they are
+    /// all empty, so a store that never read a log writes the backup it
+    /// always did. Retained turns travel only while their time isn't up.
+    pub fn dump_daydream(&self) -> Result<Option<Value>> {
+        let sources = self.transcript_sources()?;
+        let rules = self.scrub_rules()?;
+        let fingerprints: Vec<Value> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT label, len, hash, created_at FROM scrub_fingerprints ORDER BY id",
+            )?;
+            stmt.query_map([], |r| {
+                Ok(json!({
+                    "label": r.get::<_, String>(0)?,
+                    "len": r.get::<_, i64>(1)?,
+                    "hash": r.get::<_, String>(2)?,
+                    "created_at": r.get::<_, f64>(3)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        let sessions: Vec<Value> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, client, session_id, client_version, models, project, origin, started_at, ended_at,
+                        source_path, source_sha256, byte_start, byte_end, turn_count, findings, quarantined,
+                        imported_at, daydreamed_at,
+                        CASE WHEN retain_until IS NULL OR retain_until > ?1 THEN turns END, retain_until
+                   FROM transcript_sessions ORDER BY client, session_id",
+            )?;
+            let mut signals = conn.prepare(
+                "SELECT detector, turn_index, tool, error_class, signal_key, excerpt, detail
+                   FROM daydream_signals WHERE session = ?1 ORDER BY turn_index, detector, id",
+            )?;
+            let json_of = |raw: String| serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+            let mut rows = stmt.query([now()])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let mut session = json!({
+                    "client": r.get::<_, String>(1)?,
+                    "session_id": r.get::<_, String>(2)?,
+                    "client_version": r.get::<_, String>(3)?,
+                    "models": json_of(r.get(4)?),
+                    "project": r.get::<_, String>(5)?,
+                    "origin": r.get::<_, String>(6)?,
+                    "started_at": r.get::<_, Option<f64>>(7)?,
+                    "ended_at": r.get::<_, Option<f64>>(8)?,
+                    "source_path": r.get::<_, String>(9)?,
+                    "source_sha256": r.get::<_, String>(10)?,
+                    "byte_start": r.get::<_, i64>(11)?,
+                    "byte_end": r.get::<_, i64>(12)?,
+                    "turn_count": r.get::<_, i64>(13)?,
+                    "findings": json_of(r.get(14)?),
+                    "quarantined": r.get::<_, bool>(15)?,
+                    "imported_at": r.get::<_, f64>(16)?,
+                    "daydreamed_at": r.get::<_, Option<f64>>(17)?,
+                });
+                if let Some(turns) = r.get::<_, Option<String>>(18)? {
+                    session["turns"] = json_of(turns);
+                    session["retain_until"] = json!(r.get::<_, Option<f64>>(19)?);
+                }
+                let found: Vec<Value> = signals
+                    .query_map([id], |g| {
+                        Ok(json!({
+                            "detector": g.get::<_, String>(0)?,
+                            "turn_index": g.get::<_, i64>(1)?,
+                            "tool": g.get::<_, String>(2)?,
+                            "error_class": g.get::<_, String>(3)?,
+                            "signal_key": g.get::<_, String>(4)?,
+                            "excerpt": g.get::<_, String>(5)?,
+                            "detail": json_of(g.get(6)?),
+                        }))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                session["signals"] = Value::Array(found);
+                out.push(session);
+            }
+            out
+        };
+        if sources.is_empty() && rules.is_empty() && fingerprints.is_empty() && sessions.is_empty()
+        {
+            return Ok(None);
+        }
+        let mut whole = json!({
+            "sources": sources,
+            "sessions": sessions,
+            "scrub_rules": rules.iter().map(|r| json!({
+                "kind": r.kind.as_str(), "rule": r.rule, "body": r.body, "enabled": r.enabled, "created_at": r.created_at,
+            })).collect::<Vec<_>>(),
+        });
+        if !fingerprints.is_empty() {
+            whole["scrub_fingerprints"] =
+                json!({ "salt": hex(&self.scrub_salt()?), "items": fingerprints });
+        }
+        Ok(Some(whole))
+    }
+
+    /// Merge a backup's daydream section into the store.
+    ///
+    /// Every piece of text in it goes through `gate` on the way in: a backup
+    /// is a file, and nothing a file says is taken as already scrubbed. A
+    /// session the store already has is left alone, as are sources, rules
+    /// and fingerprints already there, so restoring twice adds nothing.
+    /// Fingerprints made with another store's salt can't be matched here and
+    /// are counted, not restored.
+    pub fn restore_daydream(&self, section: &Value, gate: &Scrubber) -> Result<DaydreamRestore> {
+        let Value::Object(section) = section else {
+            return Err(StoreError::Backup(
+                "the backup's `daydream` is not an object".into(),
+            ));
+        };
+        let mut report = DaydreamRestore::default();
+        let list = |name: &str| {
+            section
+                .get(name)
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+        };
+        let text = |row: &Value, name: &str| {
+            row.get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let number =
+            |row: &Value, name: &str| row.get(name).and_then(Value::as_i64).unwrap_or(0).max(0);
+        let time = |row: &Value, name: &str| {
+            row.get(name)
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite())
+        };
+
+        // The salt is settled before the connection is held for the merge.
+        let salt = hex(&self.scrub_salt()?);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+
+        for row in list("sources") {
+            let (client, path) = (text(row, "client"), text(row, "path"));
+            if client.is_empty() || path.is_empty() {
+                report.skipped_invalid += 1;
+                continue;
+            }
+            let kind = SourceKind::parse(&text(row, "kind"));
+            let state = SourceState::parse(&text(row, "state"));
+            report.sources += tx.execute(
+                "INSERT INTO transcript_sources (client, path, kind, state, enabled, byte_offset, size, prefix_sha256, last_import_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (client, path) DO NOTHING",
+                params![
+                    client,
+                    path,
+                    kind.as_str(),
+                    state.as_str(),
+                    row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    number(row, "byte_offset"),
+                    number(row, "size"),
+                    text(row, "prefix_sha256"),
+                    time(row, "last_import_at"),
+                    time(row, "created_at").unwrap_or_else(now),
+                ],
+            )?;
+        }
+
+        for row in list("scrub_rules") {
+            let Some(kind) = ScrubRuleKind::parse(&text(row, "kind")) else {
+                report.skipped_invalid += 1;
+                continue;
+            };
+            let body = text(row, "body");
+            if body.is_empty() {
+                report.skipped_invalid += 1;
+                continue;
+            }
+            report.scrub_rules += tx.execute(
+                "INSERT INTO scrub_rules (kind, rule, body, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (kind, rule, body) DO NOTHING",
+                params![
+                    kind.as_str(),
+                    text(row, "rule"),
+                    body,
+                    row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    time(row, "created_at").unwrap_or_else(now),
+                ],
+            )?;
+        }
+
+        if let Some(fingerprints) = section.get("scrub_fingerprints") {
+            let items = fingerprints
+                .get("items")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            if text(fingerprints, "salt") == salt {
+                for row in items {
+                    let (hash, len) = (text(row, "hash"), number(row, "len"));
+                    if unhex(&hash).is_none_or(|h| h.len() != 32)
+                        || len < omnimem_scrub::MIN_KNOWN_LEN as i64
+                    {
+                        report.skipped_invalid += 1;
+                        continue;
+                    }
+                    report.fingerprints += tx.execute(
+                        "INSERT INTO scrub_fingerprints (label, len, hash, created_at) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (hash) DO NOTHING",
+                        params![text(row, "label"), len, hash, time(row, "created_at").unwrap_or_else(now)],
+                    )?;
+                }
+            } else {
+                report.fingerprints_other_salt = items.len();
+            }
+        }
+
+        for row in list("sessions") {
+            let Some(origin) = Origin::parse(&text(row, "origin")) else {
+                report.skipped_invalid += 1;
+                continue;
+            };
+            let client = text(row, "client");
+            let mut scan = gate.session();
+            let clean = |scan: &mut ScanSession<'_>, raw: String| scan.scan(&RawText::new(raw));
+            let session_id = clean(&mut scan, text(row, "session_id"));
+            if client.is_empty() || session_id.is_empty() {
+                report.skipped_invalid += 1;
+                continue;
+            }
+            let exists: bool = tx
+                .prepare_cached(
+                    "SELECT 1 FROM transcript_sessions WHERE client = ?1 AND session_id = ?2",
+                )?
+                .exists(params![client, session_id.as_str()])?;
+            if exists {
+                report.sessions_already_present += 1;
+                continue;
+            }
+            let models: Vec<CleanText> = row
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|models| {
+                    models
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|m| clean(&mut scan, m.to_owned()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Retained turns are scrubbed again, field by field.
+            let turns: Option<Vec<StoredTurn>> = row
+                .get("turns")
+                .filter(|t| t.is_array())
+                .and_then(|t| serde_json::from_value::<Vec<RetainedTurn>>(t.clone()).ok())
+                .map(|turns| {
+                    turns
+                        .into_iter()
+                        .map(|turn| StoredTurn {
+                            index: turn.index,
+                            role: turn.role,
+                            ts: turn.ts,
+                            text: scan.scan(&turn.text),
+                            tool_calls: turn
+                                .tool_calls
+                                .into_iter()
+                                .map(|call| StoredToolCall {
+                                    name: scan.scan(&call.name),
+                                    input_summary: scan.scan(&call.input_summary),
+                                    status: call.status,
+                                    exit_code: call.exit_code,
+                                    error_class: call.error_class,
+                                })
+                                .collect(),
+                        })
+                        .collect()
+                });
+            let retain_until = time(row, "retain_until");
+            let (turns, retain_until) = match (turns, retain_until) {
+                (Some(turns), Some(until)) if until > now() => (
+                    Some(serde_json::to_string(&turns).unwrap_or_else(|_| "[]".to_owned())),
+                    Some(until),
+                ),
+                _ => (None, None),
+            };
+            // The findings are counts and positions; anything else in them is dropped.
+            let findings: Report = row
+                .get("findings")
+                .and_then(|f| serde_json::from_value::<ReportIn>(f.clone()).ok())
+                .map(ReportIn::into_report)
+                .unwrap_or_default();
+            tx.execute(
+                "INSERT INTO transcript_sessions (client, session_id, client_version, models, project, origin,
+                        started_at, ended_at, source_path, source_sha256, byte_start, byte_end, turn_count,
+                        findings, quarantined, imported_at, daydreamed_at, turns, retain_until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                params![
+                    client,
+                    session_id.as_str(),
+                    clean(&mut scan, text(row, "client_version")).as_str(),
+                    serde_json::to_string(&models).unwrap_or_else(|_| "[]".to_owned()),
+                    clean(&mut scan, text(row, "project")).as_str(),
+                    origin.as_str(),
+                    time(row, "started_at"),
+                    time(row, "ended_at"),
+                    clean(&mut scan, text(row, "source_path")).as_str(),
+                    text(row, "source_sha256"),
+                    number(row, "byte_start"),
+                    number(row, "byte_end"),
+                    number(row, "turn_count"),
+                    serde_json::to_string(&findings).unwrap_or_else(|_| "{}".to_owned()),
+                    row.get("quarantined").and_then(Value::as_bool).unwrap_or(false) || findings.quarantined,
+                    time(row, "imported_at").unwrap_or_else(now),
+                    time(row, "daydreamed_at"),
+                    turns,
+                    retain_until,
+                ],
+            )?;
+            let id = tx.last_insert_rowid();
+            report.sessions += 1;
+            for signal in row
+                .get("signals")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+            {
+                let (detector, signal_key) = (text(signal, "detector"), text(signal, "signal_key"));
+                if detector.is_empty() || signal_key.is_empty() {
+                    report.skipped_invalid += 1;
+                    continue;
+                }
+                let detail = clean_detail(signal.get("detail"), &mut scan);
+                tx.execute(
+                    "INSERT INTO daydream_signals (session, detector, turn_index, tool, error_class, signal_key, excerpt, detail)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        id,
+                        clean(&mut scan, detector).as_str(),
+                        number(signal, "turn_index"),
+                        clean(&mut scan, text(signal, "tool")).as_str(),
+                        clean(&mut scan, text(signal, "error_class")).as_str(),
+                        clean(&mut scan, signal_key).as_str(),
+                        clean(&mut scan, text(signal, "excerpt")).as_str(),
+                        detail,
+                    ],
+                )?;
+                report.signals += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+}
+
+/// A signal's detail from a backup: numbers kept, strings scrubbed,
+/// anything else dropped.
+fn clean_detail(detail: Option<&Value>, scan: &mut ScanSession<'_>) -> String {
+    let mut out = Map::new();
+    if let Some(Value::Object(map)) = detail {
+        for (name, value) in map {
+            let name = scan.scan(&RawText::from(name.as_str())).into_string();
+            match value {
+                Value::Number(n) if n.is_i64() => {
+                    out.insert(name, value.clone());
+                }
+                Value::String(s) => {
+                    out.insert(
+                        name,
+                        Value::String(scan.scan(&RawText::from(s.as_str())).into_string()),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    Value::Object(out).to_string()
+}
+
+/// A findings report read from a file: only its own fields, typed.
+#[derive(Deserialize)]
+struct ReportIn {
+    #[serde(default)]
+    segments: u64,
+    #[serde(default)]
+    counts: BTreeMap<String, u64>,
+    #[serde(default)]
+    findings: Vec<FindingIn>,
+    #[serde(default)]
+    findings_truncated: bool,
+    #[serde(default)]
+    dropped_segments: u64,
+    #[serde(default)]
+    quarantined: bool,
+}
+
+#[derive(Deserialize)]
+struct FindingIn {
+    rule: String,
+    #[serde(default)]
+    segment: u64,
+    #[serde(default)]
+    offset: u64,
+}
+
+/// A rule id as the gate writes one: anything else in a file's report isn't.
+fn rule_id(raw: &str) -> Option<String> {
+    (!raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_.".contains(c)))
+    .then(|| raw.to_owned())
+}
+
+impl ReportIn {
+    fn into_report(self) -> Report {
+        Report {
+            segments: self.segments,
+            counts: self
+                .counts
+                .into_iter()
+                .filter_map(|(rule, n)| Some((rule_id(&rule)?, n)))
+                .collect(),
+            findings: self
+                .findings
+                .into_iter()
+                .filter_map(|f| {
+                    Some(omnimem_scrub::Finding {
+                        rule: rule_id(&f.rule)?,
+                        segment: f.segment,
+                        offset: f.offset,
+                    })
+                })
+                .take(omnimem_scrub::MAX_FINDINGS)
+                .collect(),
+            findings_truncated: self.findings_truncated,
+            dropped_segments: self.dropped_segments,
+            quarantined: self.quarantined,
+        }
+    }
+}
+
+fn fingerprint_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScrubFingerprint> {
+    Ok(ScrubFingerprint {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        len: row.get::<_, i64>(2)?.max(0) as usize,
+        created_at: row.get(3)?,
+    })
+}
+
+fn rule_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScrubRule> {
+    Ok(ScrubRule {
+        id: row.get(0)?,
+        kind: ScrubRuleKind::parse(&row.get::<_, String>(1)?).unwrap_or(ScrubRuleKind::Rules),
+        rule: row.get(2)?,
+        body: row.get(3)?,
+        enabled: row.get(4)?,
+        created_at: row.get(5)?,
+    })
+}

@@ -21,7 +21,7 @@ omnimem-engine.workspace = true
 omnimem-llm.workspace = true
 omnimem-mcp.workspace = true
 omnimem-rss.workspace = true
-omnimem-scrub = { workspace = true, features = ["os-random"] }
+omnimem-scrub.workspace = true
 omnimem-settings.workspace = true
 omnimem-store.workspace = true
 regex.workspace = true

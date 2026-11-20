@@ -25,5 +25,8 @@ thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+# Its own tests draw keys from the OS, whatever features the rest of the
+# workspace asked for.
+omnimem-scrub = { path = ".", features = ["os-random"] }
 proptest.workspace = true
 serde_json.workspace = true

@@ -747,6 +747,8 @@ impl Store {
         let mut audit = self.recorder();
         scrub_recall_log(&tx, &memory_keys)?;
         for chunk in memory_keys.chunks(IN_CHUNK) {
+            // A daydreamed memory takes the words it was made from with it.
+            crate::transcripts::scrub_signals_of(&tx, chunk)?;
             // Before the delete's own row is written, so it can say how many
             // earlier rows lost their text.
             audit

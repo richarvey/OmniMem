@@ -25,6 +25,7 @@ mod error;
 mod experience;
 pub mod feeds;
 pub mod feeds_file;
+mod gate;
 mod knowledge;
 mod lifecycle;
 mod lineage;
@@ -65,10 +66,12 @@ pub use audit_log::{change_summary, parse_when};
 pub use compiler::{ProposalCheck, SkillReview};
 pub use config::{
     EngineConfig, EnrichmentTrust, GraveyardScope, HumanApproval, audit_level_from_env,
+    parse_transcript_retention,
 };
 pub use dedup::DuplicateMatch;
 pub use error::EngineError;
 pub use experience::AbandonedWarning;
+pub use gate::scrub_gate;
 pub use lifecycle::MemoryState;
 pub use omnimem_store::AuditLevel;
 pub use recall::{RecallResult, compute_experience_weight};

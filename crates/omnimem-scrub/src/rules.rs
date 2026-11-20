@@ -116,6 +116,25 @@ impl Allowlist {
         })
     }
 
+    /// An entry a person added on its own, outside any rule file.
+    pub(crate) fn from_entry(entry: &crate::Allow) -> Result<Self, Error> {
+        let mut list = Self {
+            all: false,
+            target: Target::Secret,
+            regexes: Vec::new(),
+            stopwords: Vec::new(),
+            unmeetable: false,
+        };
+        match entry {
+            crate::Allow::Regex(pattern) => {
+                list.regexes
+                    .push(compile(pattern, "allowlist", "(allowlist)")?)
+            }
+            crate::Allow::Stopword(word) => list.stopwords.push(word.to_lowercase()),
+        }
+        Ok(list)
+    }
+
     /// Whether this allowlist lets a finding through.
     pub(crate) fn allows(&self, secret: &str, whole: &str, line: &str) -> bool {
         let target = match self.target {

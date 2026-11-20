@@ -119,6 +119,16 @@ impl Engine {
         }
         Ok(pruned)
     }
+
+    /// Drop the scrubbed turns of session logs whose `TRANSCRIPT_RETENTION`
+    /// time is up. The maintenance pass and starting up call this too.
+    pub fn purge_expired_transcripts(&self) -> Result<usize> {
+        let purged = self.store.purge_expired_transcripts()?;
+        if purged > 0 {
+            info!(purged, "dropped retained session log text past its time");
+        }
+        Ok(purged)
+    }
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ Every adapter maps its format into one normalised `Session`, defined in a new cr
 
 `Turn`: `index`, `role`, `text: CleanText`, `ts`, `tool_calls[]` {`name`, `input_summary: CleanText`, `status`, `exit_code`, `error_class`}. Field names follow the OpenTelemetry GenAI conventions where one exists, so an OTLP receiver can map onto the same model later without a schema change.
 
-Schema 7 (from 6) adds four tables:
+Schema 7 (from 6) adds the tables below (five, counting the two the gate keeps for itself):
 
 | Table | Holds | Never holds |
 | --- | --- | --- |
@@ -130,6 +130,16 @@ Schema 7 (from 6) adds four tables:
 | `scrub_rules` / `scrub_fingerprints` | Custom rules, allowlist entries, salted hashes and lengths of known secrets | Secret values |
 
 `TRANSCRIPT_RETENTION` is `none` by default on every kind of install, desktop and hosted alike. `scrubbed:<days>` is opt-in and keeps scrubbed turns, so the detectors can be re-run after a rule or detector improves. Backups, `export`, `restore_from_file` and Litestream carry the new tables, with no retained text unless retention is on. Older readers stop at schema 7, as they do for schema 6 today.
+
+As built (#45), in `omnimem-store/src/transcripts.rs`:
+
+- A source is a client's folder (`root`) or one log file in it (`file`). A file row holds the byte offset and a SHA-256 of the bytes before it, so a rewritten file is noticed and read from the start.
+- A session is the same session when its client and id match. From the same bytes it is left alone. From different ones (a log that grew) its row is replaced and its signals dropped, so the detectors run over the whole of it again.
+- Kept turns live in `transcript_sessions.turns`, which is NULL unless retention is on, and goes back to NULL when `retain_until` passes.
+- Text goes into these tables as `CleanText` and comes back out as `RawText`, to be scanned again. Scanning text the gate wrote changes nothing, and it means a rule added later applies to text kept earlier.
+- A backup carries the tables in a top-level `daydream` object once any of them has a row, and not before, so a store that never read a log writes the backup it always did. `restore_from_file` merges the section through the gate: a backup is a file, and nothing a file says is taken as already scrubbed.
+- The placeholder key and the fingerprint salt are per store, in `store_meta`. Fingerprints restored onto another store can't be matched there, so they are counted and the person registers those secrets again.
+- Deleting a session takes its signals and kept turns with it and empties the detail of its audit rows. Forgetting a memory daydream proposed empties the excerpts of the signals it came from.
 
 ## Daydream: detectors and proposals
 

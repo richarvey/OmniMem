@@ -13,7 +13,7 @@ pub const HEURISTIC_EXPLANATION: &str = "These memories discuss the same topic b
 /// a heuristic link from one the model confirmed.
 pub const HEURISTIC_LINK_EXPLANATION: &str = "Opposing language patterns detected.";
 
-pub(crate) const SCHEMA_VERSION: i64 = 6;
+pub(crate) const SCHEMA_VERSION: i64 = 7;
 
 /// The trust a record with no `trust` field has: an extracted fact or
 /// preference (it carries `enriched_from`) is OmniMem's own conclusion and
@@ -200,6 +200,96 @@ UPDATE memories
     )
 }
 
+/// Version 7: daydream (7.2). What OmniMem read from session logs and what
+/// it found there, never the conversation itself (see `transcripts.rs`).
+///
+/// - `transcript_sources`: where logs are, and how far each was read. Holds
+///   paths and offsets, never a file's contents.
+/// - `transcript_sessions`: one row per session read. `findings` is the scrub
+///   gate's report (counts and positions, no values). `turns` is NULL unless
+///   `TRANSCRIPT_RETENTION` asked for scrubbed text to be kept, and goes back
+///   to NULL when `retain_until` passes.
+/// - `daydream_signals`: what the detectors found. `excerpt` is a short piece
+///   of text that has been through the gate.
+/// - `scrub_rules`: a person's own rule files and allowlist entries.
+/// - `scrub_fingerprints`: registered secrets as salted SHA-256 and length.
+///   The salt and the placeholder key are in `store_meta`.
+const V7: &str = r"
+CREATE TABLE transcript_sources (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    client         TEXT NOT NULL,
+    path           TEXT NOT NULL,
+    kind           TEXT NOT NULL CHECK (kind IN ('root', 'file')),
+    state          TEXT NOT NULL DEFAULT 'found' CHECK (state IN ('found', 'missing', 'unreadable')),
+    enabled        INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    byte_offset    INTEGER NOT NULL DEFAULT 0,
+    size           INTEGER NOT NULL DEFAULT 0,
+    prefix_sha256  TEXT NOT NULL DEFAULT '',
+    last_import_at REAL,
+    created_at     REAL NOT NULL,
+    UNIQUE (client, path)
+) STRICT;
+
+CREATE TABLE transcript_sessions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    client         TEXT NOT NULL,
+    session_id     TEXT NOT NULL,
+    client_version TEXT NOT NULL DEFAULT '',
+    models         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(models)),
+    project        TEXT NOT NULL DEFAULT '',
+    origin         TEXT NOT NULL CHECK (origin IN ('disk', 'upload', 'hook', 'agent_reported')),
+    started_at     REAL,
+    ended_at       REAL,
+    source_path    TEXT NOT NULL DEFAULT '',
+    source_sha256  TEXT NOT NULL DEFAULT '',
+    byte_start     INTEGER NOT NULL DEFAULT 0,
+    byte_end       INTEGER NOT NULL DEFAULT 0,
+    turn_count     INTEGER NOT NULL DEFAULT 0,
+    findings       TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(findings)),
+    quarantined    INTEGER NOT NULL DEFAULT 0 CHECK (quarantined IN (0, 1)),
+    imported_at    REAL NOT NULL,
+    daydreamed_at  REAL,
+    turns          TEXT CHECK (turns IS NULL OR json_valid(turns)),
+    retain_until   REAL,
+    UNIQUE (client, session_id)
+) STRICT;
+
+CREATE INDEX transcript_sessions_imported ON transcript_sessions (imported_at);
+
+CREATE TABLE daydream_signals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session     INTEGER NOT NULL REFERENCES transcript_sessions (id) ON DELETE CASCADE,
+    detector    TEXT NOT NULL,
+    turn_index  INTEGER NOT NULL,
+    tool        TEXT NOT NULL DEFAULT '',
+    error_class TEXT NOT NULL DEFAULT '',
+    signal_key  TEXT NOT NULL,
+    excerpt     TEXT NOT NULL DEFAULT '',
+    detail      TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail))
+) STRICT;
+
+CREATE INDEX daydream_signals_session ON daydream_signals (session);
+CREATE INDEX daydream_signals_key     ON daydream_signals (signal_key);
+
+CREATE TABLE scrub_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('rules', 'allow_regex', 'allow_stopword')),
+    rule       TEXT NOT NULL DEFAULT '',
+    body       TEXT NOT NULL,
+    enabled    INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at REAL NOT NULL,
+    UNIQUE (kind, rule, body)
+) STRICT;
+
+CREATE TABLE scrub_fingerprints (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    label      TEXT NOT NULL,
+    len        INTEGER NOT NULL CHECK (len >= 8),
+    hash       TEXT NOT NULL UNIQUE,
+    created_at REAL NOT NULL
+) STRICT;
+";
+
 /// Version 4: the audit log, one row per change (see `audit.rs`). `key` is
 /// the memory, project or skill key, or the topic for a suppression;
 /// `changed_from` and `changed_to` are JSON objects of the fields that moved.
@@ -339,6 +429,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         // A 7.1 development store: version 6 with the index and nothing else.
         let repair = v6_bitemporal();
         conn.execute_batch(&format!("BEGIN; {repair} COMMIT;"))?;
+    }
+    if version < 7 {
+        conn.execute_batch(&format!("BEGIN; {V7} PRAGMA user_version = 7; COMMIT;"))?;
     }
     conn.execute_batch(&ensured_indexes())?;
     Ok(())
@@ -642,7 +735,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA_VERSION);
 
         let expect: [(&str, Times); 7] = [
             ("plain", (None, None, None)),
@@ -710,24 +803,65 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA_VERSION);
         migrate(&conn).unwrap();
         assert_eq!(times(&conn, "loser"), (None, Some(300.0), Some(300.0)));
     }
 
-    /// A 7.0.10 build supports version 5 and refuses this one, as this build
-    /// refuses anything past 6.
+    /// A 7.1 build supports version 6 and refuses this one, as this build
+    /// refuses anything past 7.
     #[test]
-    fn version_6_is_past_what_7_0_10_supports() {
-        assert_eq!(SCHEMA_VERSION, 6);
+    fn version_7_is_past_what_7_1_supports() {
+        assert_eq!(SCHEMA_VERSION, 7);
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA user_version = 7").unwrap();
+        conn.execute_batch("PRAGMA user_version = 8").unwrap();
         assert!(matches!(
             migrate(&conn),
             Err(StoreError::SchemaTooNew {
-                found: 7,
-                supported: 6
+                found: 8,
+                supported: 7
             })
         ));
+    }
+
+    /// A schema 6 store (7.1) gains the daydream tables, empty, and nothing
+    /// it already held moves.
+    #[test]
+    fn a_schema_6_store_gains_the_daydream_tables() {
+        let conn = v5_store();
+        bitemporal_rows(&conn);
+        let v6 = v6();
+        conn.execute_batch(&format!("BEGIN; {v6} PRAGMA user_version = 6; COMMIT;"))
+            .unwrap();
+        let memories = |conn: &Connection| -> Vec<(String, String)> {
+            conn.prepare("SELECT key, fields FROM memories ORDER BY key")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let before = memories(&conn);
+        assert!(!before.is_empty());
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 7);
+        assert_eq!(memories(&conn), before);
+        for table in [
+            "transcript_sources",
+            "transcript_sessions",
+            "daydream_signals",
+            "scrub_rules",
+            "scrub_fingerprints",
+        ] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        // Again is a no-op.
+        migrate(&conn).unwrap();
     }
 }
