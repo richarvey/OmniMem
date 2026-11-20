@@ -302,7 +302,9 @@ async fn an_agent_can_report_its_own_session_and_a_secret_in_it_goes_no_further(
     assert!(!is_error, "{done}");
     assert_eq!(done["status"], "recorded");
     assert_eq!(done["turns"], 3);
-    assert!(done["redacted"].as_u64().unwrap() >= 3);
+    // Nothing in the answer says what the gate found: a count of what was
+    // redacted would confirm a guess at a secret OmniMem knows.
+    assert!(done.get("redacted").is_none(), "{done}");
     assert_eq!(
         done["signals"], 2,
         "the failure, and that the session ended on it"
@@ -356,6 +358,19 @@ async fn an_agent_can_report_its_own_session_and_a_secret_in_it_goes_no_further(
     assert!(
         message.to_string().contains("client must be one of")
             && !message.to_string().contains(CANARY)
+    );
+    // Arguments of the wrong shape are refused in OmniMem's own words: the
+    // parser's would quote the value, which is session text.
+    let (wrong, message) = s
+        .call(
+            "submit_session_log",
+            json!({"client": "lumo", "turns": format!("the whole session as one string, {CANARY}")}),
+        )
+        .await;
+    assert!(wrong);
+    assert!(
+        message.to_string().contains("turns is a list") && !message.to_string().contains(CANARY),
+        "{message}"
     );
     let (empty, _) = s
         .call("submit_session_log", json!({"client": "lumo", "turns": []}))

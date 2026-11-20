@@ -16,6 +16,8 @@
   // Past this the page would hold several copies of the file in memory.
   var MAX_BYTES = 256 * 1024 * 1024;
   var gate = null;
+  // The server has a rule file of its own that the browser isn't sent.
+  var rulesFileOnArrival = false;
 
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
@@ -95,6 +97,7 @@
     };
     var answer = JSON.parse(call(wasm, wasm.omm_configure, new TextEncoder().encode(JSON.stringify(config))));
     if (!answer.ok) throw new Error(answer.error || 'the rules could not be loaded');
+    rulesFileOnArrival = !!settings.rules_file_on_arrival;
     gate = wasm;
     return gate;
   }
@@ -142,7 +145,8 @@
     }
     var note = document.createElement('p');
     note.className = 'field-help';
-    note.textContent = 'Nothing has been sent. A log often holds the same text more than once, so this can be more than the number taken out of what is kept. Import reads the file again on arrival, with the same rules.';
+    note.textContent = 'Nothing has been sent. A log often holds the same text more than once, so this can be more than the number taken out of what is kept. Import reads the file again on arrival, with the same rules'
+      + (rulesFileOnArrival ? ', and with the extra rules file in your settings (SCRUB_RULES_FILE), which this preview is without.' : '.');
     out.appendChild(note);
   }
 

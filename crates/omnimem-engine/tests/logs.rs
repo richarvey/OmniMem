@@ -439,10 +439,62 @@ fn nothing_is_read_while_daydream_is_off() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An environment in which `dir` is Claude Code's own folder and the home
+/// folder, so its `projects` is where Claude Code's sessions are and
+/// `.cursor/projects` where Cursor's are.
+fn claude_home(dir: &std::path::Path) -> omnimem_transcripts::Env {
+    omnimem_transcripts::Env::new(dir, &[("CLAUDE_CONFIG_DIR", dir.to_str().unwrap())])
+}
+
+#[test]
+fn a_hook_can_only_queue_a_file_in_its_clients_own_folder() {
+    let dir = scratch("queue-where");
+    let env = claude_home(&dir);
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    let queued = |path: &std::path::Path| {
+        e.enqueue_session_log_in(&env, Client::ClaudeCode, path.to_str(), None)
+            .unwrap()
+    };
+    let inside = dir.join("projects/-p/session.jsonl");
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    std::fs::write(&inside, fixture()).unwrap();
+    assert!(queued(&inside));
+
+    // A file somewhere else, however it is spelt.
+    let outside = dir.join("elsewhere.jsonl");
+    std::fs::write(&outside, fixture()).unwrap();
+    assert!(!queued(&outside));
+    assert!(!queued(&dir.join("projects/-p/../../elsewhere.jsonl")));
+    assert!(!queued(std::path::Path::new("/etc/hostname")));
+    // Not a file: a folder, or nothing at all.
+    assert!(!queued(&dir.join("projects/-p")));
+    assert!(!queued(&dir.join("projects/-p/missing.jsonl")));
+    // A link inside the folder to a file outside it is where it points.
+    #[cfg(unix)]
+    {
+        let link = dir.join("projects/-p/link.jsonl");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(!queued(&link));
+    }
+    // Another client's folder is not this one's.
+    assert!(
+        !e.enqueue_session_log_in(&env, Client::Cursor, inside.to_str(), None)
+            .unwrap()
+    );
+    assert_eq!(e.store().enrichment_pending().unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
+    // The scratch folder as Claude Code's own, where its sessions are.
     let dir = scratch("queue");
-    let path = dir.join("session.jsonl");
+    let env = claude_home(&dir);
+    let path = dir.join("projects/-p/session.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, fixture()).unwrap();
     let shown = path.to_str().unwrap();
 
@@ -450,7 +502,7 @@ fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
     let manual = engine();
     assert!(
         !manual
-            .enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+            .enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), None)
             .unwrap()
     );
     assert_eq!(manual.store().enrichment_pending().unwrap(), 0);
@@ -463,7 +515,7 @@ fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
     });
     assert!(
         !narrowed
-            .enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+            .enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), None)
             .unwrap()
     );
 
@@ -473,7 +525,7 @@ fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
     });
     assert!(
         hooks
-            .enqueue_session_log(Client::ClaudeCode, Some(shown), Some("harmonics"))
+            .enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), Some("harmonics"))
             .unwrap()
     );
     assert_eq!(
@@ -501,9 +553,15 @@ fn a_hook_hands_a_log_to_the_queue_only_when_asked_to() {
 #[test]
 fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
     let dir = scratch("after-sessions");
-    let path = dir.join("session.jsonl");
+    let env = claude_home(&dir);
+    let path = dir.join("projects/-p/session.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, fixture()).unwrap();
     let shown = path.to_str().unwrap();
+    // And a Cursor transcript, in Cursor's own folder.
+    let cursor = dir.join(".cursor/projects/p/agent-transcripts/t.jsonl");
+    std::fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    std::fs::write(&cursor, b"{}\n").unwrap();
     let e = engine_with(EngineConfig {
         daydream: DaydreamMode::Hooks,
         ..EngineConfig::default()
@@ -525,7 +583,7 @@ fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
 
     // Queued, and then switched off before the worker got to it: not read.
     assert!(
-        e.enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+        e.enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), None)
             .unwrap()
     );
     e.set_reads_after_sessions(Client::ClaudeCode, false)
@@ -536,12 +594,12 @@ fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
 
     // Off for that client alone, and nothing more is queued for it.
     assert!(
-        !e.enqueue_session_log(Client::ClaudeCode, Some(shown), None)
+        !e.enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), None)
             .unwrap()
     );
     assert!(e.reads_after_sessions(Client::Cursor).unwrap());
     assert!(
-        e.enqueue_session_log(Client::Cursor, Some(shown), None)
+        e.enqueue_session_log_in(&env, Client::Cursor, cursor.to_str(), None)
             .unwrap()
     );
     // A person can still read it themselves.
@@ -552,7 +610,7 @@ fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
         .unwrap();
     assert!(e.reads_after_sessions(Client::ClaudeCode).unwrap());
     assert!(
-        e.enqueue_session_log(Client::ClaudeCode, Some(shown), Some("x"))
+        e.enqueue_session_log_in(&env, Client::ClaudeCode, Some(shown), Some("x"))
             .unwrap()
     );
     let _ = std::fs::remove_dir_all(&dir);

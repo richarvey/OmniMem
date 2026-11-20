@@ -71,6 +71,10 @@ const STORE_FORMAT: &str = "mistral.vibe.unified-session-store/v1";
 const STORE_FORMAT_MINOR: u64 = 10;
 /// The most one file of a session may be.
 const MAX_FILE: u64 = 64 * 1024 * 1024;
+/// The most chunks one session's manifest may name, and the most they may
+/// come to between them.
+const MAX_CHUNKS: usize = 4_096;
+const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
 /// The most `config.toml` may be.
 const MAX_CONFIG: u64 = 1024 * 1024;
 const DECLINED_MARK: &str = "[declined by the user]\n";
@@ -810,7 +814,12 @@ fn read_unified(root: &Path) -> Result<Parsed, ParseError> {
     let pooled = match stored.get("chunks").and_then(Value::as_array) {
         None => None,
         Some(chunks) => {
+            // A manifest can name the same chunk any number of times.
+            if chunks.len() > MAX_CHUNKS {
+                return Err(broken());
+            }
             let mut entries = Vec::new();
+            let mut read = 0u64;
             for chunk in chunks {
                 let sha = chunk.as_str().unwrap_or_default();
                 if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -819,7 +828,10 @@ fn read_unified(root: &Path) -> Result<Parsed, ParseError> {
                 let path = root.join("chunks").join(format!("{sha}.json"));
                 let chunk = std::fs::metadata(&path)
                     .ok()
-                    .filter(|m| m.len() <= MAX_FILE)
+                    .filter(|m| {
+                        read = read.saturating_add(m.len());
+                        m.len() <= MAX_FILE && read <= MAX_CHUNK_BYTES
+                    })
                     .and_then(|_| read_file(&path).ok())
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 match chunk {

@@ -533,6 +533,71 @@ fn a_store_that_never_read_a_log_writes_the_backup_it_always_did() {
 }
 
 #[test]
+fn a_backup_cannot_switch_the_gate_off_or_bring_in_what_it_should_not() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let hostile = serde_json::json!({
+        "scrub_rules": [
+            // Would allow everything every rule finds.
+            {"kind": "allow_regex", "rule": "", "body": ".", "enabled": true},
+            // Would stop every log being read.
+            {"kind": "rules", "rule": "broken", "body": "[[rules]]\nid = \"x\"\nregex = \"(\"", "enabled": true},
+            {"kind": "allow_stopword", "rule": "", "body": "x".repeat(600)},
+        ],
+        "scrub_fingerprints": {"salt": "00", "items": []},
+        "sources": [
+            {"client": "claude-code", "path": "/home/dev/.claude/projects", "kind": "root", "state": "found"},
+            {"client": "<script>", "path": "/x", "kind": "root", "state": "found"},
+            {"client": "codex", "path": "/y", "kind": "root", "state": "found", "prefix_sha256": "not a hash"},
+        ],
+        "sessions": [
+            {"client": "Claude Code!", "session_id": "s0", "origin": "disk"},
+            {"client": "claude-code", "session_id": "s1", "origin": "disk", "source_sha256": "'; DROP"},
+            {"client": "claude-code", "session_id": "s2", "origin": "disk", "source_sha256": "ab12",
+             "retain_until": 99999999999.0,
+             "turns": [{"index": 0, "role": "<b>user</b>", "text": "hello",
+                        "tool_calls": [{"name": "Bash", "input_summary": "ls", "status": "ok; rm", "error_class": "x y"}]}]},
+        ],
+    });
+    let report = store.restore_daydream(&hostile, &gate).unwrap();
+    // The two rules that could be kept came in switched off, whatever the
+    // file said; the over-long one didn't come in at all.
+    assert_eq!(
+        (report.scrub_rules, report.scrub_rules_switched_off),
+        (2, 2)
+    );
+    assert!(
+        store
+            .scrub_rules()
+            .unwrap()
+            .iter()
+            .all(|rule| !rule.enabled)
+    );
+    // So the gate still builds, and still redacts.
+    let rebuilt = store.gate_builder().unwrap().build().unwrap();
+    let key = concat!("ghp_", "Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L");
+    let (clean, _) = rebuilt.scan(&RawText::new(format!("token {key}")));
+    assert!(
+        !clean.as_str().contains(key),
+        "a restored allowlist switched a rule off"
+    );
+
+    // Ids that aren't ids and hashes that aren't hashes are skipped.
+    assert_eq!(report.sources, 1);
+    assert_eq!(report.sessions, 1);
+    assert_eq!(report.skipped_invalid, 5);
+    let kept = store
+        .transcript_session_lookup("claude-code", "s2")
+        .unwrap()
+        .unwrap();
+    let turns = store.transcript_session_turns(kept.id).unwrap().unwrap();
+    // A role or a status that isn't one of OmniMem's own words is nothing.
+    assert_eq!(turns[0].role, "");
+    assert_eq!(turns[0].tool_calls[0].status, "");
+    assert_eq!(turns[0].tool_calls[0].error_class, "");
+}
+
+#[test]
 fn a_backup_carries_the_tables_and_restores_them_once() {
     let store = Store::open_in_memory().unwrap();
     let g = gate(&store);

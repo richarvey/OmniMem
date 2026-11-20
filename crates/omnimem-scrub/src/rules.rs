@@ -81,7 +81,7 @@ pub(crate) enum Target {
     Line,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Allowlist {
     all: bool,
     target: Target,
@@ -374,7 +374,9 @@ fn quantifier_end(chars: &[char], open: usize) -> Option<usize> {
 
 /// Shannon entropy in bits per character, as gitleaks measures it.
 pub(crate) fn shannon_entropy(text: &str) -> f64 {
-    let mut counts = std::collections::HashMap::<char, usize>::new();
+    // In character order, so the sum is the same sum every time and on
+    // every build: a hash map's order would move its last bit about.
+    let mut counts = std::collections::BTreeMap::<char, usize>::new();
     let mut total = 0usize;
     for c in text.chars() {
         *counts.entry(c).or_default() += 1;

@@ -445,6 +445,7 @@ impl Engine {
                 "trust",
                 "enriched_from",
                 "origin",
+                "trust_prior",
             ],
         )?;
         let mut entries = Vec::new();
@@ -463,9 +464,7 @@ impl Engine {
             // What daydream suggested is nobody's decision yet: its dead
             // ends warn, and the guard acts on them, only once a person has
             // accepted it.
-            if memory_trust == trust::CANDIDATE
-                && text(row, "origin") == Some(crate::propose::ORIGIN)
-            {
+            if crate::propose::unaccepted_suggestion(row) {
                 continue;
             }
             let scope_project = text(row, "project")

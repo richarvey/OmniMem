@@ -326,7 +326,9 @@ fn the_session_end_hook_queues_the_log_only_when_daydream_is_set_to_hooks() {
     // A session that changed no files, so the hook's other job (the record a
     // finished session leaves) has nothing to write and queues nothing of
     // its own.
-    let log = scratch.0.join("talk.jsonl");
+    // Where Claude Code keeps its sessions: HOME is the scratch folder.
+    let log = scratch.0.join(".claude/projects/-w/talk.jsonl");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     std::fs::write(
         &log,
         concat!(
@@ -374,7 +376,20 @@ fn the_session_end_hook_queues_the_log_only_when_daydream_is_set_to_hooks() {
     );
 
     // Cursor's stop hook, with and without a transcript.
-    let cursor = json!({"hook_event_name": "stop", "conversation_id": "c1", "workspace_roots": ["/w"], "transcript_path": "/w/t.jsonl"});
+    let transcript = scratch
+        .0
+        .join(".cursor/projects/w/agent-transcripts/t.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, b"{}\n").unwrap();
+    // A path that isn't in Cursor's own folder is not queued, whoever says it.
+    let elsewhere = json!({"hook_event_name": "stop", "conversation_id": "c0", "workspace_roots": ["/w"], "transcript_path": "/etc/hostname"});
+    scratch.hook(
+        &["session-end", "--agent", "cursor"],
+        &elsewhere,
+        &[("DAYDREAM", "hooks")],
+    );
+    assert_eq!(pending(&scratch), 1);
+    let cursor = json!({"hook_event_name": "stop", "conversation_id": "c1", "workspace_roots": ["/w"], "transcript_path": transcript.to_str().unwrap()});
     let out = scratch.hook(
         &["session-end", "--agent", "cursor", "--project", "ledger"],
         &cursor,

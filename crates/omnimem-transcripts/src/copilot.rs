@@ -91,6 +91,10 @@ fn markdown(value: Option<&Value>) -> &str {
 /// A mutation log's entry couldn't be applied: the log is broken from there.
 struct Broken;
 
+/// The longest path a mutation may name. With the parser's own limit on how
+/// deep one line's value goes, this bounds how deep the replayed object is.
+const MAX_PATH_SEGMENTS: usize = 32;
+
 /// The object or array a path's last segment is in. String segments index
 /// objects and number segments arrays, as in the log's writer.
 fn walk<'a>(state: &'a mut Value, path: &[Value]) -> Result<&'a mut Value, Broken> {
@@ -160,7 +164,10 @@ fn apply(state: &mut Option<Value>, mut entry: Value) -> Result<(), Broken> {
     }
     let state = state.as_mut().ok_or(Broken)?;
     let path = match entry.get("k") {
-        Some(Value::Array(path)) => path.as_slice(),
+        // The writer's paths are a handful of segments. A long one could
+        // hang each line's value off the last one's, and build an object
+        // deeper than can be walked or dropped without running out of stack.
+        Some(Value::Array(path)) if path.len() <= MAX_PATH_SEGMENTS => path.as_slice(),
         _ => return Err(Broken),
     };
     match kind {
@@ -983,6 +990,47 @@ mod tests {
     }
 
     /// The fixture's own log, against what its generator says it builds.
+    #[test]
+    fn a_log_cannot_build_an_object_deeper_than_can_be_dropped() {
+        // Each line hangs a deep value off the end of the last one's path:
+        // every line is within the parser's own depth, and the object they
+        // would build between them is not.
+        let deep = |levels: usize| {
+            let mut value = String::new();
+            for _ in 0..levels {
+                value.push_str("{\"a\":");
+            }
+            value.push('1');
+            value.push_str(&"}".repeat(levels));
+            value
+        };
+        let mut log = format!("{{\"kind\":0,\"v\":{}}}\n", deep(100));
+        for line in 1..400 {
+            let path = vec!["\"a\""; 100 * line].join(",");
+            log.push_str(&format!(
+                "{{\"kind\":1,\"k\":[{path}],\"v\":{}}}\n",
+                deep(100)
+            ));
+        }
+        let (state, unread) = replay(log.as_bytes(), true);
+        // It stops at the first line whose path is too long to be the writer's.
+        assert_eq!(unread, 399);
+        let mut depth = 0;
+        let mut at = &state.unwrap();
+        while let Some(next) = at.get("a") {
+            depth += 1;
+            at = next;
+        }
+        assert_eq!(depth, 100);
+        // And a path of the writer's own length still applies.
+        let (state, unread) = replay(
+            b"{\"kind\":0,\"v\":{\"requests\":[{\"response\":[]}]}}\n{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[1]}\n",
+            true,
+        );
+        assert_eq!(unread, 0);
+        assert_eq!(state.unwrap()["requests"][0]["response"][0], 1);
+    }
+
     #[test]
     fn the_fixtures_log_replays_to_the_object_beside_it() {
         let log = Path::new(env!("CARGO_MANIFEST_DIR")).join(

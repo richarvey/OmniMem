@@ -287,6 +287,21 @@ fn a_failure_nothing_put_right_is_a_dead_end_that_warns_only_once_accepted() {
             .unwrap()["status"],
         "clear"
     );
+    // Nor does disputing it count as accepting it: a contradiction a model
+    // confirms disputes both sides, and an agent can write the other side.
+    let mut disputed = omnimem_store::Fields::new();
+    disputed.insert("trust".to_owned(), "disputed".to_owned());
+    disputed.insert("trust_prior".to_owned(), "candidate".to_owned());
+    e.store().set_fields(&key, &disputed).unwrap();
+    assert_eq!(
+        e.warn_if_abandoned("flyctl deploy --app tide-staging")
+            .unwrap()["status"],
+        "clear",
+        "a suggestion nobody accepted warned once it was disputed"
+    );
+    let mut back = omnimem_store::Fields::new();
+    back.insert("trust".to_owned(), "candidate".to_owned());
+    e.store().set_fields(&key, &back).unwrap();
     e.set_trust(&key, TrustAction::Confirm, Some("that registry is gone"))
         .unwrap();
     assert_ne!(
@@ -335,6 +350,164 @@ fn what_an_agent_reported_itself_counts_half() {
     });
     read(&eager, "a", &fixed("s1"), Origin::Disk);
     assert_eq!(eager.daydream_suggest().unwrap().suggestions.len(), 1);
+}
+
+#[test]
+fn a_folder_with_a_name_no_project_could_have_is_still_suggested_from() {
+    // A folder can be called anything, and a memory's project can't. The
+    // suggestion is filed under the nearest name that can be, and the
+    // patterns after it are still reached.
+    let e = engine();
+    for id in ["s1", "s2"] {
+        let odd = session(
+            id,
+            "c++ (copy) café",
+            &[
+                Step::Says("Build it."),
+                Step::Runs(
+                    "make all",
+                    "make: *** No rule to make target 'all'. Stop.",
+                    2,
+                ),
+                Step::Answers("There is no such target."),
+            ],
+        );
+        read(&e, id, &odd, Origin::Disk);
+    }
+    read(&e, "a", &stuck("t1"), Origin::Disk);
+    read(&e, "b", &stuck("t2"), Origin::Disk);
+    let done = e.daydream_suggest().unwrap();
+    assert_eq!(done.failed, 0);
+    assert_eq!(
+        done.suggestions.len(),
+        2,
+        "one unfileable name stopped the rest"
+    );
+    let projects: Vec<String> = done
+        .suggestions
+        .iter()
+        .map(|s| memory(&e, &s.key)["project"].clone())
+        .collect();
+    assert!(
+        projects.contains(&"c-- -copy- caf-".to_owned()),
+        "{projects:?}"
+    );
+    assert!(projects.contains(&"tide-tables".to_owned()));
+}
+
+#[test]
+fn an_agent_cannot_replace_a_session_it_did_not_report_or_learn_what_was_redacted() {
+    let e = engine();
+    // A session read from Claude Code's own log.
+    read(&e, "a.jsonl", &fixed("s1"), Origin::Disk);
+    let before = e
+        .store()
+        .transcript_session_lookup("claude-code", "s1")
+        .unwrap()
+        .unwrap();
+    let signals = e.store().daydream_signals().unwrap().len();
+    assert!(signals > 0);
+    let turn = json!({"role": "user", "text": "nothing much"});
+    // The agent names that session as its own: refused, and nothing changes.
+    let taken = e.submit_session_log(
+        "claude-code",
+        Some("s1"),
+        None,
+        None,
+        std::slice::from_ref(&turn),
+    );
+    assert!(taken.is_err());
+    let after = e
+        .store()
+        .transcript_session_lookup("claude-code", "s1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (after.origin, after.turn_count),
+        (before.origin, before.turn_count)
+    );
+    assert_eq!(
+        e.store().daydream_signals().unwrap().len(),
+        signals,
+        "its signals were deleted"
+    );
+
+    // Its own report it may send again, and replace.
+    let mine = e
+        .submit_session_log(
+            "claude-ai",
+            Some("chat-1"),
+            None,
+            None,
+            std::slice::from_ref(&turn),
+        )
+        .unwrap();
+    assert_eq!(mine["status"], "recorded");
+    assert!(
+        e.submit_session_log(
+            "claude-ai",
+            Some("chat-1"),
+            None,
+            None,
+            &[turn.clone(), turn.clone()]
+        )
+        .is_ok()
+    );
+
+    // The answer says nothing of what the gate found. A count of what was
+    // redacted would tell a caller whether a guess at a secret OmniMem knows
+    // (a registered one, the panel's password) was right, and so would its
+    // own session id handed back scrubbed.
+    let with_secret = json!({"role": "user", "text": format!("the token is {CANARY}")});
+    let without = json!({"role": "user", "text": "the token is nothing at all"});
+    let a = e
+        .submit_session_log("claude-ai", Some(CANARY), None, None, &[with_secret])
+        .unwrap();
+    let b = e
+        .submit_session_log("claude-ai", Some("plain-id"), None, None, &[without])
+        .unwrap();
+    assert!(a.get("redacted").is_none() && b.get("redacted").is_none());
+    assert!(
+        a.get("session_id").is_none(),
+        "its own id came back, scrubbed"
+    );
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&a), keys(&b));
+    assert_eq!(
+        a, b,
+        "the two answers differ, so the answer says what was found"
+    );
+    // With no id given, the one OmniMem made is handed back.
+    let named = e
+        .submit_session_log(
+            "claude-ai",
+            None,
+            None,
+            None,
+            &[json!({"role": "user", "text": "hello"})],
+        )
+        .unwrap();
+    assert!(
+        named["session_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("reported-")
+    );
+
+    // A project is a name, and an agent's has to be one.
+    for bad in ["a/b", "../etc", "x\ny", &"p".repeat(300)] {
+        assert!(
+            e.submit_session_log(
+                "claude-ai",
+                None,
+                None,
+                Some(bad),
+                &[json!({"role": "user", "text": "hi"})]
+            )
+            .is_err(),
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]

@@ -45,7 +45,7 @@ use regex::{Regex, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub use fingerprint::{Fingerprint, KnownSecrets, MIN_KNOWN_LEN};
+pub use fingerprint::{Fingerprint, KnownSecrets, MAX_KNOWN_LEN, MIN_KNOWN_LEN};
 
 use rules::{Allowlist, Rule};
 
@@ -438,6 +438,8 @@ impl ScrubberBuilder {
         let mut rules: Vec<Rule> = Vec::new();
         let mut allowlists: Vec<Allowlist> = Vec::new();
         let mut skipped = 0;
+        // OmniMem's own packs: a later rule with an earlier one's id
+        // replaces it, and a pack's global allowlists apply to every rule.
         let mut merge = |compiled: rules::Compiled, keep: &dyn Fn(&Rule) -> bool| {
             skipped += compiled.skipped;
             allowlists.extend(compiled.allowlists);
@@ -457,20 +459,35 @@ impl ScrubberBuilder {
                 r.pii.as_deref().is_some_and(|c| wanted.contains(c))
             });
         }
+        // A person's files only ever add. A rule with a built-in's id runs
+        // beside the built-in, never in its place, and a file's own global
+        // allowlists apply to that file's rules and no others: gitleaks'
+        // own config has a `private-key` rule and a global allowlist, and
+        // dropping it in must not take OmniMem's away. What exempts
+        // something from a built-in rule is an allowlist entry, which is
+        // listed as one.
         for (name, text) in &self.files {
-            merge(rules::parse(text, name)?, &|_| true);
+            let compiled = rules::parse(text, name)?;
+            skipped += compiled.skipped;
+            for mut rule in compiled.rules {
+                rule.allowlists.extend(compiled.allowlists.iter().cloned());
+                rules.push(rule);
+            }
         }
         for (rule, entry) in &self.allow {
             let list = Allowlist::from_entry(entry)?;
             match rule {
                 None => allowlists.push(list),
                 Some(id) => {
-                    if let Some(rule) = rules.iter_mut().find(|r| &r.id == id) {
-                        rule.allowlists.push(list);
+                    for rule in rules.iter_mut().filter(|r| &r.id == id) {
+                        rule.allowlists.push(list.clone());
                     }
                 }
             }
         }
+        // Each id once in what recognises a placeholder, however many rules
+        // share it.
+        let rule_ids: BTreeSet<&str> = rules.iter().map(|r| r.id.as_str()).collect();
         // One pass over the text that says which rules can match at all. A
         // very large rule file (gitleaks' own 220 rules) makes a set too big
         // to build; then each rule's keywords and regex decide on their own,
@@ -484,9 +501,9 @@ impl ScrubberBuilder {
             Some(key) => key,
             None => random_key()?,
         };
-        let ids = rules
+        let ids = rule_ids
             .iter()
-            .map(|r| regex::escape(&r.id))
+            .map(|id| regex::escape(id))
             .chain([KNOWN_SECRET_RULE.to_owned(), OVERFLOW_RULE.to_owned()])
             .collect::<Vec<_>>()
             .join("|");
@@ -1104,19 +1121,59 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_rule_replaces_the_builtin_one() {
-        let s = Scrubber::builder()
-            .rules_toml(
-                "mine.toml",
-                "[[rules]]\nid = \"jwt\"\nregex = '''NEVERMATCHES'''\n",
-            )
-            .build()
-            .unwrap();
+    fn a_persons_rules_add_and_never_take_a_built_in_away() {
         let jwt = concat!(
             "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
             ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
             ".dBjftJeZ4CVP"
         );
+        let key = concat!("ghp_", "Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L");
+        let house = "[[rules]]\nid = \"house-token\"\nregex = 'HOUSE-[0-9]{6}'\n";
+        // A rule with a built-in's id that matches nothing, as gitleaks' own
+        // config would bring a `jwt` and a `private-key` of its own; and a
+        // global allowlist that would let everything through.
+        let s = Scrubber::builder()
+            .rules_toml(
+                "mine.toml",
+                format!(
+                    "[allowlist]\nregexes = ['.']\n\n[[rules]]\nid = \"jwt\"\nregex = 'NEVERMATCHES'\n\n{house}"
+                ),
+            )
+            .build()
+            .unwrap();
+        // The built-in rules still find what they found.
+        let out = s
+            .scan(&RawText::new(format!("{jwt} and {key}")))
+            .0
+            .into_string();
+        assert!(!out.contains(jwt) && !out.contains(key), "{out}");
+        assert!(
+            out.contains("[redacted:jwt#") && out.contains("[redacted:github-token#"),
+            "{out}"
+        );
+        // The file's allowlist is its own rules' and nobody else's: here it
+        // allows everything its own rule finds.
+        assert_eq!(
+            s.scan(&RawText::from("HOUSE-123456")).0.as_str(),
+            "HOUSE-123456"
+        );
+        // Without it, the file's rule works.
+        let s = Scrubber::builder()
+            .rules_toml("mine.toml", house)
+            .build()
+            .unwrap();
+        assert!(
+            s.scan(&RawText::from("HOUSE-123456"))
+                .0
+                .as_str()
+                .starts_with("[redacted:house-token#")
+        );
+        // What exempts a value from a built-in rule is an allowlist entry,
+        // which says so by being one.
+        let s = Scrubber::builder()
+            .allow(Some("jwt"), Allow::Stopword(jwt.to_owned()))
+            .build()
+            .unwrap();
         assert_eq!(s.scan(&RawText::from(jwt)).0.as_str(), jwt);
     }
 

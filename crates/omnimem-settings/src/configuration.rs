@@ -783,7 +783,14 @@ fn write_file(path: &Path, values: &BTreeMap<String, String>) -> Result<(), Stri
     // The file can hold secrets: keep whatever permissions it has, or give
     // a new one to its owner alone.
     let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
-    std::fs::write(&partial, render_settings(values))
+    // Made new and its owner's alone from the first byte: never written
+    // through whatever was left at that name (a link, say), and never
+    // readable by anyone else while it is being written.
+    let _ = std::fs::remove_file(&partial);
+    new_private_file(&partial)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, render_settings(values).as_bytes())
+        })
         .and_then(|()| match permissions {
             Some(permissions) => std::fs::set_permissions(&partial, permissions),
             None => owner_only(&partial),
@@ -809,6 +816,24 @@ fn write_file(path: &Path, values: &BTreeMap<String, String>) -> Result<(), Stri
                 format!("Could not write {}: {e}", path.display())
             }
         })
+}
+
+#[cfg(unix)]
+fn new_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn new_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
 }
 
 #[cfg(unix)]

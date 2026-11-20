@@ -416,7 +416,14 @@ impl Engine {
             // A session log a hook handed over. Counts only in the log line:
             // nothing from the session is ever logged.
             let _audit = omnimem_store::enter(omnimem_store::Actor::Hook, "");
-            match self.import_queued_log(&payload) {
+            // A log that breaks the reader mustn't break the worker with it:
+            // the job is removed either way, or it would be met again at
+            // every start and nothing behind it in the queue ever handled.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.import_queued_log(&payload)
+            }))
+            .unwrap_or_else(|_| Err(crate::error::invalid("reading the log failed part-way")));
+            match read {
                 Ok(done) => {
                     info!(
                         client = payload["client"].as_str().unwrap_or("?"),

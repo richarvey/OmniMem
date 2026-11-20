@@ -787,8 +787,17 @@ impl Engine {
                 "breakthrough",
                 "gotchas",
                 "abandoned_approaches",
+                "trust",
+                "trust_prior",
+                "origin",
             ],
         )?;
+        // What daydream suggested and nobody has accepted isn't the
+        // project's yet.
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|(_, data)| !crate::propose::unaccepted_suggestion(data))
+            .collect();
         let mut memories: Vec<(f64, Value)> = Vec::new();
         let mut tag_counts: Vec<(String, usize)> = Vec::new();
         let (mut breakthroughs, mut gotchas) = (Vec::new(), Vec::new());

@@ -4,26 +4,53 @@ use omnimem_scrub::RawText;
 use serde_json::Value;
 
 /// What a tool's input summary may run to before the gate sees it.
-const INPUT_CHARS: usize = 4_000;
-/// A tool's output is kept as its start and its end.
-const OUTPUT_HEAD_CHARS: usize = 6_000;
-const OUTPUT_TAIL_CHARS: usize = 2_000;
+pub(crate) const INPUT_CHARS: usize = 4_000;
+/// A tool's output is kept from its start. Not its end as well: a cut in
+/// the middle can fall inside a secret, and the half after the cut would
+/// then be scanned without the name or the prefix that says what it is.
+pub(crate) const OUTPUT_CHARS: usize = 8_000;
 /// A pasted file can be megabytes; a turn's words are in its first part.
-const TEXT_CHARS: usize = 400_000;
+pub(crate) const TEXT_CHARS: usize = 400_000;
+/// How far back from a cut a break between words is looked for.
+const BACK_OFF_CHARS: usize = 512;
 
 /// A tool call's input, cut to the length every adapter keeps.
 pub(crate) fn input_text(text: &str) -> RawText {
-    RawText::new(clip_middle(text, INPUT_CHARS, 0))
+    RawText::new(clip_head(text, INPUT_CHARS))
 }
 
-/// A tool call's output: its start and its end.
+/// A tool call's output: its start.
 pub(crate) fn output_text(text: &str) -> RawText {
-    RawText::new(clip_middle(text, OUTPUT_HEAD_CHARS, OUTPUT_TAIL_CHARS))
+    RawText::new(clip_head(text, OUTPUT_CHARS))
 }
 
 /// A turn's words.
 pub(crate) fn turn_text(text: &str) -> RawText {
-    RawText::new(clip_middle(text, TEXT_CHARS, 0))
+    RawText::new(clip_head(text, TEXT_CHARS))
+}
+
+/// The first `max` characters of `text`, cut back to a break between words
+/// when there is one near the end. This is done before the gate has seen
+/// the text, so the cut mustn't leave the front of a token that a rule
+/// would only know whole: one cut short of its length, or of the boundary
+/// after it. A run of over 512 characters with no space in it is cut where
+/// it falls, and what is left of it is still long enough for the rules that
+/// match by prefix or by name.
+pub(crate) fn clip_head(text: &str, max: usize) -> String {
+    let Some((cut, _)) = text.char_indices().nth(max) else {
+        return text.to_owned();
+    };
+    let head = &text[..cut];
+    let floor = head
+        .char_indices()
+        .rev()
+        .take(BACK_OFF_CHARS)
+        .last()
+        .map_or(0, |(index, _)| index);
+    match head[floor..].rfind(char::is_whitespace) {
+        Some(space) => head[..floor + space].to_owned(),
+        None => head.to_owned(),
+    }
 }
 
 /// `text` cut to its first `head` characters and, when `tail` is above 0,
@@ -99,6 +126,45 @@ pub(crate) fn file_name(path: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_falls_between_words_and_never_inside_a_character() {
+        // Short enough: as it is.
+        assert_eq!(clip_head("one two", 100), "one two");
+        // Cut back to the break before the word the limit falls in.
+        assert_eq!(clip_head("alpha beta gamma", 12), "alpha beta");
+        // Nothing but one long run: cut where it falls.
+        assert_eq!(clip_head(&"x".repeat(2_000), 600).len(), 600);
+        // Counted in characters, cut on one.
+        let accented = "é".repeat(50);
+        assert_eq!(clip_head(&accented, 10).chars().count(), 10);
+        let words = "naïve café ".repeat(100);
+        assert!(
+            clip_head(&words, 205).ends_with("café") || clip_head(&words, 205).ends_with("naïve")
+        );
+    }
+
+    #[test]
+    fn a_tools_output_is_its_start_and_a_secret_is_never_split_by_the_cut() {
+        // A long output with a named secret that runs past the limit: what
+        // is kept ends before the token or holds its name with it, and there
+        // is no second piece from further on for the token's tail to be in.
+        let mut output = "building...\n".repeat(600);
+        output.push_str("DEPLOY_TOKEN=");
+        output.push_str(&"A1b2C3d4".repeat(400));
+        output.push_str("\ndone\n");
+        let kept = clip_head(&output, OUTPUT_CHARS);
+        assert!(kept.chars().count() <= OUTPUT_CHARS);
+        assert!(
+            !kept.contains("done"),
+            "the end of the output was kept as well"
+        );
+        let tail = kept.rsplit("building...\n").next().unwrap();
+        assert!(
+            tail.is_empty() || tail.starts_with("DEPLOY_TOKEN="),
+            "{tail:.40}"
+        );
+    }
 
     #[test]
     fn clipping_keeps_both_ends_and_whole_characters() {

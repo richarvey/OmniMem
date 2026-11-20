@@ -46,7 +46,10 @@ pub(crate) fn max_upload_bytes() -> usize {
 const MAX_RULES_CHARS: usize = 400_000;
 const MAX_LABEL_CHARS: usize = 100;
 const MAX_ENTRY_CHARS: usize = 500;
-const MAX_SECRET_BYTES: usize = 8 * 1024;
+const MAX_SECRET_BYTES: usize = omnimem_scrub::MAX_KNOWN_LEN;
+/// How many secrets may be registered: each adds a hash at every position
+/// of every piece of text read.
+const MAX_SECRETS: usize = 64;
 const MAX_SAMPLE_CHARS: usize = 20_000;
 const HISTORY_PAGE: usize = 50;
 
@@ -273,20 +276,22 @@ pub(crate) async fn gate_settings(State(state): State<PanelState>) -> Response {
         return starting(&state);
     };
     let settings = blocking(move || {
-        let mut rules: Vec<String> = engine
+        let rules: Vec<String> = engine
             .store()
             .scrub_rules()?
             .into_iter()
             .filter(|r| r.enabled && r.kind == ScrubRuleKind::Rules)
             .map(|r| r.body)
             .collect();
-        if let Some(path) = omnimem_core::env::var("SCRUB_RULES_FILE").filter(|p| !p.trim().is_empty())
-            && let Ok(text) = std::fs::read_to_string(path.trim())
-        {
-            rules.push(text);
-        }
+        // Not the file `SCRUB_RULES_FILE` names: that setting is a path,
+        // and whatever is at it would be handed to the browser as it is, a
+        // rule file or not. The server applies it when the log arrives, and
+        // the page says the preview is without it.
+        let file_rules = omnimem_core::env::var("SCRUB_RULES_FILE")
+            .is_some_and(|path| !path.trim().is_empty());
         Ok(json!({
             "rules": rules,
+            "rules_file_on_arrival": file_rules,
             "pii": omnimem_core::env::var("SCRUB_PII").unwrap_or_else(|| "off".to_owned()),
             "quarantine_blocks": omnimem_core::env::var("SCRUB_QUARANTINE_BLOCKS").and_then(|b| b.trim().parse::<u32>().ok()),
         }))
@@ -648,6 +653,25 @@ pub(crate) async fn rules(
                 Ok("Added to the allowlist")
             }
             ("enable" | "disable", Some(id)) => {
+                // One that came in switched off (from a backup) is checked
+                // as one typed in here would be, before it can stop every
+                // log being read.
+                if action == "enable"
+                    && let Some(found) = store.scrub_rules()?.into_iter().find(|r| r.id == id)
+                {
+                    let builder = Scrubber::builder().placeholder_key([0; 32]);
+                    let checked = match found.kind {
+                        ScrubRuleKind::Rules => builder.rules_toml("these rules", found.body),
+                        ScrubRuleKind::AllowRegex => builder.allow(None, Allow::Regex(found.body)),
+                        ScrubRuleKind::AllowStopword => {
+                            builder.allow(None, Allow::Stopword(found.body))
+                        }
+                    }
+                    .build();
+                    if let Err(e) = checked {
+                        return Ok(Err(format!("That can't be switched on: {e}")));
+                    }
+                }
                 store.scrub_rule_set_enabled(id, action == "enable")?;
                 Ok(if action == "enable" {
                     "Switched on"
@@ -742,18 +766,28 @@ pub(crate) async fn secrets(State(state): State<PanelState>, mut multipart: Mult
         );
     }
     if value.len() > MAX_SECRET_BYTES {
-        return back("rules", true, "That is too long to be a secret");
+        return back(
+            "rules",
+            true,
+            "That is too long to register: 512 characters at most. A private key is caught by its own rule",
+        );
     }
     match blocking(move || {
-        Ok(engine
-            .store()
-            .scrub_fingerprint_add(&label, &value)?
-            .is_some())
+        let store = engine.store();
+        if store.scrub_fingerprints()?.len() >= MAX_SECRETS {
+            return Ok(None);
+        }
+        Ok(Some(store.scrub_fingerprint_add(&label, &value)?.is_some()))
     })
     .await
     {
-        Ok(true) => back("rules", false, "Registered. Only its fingerprint is kept"),
-        Ok(false) => back(
+        Ok(Some(true)) => back("rules", false, "Registered. Only its fingerprint is kept"),
+        Ok(None) => back(
+            "rules",
+            true,
+            "That is as many secrets as can be registered. Remove one first",
+        ),
+        Ok(Some(false)) => back(
             "rules",
             true,
             "A secret has to be at least 8 characters, or it would match half of everything",

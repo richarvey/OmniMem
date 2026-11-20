@@ -4,8 +4,14 @@
 //! is a salted SHA-256 and the length, and the scanner hashes every candidate
 //! of a registered length and redacts the exact matches. That catches the
 //! values no pattern can know about (OmniMem's own `MCP_AUTH_TOKEN`, a
-//! database password, a token in a house format), and a stolen store gives
-//! away neither the value nor anything to guess it from but its length.
+//! database password, a token in a house format).
+//!
+//! What that keeps secret, and what it doesn't: the value itself is never
+//! stored, so a store or a backup doesn't hand it over. But the salt is
+//! kept beside the hashes (it has to be, to match), and the hash is one
+//! SHA-256, so whoever holds a store or a backup can test guesses against
+//! it as fast as they can hash. A long random token is safe from that; a
+//! password a person chose is only as safe as it is hard to guess.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -15,6 +21,12 @@ use sha2::{Digest, Sha256};
 /// ordinary text that redacting it would make transcripts unreadable, and a
 /// value that short is guessable from its hash anyway.
 pub const MIN_KNOWN_LEN: usize = 8;
+
+/// The longest value worth registering. Every position in every piece of
+/// text is hashed at each registered length, so a long one costs its length
+/// at every character; and nothing this long is a password or a token (a
+/// private key is caught by its own rule).
+pub const MAX_KNOWN_LEN: usize = 512;
 
 /// One registered secret: a label for people, the length, the salted hash.
 #[derive(Clone, Debug, PartialEq, Eq)]

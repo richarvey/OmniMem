@@ -378,10 +378,44 @@ pub struct DaydreamRestore {
     pub signals: usize,
     pub scrub_rules: usize,
     pub fingerprints: usize,
+    /// Rules and allowlist entries that came in switched off, as every one
+    /// from a backup does: a person looks them over and switches them on.
+    pub scrub_rules_switched_off: usize,
     /// Fingerprints hashed with another store's salt, which this store can't
     /// match against: register those secrets again.
     pub fingerprints_other_salt: usize,
     pub skipped_invalid: usize,
+}
+
+/// The longest things a backup may bring in: what the settings panel allows
+/// of each when a person types it.
+const MAX_RESTORED_RULES: usize = 400_000;
+const MAX_RESTORED_ENTRY: usize = 500;
+const MAX_RESTORED_LABEL: usize = 100;
+const MAX_RESTORED_PATH: usize = 4_096;
+
+/// Whether `text` could be a name OmniMem made itself: a client's id, a
+/// role, a status, an error class. Lower-case letters, digits, `-` and `_`.
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 40
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// A name from a backup, or nothing when it isn't one.
+fn named(text: String) -> String {
+    if is_name(&text) { text } else { String::new() }
+}
+
+/// Whether `text` could be a hash as OmniMem writes one: it is only ever
+/// compared with another, so what matters is that it is nothing else.
+fn is_hash(text: &str) -> bool {
+    text.len() <= 128
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -412,20 +446,33 @@ fn store_secret(conn: &Connection, name: &str) -> Result<[u8; 32]> {
             |r| r.get(0),
         )
         .optional()?;
-    if let Some(bytes) = existing.as_deref().and_then(unhex)
-        && let Ok(bytes) = <[u8; 32]>::try_from(bytes)
-    {
-        return Ok(bytes);
+    let read = |value: &str| -> Result<[u8; 32]> {
+        unhex(value)
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            // Not made again: a new salt would stop every secret a person
+            // registered being recognised, and say nothing about it.
+            .ok_or_else(|| {
+                StoreError::InvalidField(format!("store_meta.{name} isn't 32 bytes of hex"))
+            })
+    };
+    if let Some(existing) = existing {
+        return read(&existing);
     }
     let mut bytes = [0u8; 32];
     // The OS random source failing is not something to limp on from.
     getrandom::fill(&mut bytes).expect("the OS random source");
+    // Two processes can meet here at first use (the server, and a hook):
+    // whichever wrote first keeps its value, and both read that one.
     conn.execute(
-        "INSERT INTO store_meta (name, value) VALUES (?1, ?2)
-         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+        "INSERT INTO store_meta (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING",
         params![name, hex(&bytes)],
     )?;
-    Ok(bytes)
+    let kept: String = conn.query_row(
+        "SELECT value FROM store_meta WHERE name = ?1",
+        [name],
+        |r| r.get(0),
+    )?;
+    read(&kept)
 }
 
 fn models_of(raw: &str) -> Vec<String> {
@@ -1351,9 +1398,18 @@ impl Store {
     /// Merge a backup's daydream section into the store.
     ///
     /// Every piece of text in it goes through `gate` on the way in: a backup
-    /// is a file, and nothing a file says is taken as already scrubbed. A
-    /// session the store already has is left alone, as are sources, rules
-    /// and fingerprints already there, so restoring twice adds nothing.
+    /// is a file, and nothing a file says is taken as already scrubbed. What
+    /// isn't text is checked for being what it should be (a client's id, a
+    /// role, a hash), and a row that isn't is skipped and counted. A session
+    /// the store already has is left alone, as are sources, rules and
+    /// fingerprints already there, so restoring twice adds nothing.
+    ///
+    /// Rules and allowlist entries come in switched off, whatever the file
+    /// says: they decide what counts as a secret, an agent can ask for a
+    /// restore, and an allowlist of `.` would switch every rule off. A
+    /// person switches them on in the settings panel, where each is checked
+    /// first. Fingerprints only ever add redactions, and come in as they
+    /// are.
     /// Fingerprints made with another store's salt can't be matched here and
     /// are counted, not restored.
     pub fn restore_daydream(&self, section: &Value, gate: &Scrubber) -> Result<DaydreamRestore> {
@@ -1390,10 +1446,17 @@ impl Store {
 
         for row in list("sources") {
             let (client, path) = (text(row, "client"), text(row, "path"));
-            if client.is_empty() || path.is_empty() {
+            let prefix = text(row, "prefix_sha256");
+            if !is_name(&client)
+                || path.is_empty()
+                || path.len() > MAX_RESTORED_PATH
+                || !(prefix.is_empty() || is_hash(&prefix))
+            {
                 report.skipped_invalid += 1;
                 continue;
             }
+            let path = gate.scan(&RawText::new(path)).0;
+            let path = path.as_str();
             let kind = SourceKind::parse(&text(row, "kind"));
             let state = SourceState::parse(&text(row, "state"));
             report.sources += tx.execute(
@@ -1407,7 +1470,7 @@ impl Store {
                     row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                     number(row, "byte_offset"),
                     number(row, "size"),
-                    text(row, "prefix_sha256"),
+                    prefix,
                     time(row, "last_import_at"),
                     time(row, "created_at").unwrap_or_else(now),
                 ],
@@ -1419,22 +1482,29 @@ impl Store {
                 report.skipped_invalid += 1;
                 continue;
             };
-            let body = text(row, "body");
-            if body.is_empty() {
+            let (rule, body) = (text(row, "rule"), text(row, "body"));
+            let longest = if kind == ScrubRuleKind::Rules {
+                MAX_RESTORED_RULES
+            } else {
+                MAX_RESTORED_ENTRY
+            };
+            if body.is_empty() || body.len() > longest || rule.len() > MAX_RESTORED_LABEL {
                 report.skipped_invalid += 1;
                 continue;
             }
-            report.scrub_rules += tx.execute(
+            let added = tx.execute(
                 "INSERT INTO scrub_rules (kind, rule, body, enabled, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (kind, rule, body) DO NOTHING",
                 params![
                     kind.as_str(),
-                    text(row, "rule"),
+                    rule,
                     body,
-                    row.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    false,
                     time(row, "created_at").unwrap_or_else(now),
                 ],
             )?;
+            report.scrub_rules += added;
+            report.scrub_rules_switched_off += added;
         }
 
         if let Some(fingerprints) = section.get("scrub_fingerprints") {
@@ -1447,6 +1517,7 @@ impl Store {
                     let (hash, len) = (text(row, "hash"), number(row, "len"));
                     if unhex(&hash).is_none_or(|h| h.len() != 32)
                         || len < omnimem_scrub::MIN_KNOWN_LEN as i64
+                        || len > omnimem_scrub::MAX_KNOWN_LEN as i64
                     {
                         report.skipped_invalid += 1;
                         continue;
@@ -1454,7 +1525,16 @@ impl Store {
                     report.fingerprints += tx.execute(
                         "INSERT INTO scrub_fingerprints (label, len, hash, created_at) VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT (hash) DO NOTHING",
-                        params![text(row, "label"), len, hash, time(row, "created_at").unwrap_or_else(now)],
+                        params![
+                            gate.scan(&RawText::new(
+                                text(row, "label").chars().take(MAX_RESTORED_LABEL).collect::<String>()
+                            ))
+                            .0
+                            .as_str(),
+                            len,
+                            hash,
+                            time(row, "created_at").unwrap_or_else(now)
+                        ],
                     )?;
                 }
             } else {
@@ -1471,7 +1551,11 @@ impl Store {
             let mut scan = gate.session();
             let clean = |scan: &mut ScanSession<'_>, raw: String| scan.scan(&RawText::new(raw));
             let session_id = clean(&mut scan, text(row, "session_id"));
-            if client.is_empty() || session_id.is_empty() {
+            let source_sha256 = text(row, "source_sha256");
+            if !is_name(&client)
+                || session_id.is_empty()
+                || !(source_sha256.is_empty() || is_hash(&source_sha256))
+            {
                 report.skipped_invalid += 1;
                 continue;
             }
@@ -1505,7 +1589,7 @@ impl Store {
                         .into_iter()
                         .map(|turn| StoredTurn {
                             index: turn.index,
-                            role: turn.role,
+                            role: named(turn.role),
                             ts: turn.ts,
                             text: scan.scan(&turn.text),
                             tool_calls: turn
@@ -1514,9 +1598,9 @@ impl Store {
                                 .map(|call| StoredToolCall {
                                     name: scan.scan(&call.name),
                                     input_summary: scan.scan(&call.input_summary),
-                                    status: call.status,
+                                    status: named(call.status),
                                     exit_code: call.exit_code,
-                                    error_class: call.error_class,
+                                    error_class: named(call.error_class),
                                 })
                                 .collect(),
                         })
@@ -1556,7 +1640,7 @@ impl Store {
                     time(row, "started_at"),
                     time(row, "ended_at"),
                     clean(&mut scan, text(row, "source_path")).as_str(),
-                    text(row, "source_sha256"),
+                    source_sha256,
                     number(row, "byte_start"),
                     number(row, "byte_end"),
                     number(row, "turn_count"),

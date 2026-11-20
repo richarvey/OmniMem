@@ -12,21 +12,21 @@
 
 use omnimem_scrub::RawText;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::adapter::ParseError;
 use crate::model::{
     Client, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
-use crate::text::clip_middle;
+use crate::text::{clip_head, clip_middle, input_text, output_text};
 
 /// The most turns one report may hold.
 pub const MAX_REPORTED_TURNS: usize = 2_000;
 /// The most characters of one turn's text, a tool's input or its output.
 const TEXT_CHARS: usize = 50_000;
-const INPUT_CHARS: usize = 4_000;
-const OUTPUT_HEAD_CHARS: usize = 6_000;
-const OUTPUT_TAIL_CHARS: usize = 2_000;
+
+/// The most of a name that is kept: a session's id, a model, a tool, a
+/// project.
+const NAME_CHARS: usize = 200;
 
 /// What kind of tool a name suggests, for a client OmniMem has no table for.
 pub fn kind_from_name(name: &str) -> ToolKind {
@@ -63,9 +63,11 @@ fn text_of<'a>(turn: &'a Value, names: &[&str]) -> &'a str {
 /// Each turn is an object with a `role` (`user`, `assistant`, `system` or
 /// `tool`) and `text`. A turn that used a tool adds `tool` (its name) and
 /// may add `input`, `output`, `outcome` (`ok` or `error`) and `exit_code`.
-/// `session_id` names the session when the agent knows it; otherwise the
-/// session is known by a hash of what was reported, so the same report sent
-/// twice is one session. `project` is filed as given.
+/// `session_id` names the session when the agent knows it. Without one the
+/// session comes back with no id and nothing to be known by: whoever scrubs
+/// it names it from a hash of its scrubbed turns, so the same report sent
+/// twice is one session, and no hash of anything unscrubbed is ever kept.
+/// `project` is filed as given.
 pub fn from_report(
     client: Client,
     session_id: Option<&str>,
@@ -84,7 +86,6 @@ pub fn from_report(
             turns.len()
         )));
     }
-    let mut hasher = Sha256::new();
     let mut out = Vec::with_capacity(turns.len());
     for (index, turn) in turns.iter().enumerate() {
         if !turn.is_object() {
@@ -107,12 +108,6 @@ pub fn from_report(
         };
         let text = text_of(turn, &["text", "content"]);
         let tool = text_of(turn, &["tool", "tool_name"]);
-        hasher.update(role.as_str().as_bytes());
-        hasher.update([0]);
-        hasher.update(text.as_bytes());
-        hasher.update([0]);
-        hasher.update(tool.as_bytes());
-        hasher.update([0xff]);
         let mut tool_calls = Vec::new();
         if !tool.trim().is_empty() {
             let exit_code = turn.get("exit_code").and_then(Value::as_i64);
@@ -129,18 +124,10 @@ pub fn from_report(
                 },
             };
             tool_calls.push(RawToolCall {
-                name: RawText::from(tool),
+                name: RawText::new(clip_middle(tool, NAME_CHARS, 0)),
                 kind: kind_from_name(tool),
-                input: RawText::new(clip_middle(
-                    text_of(turn, &["input", "command"]),
-                    INPUT_CHARS,
-                    0,
-                )),
-                output: RawText::new(clip_middle(
-                    text_of(turn, &["output", "result"]),
-                    OUTPUT_HEAD_CHARS,
-                    OUTPUT_TAIL_CHARS,
-                )),
+                input: input_text(text_of(turn, &["input", "command"])),
+                output: output_text(text_of(turn, &["output", "result"])),
                 status,
                 exit_code,
                 file: None,
@@ -148,17 +135,16 @@ pub fn from_report(
         }
         out.push(RawTurn {
             role,
-            text: RawText::new(clip_middle(text, TEXT_CHARS, 0)),
+            text: RawText::new(clip_head(text, TEXT_CHARS)),
             ts: None,
             tool_calls,
         });
     }
-    let digest = hasher.finalize();
-    let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let id = match session_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(id) => clip_middle(id, 200, 0),
-        None => format!("reported-{}", &sha256[..24]),
-    };
+    let id = session_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| clip_middle(id, NAME_CHARS, 0))
+        .unwrap_or_default();
     Ok(RawSession {
         client,
         id: RawText::new(id),
@@ -166,18 +152,17 @@ pub fn from_report(
         models: model
             .map(str::trim)
             .filter(|m| !m.is_empty())
-            .map(|m| vec![RawText::new(clip_middle(m, 200, 0))])
+            .map(|m| vec![RawText::new(clip_middle(m, NAME_CHARS, 0))])
             .unwrap_or_default(),
-        project: RawText::new(clip_middle(project.unwrap_or_default().trim(), 200, 0)),
+        project: RawText::new(clip_middle(
+            project.unwrap_or_default().trim(),
+            NAME_CHARS,
+            0,
+        )),
         started_at: None,
         ended_at: None,
         turns: out,
-        source: SourceRef {
-            path: String::new(),
-            sha256,
-            byte_start: 0,
-            byte_end: 0,
-        },
+        source: SourceRef::default(),
     })
 }
 
@@ -208,7 +193,9 @@ mod tests {
         let gate = Scrubber::builder().build().unwrap();
         let (session, _) = crate::scrub(raw, &gate, 0, None);
         assert_eq!(session.client, Client::ClaudeAi);
-        assert!(session.id.as_str().starts_with("reported-"));
+        // No id was given, and none is made here: whoever records it names
+        // it from its scrubbed turns.
+        assert_eq!(session.id.as_str(), "");
         assert_eq!(session.project.as_str(), "tide-tables");
         assert_eq!(session.turns.len(), 3);
         let call = &session.turns[1].tool_calls[0];
@@ -220,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_report_is_the_same_session_and_a_named_one_keeps_its_name() {
+    fn a_named_report_keeps_its_name_and_an_unnamed_one_has_none_and_no_hash() {
         let id = |raw: RawSession| {
             Scrubber::builder()
                 .build()
@@ -229,19 +216,23 @@ mod tests {
                 .0
                 .into_string()
         };
-        let a = from_report(Client::Lumo, None, None, None, &turns()).unwrap();
-        let b = from_report(Client::Lumo, None, None, None, &turns()).unwrap();
-        assert_eq!(a.source.sha256, b.source.sha256);
-        assert_eq!(id(a), id(b));
-        let mut other = turns();
-        other[2]["text"] = json!("Something else.");
-        let c = from_report(Client::Lumo, None, None, None, &other).unwrap();
-        assert_ne!(
-            id(c),
-            id(from_report(Client::Lumo, None, None, None, &turns()).unwrap())
-        );
+        // Nothing here hashes what was reported: it hasn't been through the
+        // gate yet. The engine names an unnamed session from its scrubbed
+        // turns, which is what makes the same report twice one session.
+        let unnamed = from_report(Client::Lumo, None, None, None, &turns()).unwrap();
+        assert_eq!(unnamed.source.sha256, "");
+        assert_eq!(id(unnamed), "");
         let named = from_report(Client::Lumo, Some(" chat-42 "), None, None, &turns()).unwrap();
+        assert_eq!(named.source.sha256, "");
         assert_eq!(id(named), "chat-42");
+        // A name is a name's length, whatever is sent.
+        let long = "t".repeat(5_000);
+        let mut with_tool = turns();
+        with_tool[1]["tool"] = json!(long);
+        let raw = from_report(Client::Lumo, Some(&long), Some(&long), None, &with_tool).unwrap();
+        assert_eq!(raw.id.len(), 200);
+        assert_eq!(raw.models[0].len(), 200);
+        assert_eq!(raw.turns[1].tool_calls[0].name.len(), 200);
     }
 
     #[test]

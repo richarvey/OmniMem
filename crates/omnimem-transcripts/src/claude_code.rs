@@ -30,17 +30,12 @@ use crate::jsonl;
 use crate::model::{
     Client, RawFileChange, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
-use crate::text::{clip_middle, compact_json, folder_name, parse_rfc3339};
+use crate::text::{compact_json, folder_name, input_text, output_text, parse_rfc3339, turn_text};
 
 pub struct ClaudeCode;
 
-/// What a tool's input summary may run to before the gate sees it.
-const INPUT_CHARS: usize = 4_000;
-/// A tool's output is kept as its start and its end.
-const OUTPUT_HEAD_CHARS: usize = 6_000;
-const OUTPUT_TAIL_CHARS: usize = 2_000;
-/// A pasted file can be megabytes; a turn's words are in its first part.
-const TEXT_CHARS: usize = 400_000;
+/// The most sessions one log file is read as.
+const MAX_SESSIONS_IN_A_FILE: usize = 64;
 
 #[derive(Default)]
 struct Builder {
@@ -109,7 +104,7 @@ impl Builder {
         if !said.trim().is_empty() {
             self.turns.push(RawTurn {
                 role: Role::User,
-                text: RawText::new(clip_middle(&said, TEXT_CHARS, 0)),
+                text: turn_text(&said),
                 ts,
                 tool_calls: Vec::new(),
             });
@@ -137,7 +132,7 @@ impl Builder {
             output.insert_str(0, "[interrupted]\n");
         }
         let exit_code = exit_code_of(&output);
-        let output = RawText::new(clip_middle(&output, OUTPUT_HEAD_CHARS, OUTPUT_TAIL_CHARS));
+        let output = output_text(&output);
         let id = block
             .get("tool_use_id")
             .and_then(Value::as_str)
@@ -318,7 +313,7 @@ fn tool_call(name: &str, input: &Value) -> RawToolCall {
     RawToolCall {
         name: RawText::from(name),
         kind,
-        input: RawText::new(clip_middle(&summary, INPUT_CHARS, 0)),
+        input: input_text(&summary),
         output: RawText::default(),
         status: ToolStatus::Unknown,
         exit_code: None,
@@ -361,6 +356,11 @@ fn build(events: &[&Value]) -> (Vec<Builder>, Vec<bool>) {
         if matches!(kind, "user" | "assistant")
             && let Some(key) = session_key(event)
         {
+            // A log is one session, and now and then a few. Past this many
+            // ids it is something else, and each one costs every line a look.
+            if builders.len() >= MAX_SESSIONS_IN_A_FILE && !builders.contains_key(&key) {
+                continue;
+            }
             let builder = builders.entry(key.clone()).or_insert_with(|| {
                 order.push(key.clone());
                 Builder {
@@ -458,7 +458,7 @@ impl Adapter for ClaudeCode {
                         .filter(|p| !p.trim().is_empty())
                         .collect::<Vec<_>>()
                         .join("\n\n");
-                    b.turns[index].text = RawText::new(clip_middle(&joined, TEXT_CHARS, 0));
+                    b.turns[index].text = turn_text(&joined);
                 }
                 // A message that was only the model's thinking said nothing.
                 b.turns

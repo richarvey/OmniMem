@@ -393,7 +393,17 @@ fn dispatch(engine: &Engine, name: &str, args: Value) -> Result<Value, CallError
             e.end_validity(&a.key, a.valid_to.as_deref(), a.reason.as_deref())?
         }
         "submit_session_log" => {
-            let a: SubmitSessionLog = parse(args)?;
+            // Not the parser's own message: it quotes the value it choked
+            // on, which here is session text that hasn't been through the
+            // gate, and a rejected call is logged.
+            let a: SubmitSessionLog = serde_json::from_value(args).map_err(|_| {
+                CallError::Invalid(
+                    "Invalid arguments: client is a string, and turns is a list of objects, each \
+                     with a role and text and, for a tool call, tool, input, output, outcome and \
+                     a whole-number exit_code"
+                        .to_owned(),
+                )
+            })?;
             let turns: Vec<Value> = a
                 .turns
                 .into_iter()

@@ -19,8 +19,13 @@ use crate::adapter::ParseError;
 pub(crate) const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// The most one value may be. A query asks for a longer one as NULL
-/// ([`bounded`]), so it is never read into memory.
+/// ([`bounded`]), so it never reaches this program's own memory. (SQLite
+/// itself still loads a value to measure it, up to its own limit.)
 pub(crate) const MAX_VALUE_BYTES: i64 = 64 * 1024 * 1024;
+
+/// The most rows one query may give. Every query here is for one session's
+/// worth of something, or a store's list of sessions.
+pub(crate) const MAX_ROWS: usize = 250_000;
 
 /// The name of a file as a `file:` URI's path: everything but the plainest
 /// characters percent-encoded, so nothing in a name is read as a parameter.
@@ -68,19 +73,26 @@ pub(crate) fn open(path: &Path) -> Result<Connection, ParseError> {
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
     let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = match uri_path(path).filter(|_| !Path::new(&log).exists()) {
-        Some(uri) => Connection::open_with_flags(
+    // A path that isn't text can't be written as a URI, and without one
+    // there is no opening it as immutable: not opened at all, sooner than
+    // opened in the way that can leave files beside it.
+    let uri = uri_path(path).ok_or(ParseError::Unreadable)?;
+    let conn = if Path::new(&log).exists() {
+        Connection::open_with_flags(path, read_only)
+    } else {
+        Connection::open_with_flags(
             format!("file:{uri}?immutable=1"),
             read_only | OpenFlags::SQLITE_OPEN_URI,
-        ),
-        None => Connection::open_with_flags(path, read_only),
+        )
     }
     .map_err(|_| ParseError::Unreadable)?;
     let _ = conn.busy_timeout(Duration::from_secs(2));
     // Read-only twice over, and nothing a file's own schema defines (a view,
-    // a trigger) may call out of it.
-    let _ = conn.pragma_update(None, "query_only", true);
-    let _ = conn.pragma_update(None, "trusted_schema", false);
+    // a trigger) may call out of it. A file these can't be set on isn't read.
+    conn.pragma_update(None, "query_only", true)
+        .and_then(|()| conn.pragma_update(None, "trusted_schema", false))
+        .and_then(|()| conn.pragma_update(None, "cell_size_check", true))
+        .map_err(|_| ParseError::Unreadable)?;
     Ok(conn)
 }
 
@@ -102,6 +114,9 @@ pub(crate) fn rows<T>(
     let mut rows = statement.query(params).map_err(broken)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(broken)? {
+        if out.len() >= MAX_ROWS {
+            return Err(ParseError::Malformed("SQLite database"));
+        }
         out.push(map(row));
     }
     Ok(out)

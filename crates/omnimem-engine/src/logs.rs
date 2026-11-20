@@ -36,18 +36,32 @@ use crate::daydream::{self, Lexicon};
 use crate::error::invalid;
 use crate::{Engine, Result};
 
-/// The largest file read. A session log past this is something else.
-pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// The largest file read. A session log past this is something else, and
+/// what is read is held in memory while it is parsed.
+pub const MAX_LOG_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The most files a zip of logs may hold, the most one may unpack to, and
 /// the most they may unpack to between them.
 pub const MAX_ZIP_ENTRIES: usize = 5_000;
-pub const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_ZIP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// How much of a file's start an adapter is shown when it is carried on from
 /// further in.
 const HEAD_BYTES: usize = 64 * 1024;
+
+/// The most turns of one session that are recorded.
+const MAX_TURNS_IN_A_SESSION: usize = 20_000;
+
+/// How much of an upload is looked at to tell what it is. Telling parses
+/// its first lines whole, in every adapter, and a line can be as long as
+/// the upload.
+const DETECT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The start of an upload, for telling which client wrote it.
+fn start_of<'a>(name: &'a str, bytes: &'a [u8]) -> Input<'a> {
+    Input::whole(name, bytes.get(..DETECT_BYTES).unwrap_or(bytes))
+}
 
 /// The bytes before the offset whose hash says the file is still the file.
 const WINDOW_BYTES: u64 = 4096;
@@ -520,6 +534,15 @@ impl Engine {
         lexicon: &Lexicon,
         out: &mut LogImport,
     ) -> Result<()> {
+        // A session with nothing to be known by would be every other such
+        // session too: each read would replace the last.
+        if session.id.as_str().is_empty() {
+            out.skipped_lines += 1;
+            return Ok(());
+        }
+        // No real session comes near this, and the detectors compare a
+        // session's turns with one another.
+        session.turns.truncate(MAX_TURNS_IN_A_SESSION);
         let client = session.client.id();
         let existing = self
             .store
@@ -607,9 +630,19 @@ impl Engine {
     ) -> Result<LogImport> {
         self.daydream_allowed()?;
         let gate = self.scrub_gate()?;
-        let lexicon = Lexicon::from_env();
+        self.import_bytes_with(name, bytes, options, &gate, &Lexicon::from_env())
+    }
+
+    fn import_bytes_with(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions<'_>,
+        gate: &Scrubber,
+        lexicon: &Lexicon,
+    ) -> Result<LogImport> {
         let input = Input::whole(name, bytes);
-        let adapter = adapter_of(&input, options.client).map_err(invalid)?;
+        let adapter = adapter_of(&start_of(name, bytes), options.client).map_err(invalid)?;
         let parsed = adapter.parse(&input).map_err(|e| invalid(e.to_string()))?;
         let mut out = LogImport {
             files: 1,
@@ -623,7 +656,7 @@ impl Engine {
         for mut raw in parsed.sessions {
             raw.source.sha256.clone_from(&sha256);
             raw.source.byte_end = bytes.len() as u64;
-            let (mut session, report) = scrub(raw, &gate, 0, options.project);
+            let (mut session, report) = scrub(raw, gate, 0, options.project);
             session.source.path = shown.as_str().to_owned();
             self.record_session(
                 session,
@@ -631,8 +664,8 @@ impl Engine {
                 options.origin,
                 false,
                 &sha256,
-                &gate,
-                &lexicon,
+                gate,
+                lexicon,
                 &mut out,
             )?;
         }
@@ -664,12 +697,39 @@ impl Engine {
                 known.label()
             )));
         }
+        // A project is a name OmniMem files memories under, and this one
+        // comes from an agent: refused here if it couldn't be one, where an
+        // import takes whatever a folder is called.
+        let project = project.map(str::trim).filter(|p| !p.is_empty());
+        crate::tools::validate_project_name(project)?;
         let gate = self.scrub_gate()?;
         let lexicon = Lexicon::from_env();
         let raw = omnimem_transcripts::from_report(known, session_id, model, None, turns)
             .map_err(|e| invalid(e.to_string()))?;
-        let sha256 = raw.source.sha256.clone();
-        let (session, report) = scrub(raw, &gate, 0, project);
+        let (mut session, report) = scrub(raw, &gate, 0, project);
+        // Known by its scrubbed turns: the same report twice is one session,
+        // and nothing unscrubbed is hashed and kept.
+        let sha256 = content_hash(&session);
+        let named = !session.id.as_str().is_empty();
+        if !named {
+            session.id = gate
+                .scan(&RawText::new(format!("reported-{}", &sha256[..24])))
+                .0;
+        }
+        session.source.sha256.clone_from(&sha256);
+        // An agent names the session and the client itself, so what it
+        // reports may only ever replace what an agent reported: never a
+        // session read from the client's own log or uploaded by a person,
+        // and never one that is held.
+        if let Some(existing) = self
+            .store
+            .transcript_session_lookup(known.id(), session.id.as_str())?
+            && (existing.origin != Origin::AgentReported || existing.quarantined)
+        {
+            return Err(invalid(
+                "a session with that id is already recorded and isn't the agent's to replace; leave session_id out",
+            ));
+        }
         let shown_id = session.id.clone();
         let turns_read = session.turns.len();
         let mut out = LogImport::default();
@@ -683,14 +743,19 @@ impl Engine {
             &lexicon,
             &mut out,
         )?;
-        Ok(json!({
+        // Counts, and nothing that says what the gate found: how much was
+        // redacted would tell a caller whether a guess at a secret OmniMem
+        // knows was right, and so would its own id handed back scrubbed.
+        let mut answer = json!({
             "status": if out.sessions_unchanged > 0 { "already_recorded" } else { "recorded" },
-            "session_id": shown_id.as_str(),
             "turns": turns_read,
-            "redacted": report.total(),
             "signals": out.signals,
             "held_for_review": report.quarantined,
-        }))
+        });
+        if !named {
+            answer["session_id"] = json!(shown_id.as_str());
+        }
+        Ok(answer)
     }
 
     /// Read an upload: a log, or a zip of them (an account's export, or a
@@ -722,8 +787,12 @@ impl Engine {
                 archive.len()
             )));
         }
+        // One gate for the whole archive: building it compiles every rule.
+        let gate = self.scrub_gate()?;
+        let lexicon = Lexicon::from_env();
         let mut out = LogImport::default();
-        let mut total = 0u64;
+        // What the entries say they unpack to, and what they do.
+        let (mut total, mut unpacked) = (0u64, 0u64);
         for index in 0..archive.len() {
             let mut entry = archive
                 .by_index(index)
@@ -747,20 +816,19 @@ impl Engine {
             std::io::Read::read_to_end(&mut (&mut entry).take(MAX_ZIP_ENTRY_BYTES + 1), &mut data)
                 .map_err(|_| invalid("the zip can't be read"))?;
             // What an entry says its size is, and what it unpacks to, can differ.
-            if data.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+            unpacked = unpacked.saturating_add(data.len() as u64);
+            if data.len() as u64 > MAX_ZIP_ENTRY_BYTES || unpacked > MAX_ZIP_TOTAL_BYTES {
                 return Err(invalid("the zip unpacks to more than OmniMem will read"));
             }
             drop(entry);
-            let input = Input::whole(&entry_name, &data);
-            if options.client.is_none() && detect(&input).is_none() {
+            if options.client.is_none() && detect(&start_of(&entry_name, &data)).is_none() {
                 continue;
             }
-            match self.import_log_bytes(&entry_name, &data, options) {
+            match self.import_bytes_with(&entry_name, &data, options, &gate, &lexicon) {
                 Ok(done) => out.add(done),
                 Err(e) => out.errors.push(LogError {
                     // The gate has the entry's name before it is shown.
-                    path: self
-                        .scrub_gate()?
+                    path: gate
                         .scan(&RawText::from(entry_name.as_str()))
                         .0
                         .into_string(),
@@ -857,8 +925,13 @@ impl Engine {
     ) -> LogImport {
         let shown = path.to_string_lossy().into_owned();
         let mut out = LogImport::default();
-        if let Err(message) = self.import_file_inner(path, &shown, options, gate, lexicon, &mut out)
-        {
+        // A file that breaks the reader is that file's failure, like one
+        // that can't be parsed: the rest of the folder is still read.
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.import_file_inner(path, &shown, options, gate, lexicon, &mut out)
+        }))
+        .unwrap_or_else(|_| Err("couldn't be read: the reader failed part-way".to_owned()));
+        if let Err(message) = read {
             out.errors.push(LogError {
                 path: shown,
                 message,
@@ -879,6 +952,11 @@ impl Engine {
         let io = |e: std::io::Error| format!("can't be read: {e}");
         let store = |e: omnimem_store::StoreError| format!("couldn't be recorded: {e}");
         let meta = std::fs::metadata(path).map_err(io)?;
+        // A pipe, a socket or a device would be waited on for ever, or
+        // never end.
+        if !meta.is_file() && !meta.is_dir() {
+            return Err("isn't a file or a folder".to_owned());
+        }
         let size = if meta.is_file() { meta.len() } else { 0 };
         if size > MAX_LOG_BYTES {
             return Err(format!("is too large to be a session log ({size} bytes)"));
@@ -1066,8 +1144,25 @@ impl Engine {
     /// Hand a finished session's log to the queue, for the worker to read
     /// once the hook that reported it has returned. Nothing is queued unless
     /// `DAYDREAM=hooks` and the client is one `DAYDREAM_SOURCES` allows.
+    ///
+    /// A path is queued only when it is a file in one of the folders that
+    /// client keeps its sessions in. A hook is told the path by whatever
+    /// ran it, and the worker would otherwise read whatever it was pointed
+    /// at: another program's file, or a pipe it would wait on for ever.
     pub fn enqueue_session_log(
         &self,
+        client: Client,
+        path: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<bool> {
+        self.enqueue_session_log_in(&Env::from_process(), client, path, project)
+    }
+
+    /// [`Engine::enqueue_session_log`], with the environment the client's
+    /// folders are found from given.
+    pub fn enqueue_session_log_in(
+        &self,
+        env: &Env,
         client: Client,
         path: Option<&str>,
         project: Option<&str>,
@@ -1075,6 +1170,11 @@ impl Engine {
         if self.config.daydream != DaydreamMode::Hooks
             || !self.log_source_allowed(client)
             || !self.reads_after_sessions(client)?
+        {
+            return Ok(false);
+        }
+        if let Some(path) = path
+            && !is_a_clients_log(env, client, Path::new(path))
         {
             return Ok(false);
         }
@@ -1172,6 +1272,23 @@ fn sources_from(
             }
         })
         .collect()
+}
+
+/// Whether `path` is a file inside one of the folders `client` keeps its
+/// sessions in, with links followed: where it really is, not how it is
+/// spelt.
+fn is_a_clients_log(env: &Env, client: Client, path: &Path) -> bool {
+    let Some(adapter) = adapter_for(client) else {
+        return false;
+    };
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    real.is_file()
+        && adapter
+            .roots(env)
+            .iter()
+            .any(|root| std::fs::canonicalize(root).is_ok_and(|root| real.starts_with(root)))
 }
 
 /// The queue's name for a session log job.

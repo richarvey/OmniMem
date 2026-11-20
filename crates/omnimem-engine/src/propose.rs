@@ -84,6 +84,14 @@ pub struct Daydream {
     pub already_known: usize,
     /// Patterns seen, and not yet in enough sessions.
     pub waiting: usize,
+    /// Suggestions that couldn't be written, and will be tried again.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub failed: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Everything seen of one pattern.
@@ -296,7 +304,8 @@ impl Engine {
                 Some(experience),
                 &mut suggested,
                 &mut out,
-            )?;
+            )
+            .unwrap_or_else(|error| could_not_land(&error, &mut out));
         }
 
         // Corrections, by what they are about. Two are about the same thing
@@ -367,7 +376,8 @@ impl Engine {
                     None,
                     &mut suggested,
                     &mut out,
-                )?;
+                )
+                .unwrap_or_else(|error| could_not_land(&error, &mut out));
             }
         }
         Ok(out)
@@ -430,6 +440,10 @@ impl Engine {
         suggested: &mut Fields,
         out: &mut Daydream,
     ) -> Result<()> {
+        // A session's project is whatever its folder was called, and a
+        // memory's has to be a name OmniMem can file under.
+        let filed = filed_project(project);
+        let project = filed.as_str();
         let clients: Vec<String> = seen.clients.iter().map(|c| (*c).to_owned()).collect();
         let mut tags = vec!["daydream".to_owned(), kind.replace('_', "-")];
         if let [only] = clients.as_slice() {
@@ -564,6 +578,47 @@ impl Engine {
             .filter(|(_, row)| row.get("origin").map(String::as_str) == Some(ORIGIN))
             .count())
     }
+}
+
+/// Whether a memory is something daydream suggested that no person has
+/// accepted: still a candidate, or disputed from being one (a contradiction
+/// a model confirmed disputes both sides, whoever wrote them). Its dead ends
+/// don't warn, the guard doesn't act on them, and it isn't drafted into a
+/// project's context.
+pub(crate) fn unaccepted_suggestion(row: &Fields) -> bool {
+    use crate::trust::{CANDIDATE, DISPUTED};
+    let trust = omnimem_store::trust_of(row);
+    row.get("origin").map(String::as_str) == Some(ORIGIN)
+        && (trust == CANDIDATE
+            || (trust == DISPUTED && row.get("trust_prior").map(String::as_str) == Some(CANDIDATE)))
+}
+
+/// One suggestion couldn't be written. It is counted and the rest go on: a
+/// pattern that fails every time must not stand in front of every other.
+/// Nothing of the suggestion is logged, only why.
+fn could_not_land(error: &crate::EngineError, out: &mut Daydream) {
+    tracing::warn!(%error, "daydream couldn't write a suggestion");
+    out.failed += 1;
+}
+
+/// A session's project as a memory's: the characters a project name may
+/// have, with a hyphen for each that it may not, and no longer than one may
+/// be. A folder can be called anything (`c++`, `café`, `app (copy)`), and one
+/// that couldn't be filed would stop everything after it being suggested.
+fn filed_project(project: &str) -> String {
+    let mapped: String = project
+        .trim()
+        .chars()
+        .take(200)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    mapped.trim().to_owned()
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> f32 {

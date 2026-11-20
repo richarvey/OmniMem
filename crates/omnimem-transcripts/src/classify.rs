@@ -35,7 +35,13 @@ fn http_status(lower: &str, hundred: u8) -> bool {
             && !bytes.get(i + 3).is_some_and(u8::is_ascii_digit)
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'.')
             && {
-                let before = &lower[i.saturating_sub(24)..i];
+                // Back about 24 bytes, to wherever a character starts: the
+                // text is anything a tool printed, in any script.
+                let mut start = i.saturating_sub(24);
+                while !lower.is_char_boundary(start) {
+                    start += 1;
+                }
+                let before = &lower[start..i];
                 has(
                     before,
                     &[
@@ -216,6 +222,32 @@ mod tests {
             .scan(&RawText::from(output))
             .0;
         error_class(ToolKind::Shell, status, exit, &clean)
+    }
+
+    #[test]
+    fn output_in_any_script_is_classified_and_never_cut_mid_character() {
+        // A status code with accented, Cyrillic, CJK or box-drawing text in
+        // the bytes before it: the look back must land on a character.
+        for before in [
+            "ééééééééééééé",
+            "ошибка сервера при запросе",
+            "サーバーからの応答がありません",
+            "│ ✓ → … │ ✓ → … │",
+            "€€€€€€€€€",
+        ] {
+            for code in ["500", "404", "429", "401"] {
+                let _ = class(Some(1), ToolStatus::Error, &format!("{before} {code}"));
+                let _ = class(
+                    None,
+                    ToolStatus::Error,
+                    &format!("{before} status {code} {before}"),
+                );
+            }
+        }
+        assert_eq!(
+            class(Some(1), ToolStatus::Error, "réponse du serveur: http 503"),
+            Some(ErrorClass::ServerError)
+        );
     }
 
     #[test]
