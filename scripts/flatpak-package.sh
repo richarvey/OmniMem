@@ -107,8 +107,9 @@ docker run --rm --privileged \
             # a folder under the home folder (Claude Code), a file under it
             # (its settings), a folder under the data folder (OpenCode) and
             # a file under that (the Kiro CLI database). The data folder is
-            # the machine's: inside the sandbox XDG_DATA_HOME is the app's
-            # own, and OmniMem has to look past it. Each planted folder
+            # the one on the machine: inside the sandbox XDG_DATA_HOME points
+            # at a private one, and OmniMem has to look past it. (Still no
+            # apostrophes in here: a test checks.) Each planted folder
             # holds a marker, so one left by a run that was killed is known
             # as this test and cleared, and anything else is left alone.
             fixtures=crates/omnimem-transcripts/tests/fixtures

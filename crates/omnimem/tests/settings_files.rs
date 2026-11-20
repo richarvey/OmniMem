@@ -100,3 +100,25 @@ fn the_nightly_job_fuzzes_every_target_there_is() {
         "a fuzz target the nightly job doesn't run, or one it runs that isn't there"
     );
 }
+
+#[test]
+fn the_flatpak_scripts_quoted_block_has_no_apostrophe_in_it() {
+    // The container's commands are one single-quoted string, so one
+    // apostrophe in a comment ends it early. A pair of them still parses,
+    // and fails only at the end of a long build.
+    let script = repo_file("scripts/flatpak-package.sh");
+    let opens = "bash -euo pipefail -c '";
+    let start = script.find(opens).expect("the quoted block") + opens.len();
+    let end = start + script[start..].find("\n    '\n").expect("its end");
+    let block = &script[start..end];
+    assert!(
+        block.contains("flatpak-builder"),
+        "not the block this means"
+    );
+    let line = block.lines().position(|line| line.contains('\''));
+    assert_eq!(
+        line.map(|at| block.lines().nth(at).unwrap_or_default().trim()),
+        None,
+        "an apostrophe inside the single-quoted block"
+    );
+}
