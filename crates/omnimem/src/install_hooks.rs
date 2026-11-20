@@ -11,6 +11,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use omnimem_app::client_files::HooksState;
 use omnimem_app::codex;
+use omnimem_app::cursor;
 use omnimem_app::kiro;
 use omnimem_app::opencode::{self, PluginState, without_verbatim};
 use omnimem_app::vibe;
@@ -41,6 +42,7 @@ pub(crate) enum Target {
     Vibe,
     Codex,
     Kiro,
+    Cursor,
 }
 
 pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Target) -> Result<()> {
@@ -59,6 +61,9 @@ pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Targe
             Target::Kiro =>
                 "the Flatpak's sandbox can't reach Kiro's folder, and Kiro outside it can't run \
                  the Flatpak's omnimem. Install OmniMem's package to use the Kiro hooks",
+            Target::Cursor =>
+                "the Flatpak's sandbox can't write Cursor's hooks, and Cursor outside it can't \
+                 run the Flatpak's omnimem. Install OmniMem's package to use the Cursor hook",
             Target::ClaudeCode =>
                 "the Flatpak's sandbox can't reach Claude Code's settings. Add the hooks by hand: \
                  see docs/claude-code-hook.md",
@@ -69,6 +74,7 @@ pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Targe
         Target::Vibe => return run_vibe(db, project, dry_run),
         Target::Codex => return run_codex(db, project, dry_run),
         Target::Kiro => return run_kiro(db, project, dry_run),
+        Target::Cursor => return run_cursor(db, project, dry_run),
         Target::ClaudeCode => {}
     }
     let path = if project {
@@ -202,6 +208,36 @@ fn run_codex(db: Option<&Path>, project: bool, dry_run: bool) -> Result<()> {
     println!(
         "Codex asks you to review and trust them when it next starts (or under /hooks); \
          they run once you have. See guides/codex.md."
+    );
+    Ok(())
+}
+
+/// Put OmniMem's `stop` hook in Cursor's hooks.json, globally or for the
+/// project in this folder.
+fn run_cursor(db: Option<&Path>, project: bool, dry_run: bool) -> Result<()> {
+    let here = std::env::current_dir()?;
+    let path = cursor::hooks_path(project.then_some(here.as_path()))
+        .ok_or_else(|| anyhow!("no home folder to find Cursor's in"))?;
+    let base = cursor::hook_base(&opencode::this_program()?, db);
+    println!("{}", path.display());
+    let Some(verb) = verb_for(cursor::hooks_state(&path, &base), &path, dry_run)? else {
+        return Ok(());
+    };
+    for hook in &cursor::HOOKS {
+        println!(
+            "  {verb:<12} {:<13} {}",
+            hook.event,
+            cursor::hook_command(&base, hook)
+        );
+    }
+    if dry_run {
+        println!("Nothing written (--dry-run).");
+        return Ok(());
+    }
+    cursor::write_hooks(&path, &base)?;
+    println!(
+        "Cursor runs it when the agent stops. It hands the session's log to OmniMem only \
+         when DAYDREAM=hooks is set, and Cursor's transcripts are on. See guides/cursor.md."
     );
     Ok(())
 }

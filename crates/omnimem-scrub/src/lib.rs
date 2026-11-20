@@ -198,6 +198,12 @@ impl CleanText {
         Self(self.0.chars().take(max).collect())
     }
 
+    /// Everything after the first `count` characters: clean text cut from
+    /// the other end.
+    pub fn skip_chars(&self, count: usize) -> Self {
+        Self(self.0.chars().skip(count).collect())
+    }
+
     /// Text written in OmniMem's own source, which no transcript supplied.
     pub fn from_static(text: &'static str) -> Self {
         Self(text.to_owned())
@@ -649,23 +655,27 @@ impl Scrubber {
     /// `text` with every hit replaced by its placeholder. Overlapping hits
     /// merge, so no part of any match survives; the placeholder names the
     /// rule that found the earliest, longest one.
-    fn redact(&self, text: &str, hits: &[Hit]) -> String {
-        let mut merged: Vec<(usize, usize, Option<usize>)> = Vec::new();
-        for hit in hits {
-            match merged.last_mut() {
-                Some(last) if hit.start < last.1 => last.1 = last.1.max(hit.end),
-                _ => merged.push((hit.start, hit.end, hit.rule)),
-            }
-        }
+    fn redact(&self, text: &str, merged: &[Hit]) -> String {
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
-        for (start, end, rule) in merged {
-            out.push_str(&text[at..start]);
-            out.push_str(&self.placeholder(self.rule_id(rule), &text[start..end]));
-            at = end;
+        for hit in merged {
+            out.push_str(&text[at..hit.start]);
+            out.push_str(&self.placeholder(self.rule_id(hit.rule), &text[hit.start..hit.end]));
+            at = hit.end;
         }
         out.push_str(&text[at..]);
         out
+    }
+
+    /// The ids of the rules that match somewhere in `raw`, whether or not
+    /// another rule's match covers theirs: what a rule's test box shows, and
+    /// what gitleaks' own test cases are checked against. A registered
+    /// secret counts as [`KNOWN_SECRET_RULE`].
+    pub fn matching_rules(&self, raw: &RawText) -> BTreeSet<String> {
+        self.find(&raw.0)
+            .iter()
+            .map(|hit| self.rule_id(hit.rule).to_owned())
+            .collect()
     }
 
     /// Every secret in `text`, as byte ranges and the rule that found it.
@@ -756,6 +766,23 @@ impl Scrubber {
     }
 }
 
+/// Overlapping hits as one each, so no part of any match survives; each
+/// keeps the rule that found the earliest, longest of the hits it covers.
+fn merge(hits: &[Hit]) -> Vec<Hit> {
+    let mut merged: Vec<Hit> = Vec::new();
+    for hit in hits {
+        match merged.last_mut() {
+            Some(last) if hit.start < last.end => last.end = last.end.max(hit.end),
+            _ => merged.push(Hit {
+                start: hit.start,
+                end: hit.end,
+                rule: hit.rule,
+            }),
+        }
+    }
+    merged
+}
+
 fn line_around(text: &str, start: usize, end: usize) -> &str {
     let from = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let to = text[end..].find('\n').map_or(text.len(), |i| end + i);
@@ -780,11 +807,12 @@ impl ScanSession<'_> {
             if hits.is_empty() {
                 return CleanText(text.into_owned());
             }
-            if let Some(index) = self.record(&text, &hits, segment) {
+            let merged = merge(&hits);
+            if let Some(index) = self.record(&text, &hits, &merged, segment) {
                 let rule = scrubber.rules[index].id.clone();
                 return self.drop_segment(&rule);
             }
-            text = std::borrow::Cow::Owned(scrubber.redact(&text, &hits));
+            text = std::borrow::Cow::Owned(scrubber.redact(&text, &merged));
         }
         // Still finding things after this many passes: don't guess, drop it.
         *self
@@ -795,23 +823,22 @@ impl ScanSession<'_> {
         self.drop_segment(OVERFLOW_RULE)
     }
 
-    /// Count and locate a pass's hits, and return the rule that says to drop
-    /// the segment, if one does.
+    /// Count and locate what a pass takes out, and return the rule that says
+    /// to drop the segment, if one does.
+    ///
+    /// One finding for each redaction: two rules matching the same token
+    /// take one thing out, not two, and it is counted for the rule its
+    /// placeholder names. A blocking rule's own count is of its matches,
+    /// though, since "five secret-looking lines" means five.
     ///
     /// Offsets are characters into the text the pass saw: the segment as it
     /// arrived for the first pass, which is where nearly every hit is found.
-    fn record(&mut self, text: &str, hits: &[Hit], segment: u64) -> Option<usize> {
+    fn record(&mut self, text: &str, hits: &[Hit], merged: &[Hit], segment: u64) -> Option<usize> {
         let scrubber = self.scrubber;
-        let mut per_rule: BTreeMap<usize, usize> = BTreeMap::new();
         let (mut byte, mut chars) = (0usize, 0u64);
-        for hit in hits {
-            if hit.start >= byte {
-                chars += text[byte..hit.start].chars().count() as u64;
-                byte = hit.start;
-            }
-            if let Some(index) = hit.rule {
-                *per_rule.entry(index).or_default() += 1;
-            }
+        for hit in merged {
+            chars += text[byte..hit.start].chars().count() as u64;
+            byte = hit.start;
             let id = scrubber.rule_id(hit.rule).to_owned();
             if self.report.findings.len() < MAX_FINDINGS {
                 self.report.findings.push(Finding {
@@ -823,6 +850,10 @@ impl ScanSession<'_> {
                 self.report.findings_truncated = true;
             }
             *self.report.counts.entry(id).or_default() += 1;
+        }
+        let mut per_rule: BTreeMap<usize, usize> = BTreeMap::new();
+        for index in hits.iter().filter_map(|hit| hit.rule) {
+            *per_rule.entry(index).or_default() += 1;
         }
         per_rule
             .into_iter()
@@ -1015,6 +1046,20 @@ mod tests {
                 .build()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn two_rules_on_one_secret_are_one_finding() {
+        let s = scrubber();
+        let raw = RawText::from("GITHUB_TOKEN=ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        assert!(
+            s.matching_rules(&raw).len() >= 2,
+            "{:?}",
+            s.matching_rules(&raw)
+        );
+        let (_, report) = s.scan(&raw);
+        assert_eq!(report.total(), 1);
+        assert_eq!(report.findings.len(), 1);
     }
 
     #[test]

@@ -1,0 +1,817 @@
+//! Reading session logs in: the adapter, the gate, the store, the detectors.
+//!
+//! Every route ends here (the CLI, a hook's queued job, an upload, a
+//! client's own folder), so a log is treated the same way however it
+//! arrived:
+//!
+//! 1. the adapter reads the bytes into raw sessions
+//! 2. the gate scrubs each one, and nothing after this step sees raw text
+//! 3. the turns are boiled down to a digest with no words in it
+//! 4. the session is recorded: an index row, the gate's findings, the digest
+//! 5. the detectors run over the session's whole digest and their signals
+//!    are stored
+//!
+//! An append-only log is carried on from where it was last read: the store
+//! remembers the byte offset and a hash of the few kilobytes before it, and
+//! if the file still has those bytes there, only what follows is read. A file
+//! that hasn't grown isn't opened at all.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use omnimem_scrub::{RawText, Report, Scrubber};
+use omnimem_store::{
+    NewSession, Origin, Recorded, SourceKind, SourceState, StoredToolCall, StoredTurn,
+};
+use omnimem_transcripts::{
+    Adapter, Client, Env, Input, Session, adapter_for, adapters, detect, scrub, sha256_hex,
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::config::DaydreamMode;
+use crate::daydream::{self, Lexicon};
+use crate::error::invalid;
+use crate::{Engine, Result};
+
+/// The largest file read. A session log past this is something else.
+pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// How much of a file's start an adapter is shown when it is carried on from
+/// further in.
+const HEAD_BYTES: usize = 64 * 1024;
+
+/// The bytes before the offset whose hash says the file is still the file.
+const WINDOW_BYTES: u64 = 4096;
+
+/// A log untouched for this long is taken to be finished.
+const SETTLED_AFTER: Duration = Duration::from_secs(120);
+
+/// How a retained turn's text is capped.
+const RETAINED_TURN_CHARS: usize = 20_000;
+
+/// How an import is to be done.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportOptions<'a> {
+    pub origin: Origin,
+    /// The project to file sessions under, when the caller was told one
+    /// (`--project`, `OMNIMEM_PROJECT`). Otherwise each session's own folder.
+    pub project: Option<&'a str>,
+    /// The client whose format it is, when the caller knows. Otherwise it is
+    /// worked out from the content.
+    pub client: Option<Client>,
+    /// The log is finished whatever its modification time says: an upload,
+    /// or a session a hook has just reported the end of.
+    pub settled: bool,
+}
+
+impl ImportOptions<'_> {
+    pub fn new(origin: Origin) -> Self {
+        Self {
+            origin,
+            project: None,
+            client: None,
+            settled: false,
+        }
+    }
+}
+
+/// A file that couldn't be read, and why. The reason is about the file's
+/// shape or the filesystem, never its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LogError {
+    pub path: String,
+    pub message: String,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LogImport {
+    pub files: usize,
+    /// Files that hadn't grown since they were last read, and weren't opened.
+    pub files_unchanged: usize,
+    pub bytes_read: u64,
+    pub sessions_new: usize,
+    pub sessions_updated: usize,
+    /// Sessions that gained turns from more of a log already read.
+    pub sessions_appended: usize,
+    pub sessions_unchanged: usize,
+    pub turns: usize,
+    pub signals: usize,
+    /// What the gate took out, per rule.
+    pub findings: BTreeMap<String, u64>,
+    pub dropped_segments: u64,
+    pub quarantined: usize,
+    pub skipped_lines: usize,
+    pub errors: Vec<LogError>,
+    /// The store's ids of the sessions written, for whatever runs next.
+    #[serde(skip)]
+    pub session_ids: Vec<i64>,
+}
+
+impl LogImport {
+    fn add(&mut self, other: LogImport) {
+        self.files += other.files;
+        self.files_unchanged += other.files_unchanged;
+        self.bytes_read += other.bytes_read;
+        self.sessions_new += other.sessions_new;
+        self.sessions_updated += other.sessions_updated;
+        self.sessions_appended += other.sessions_appended;
+        self.sessions_unchanged += other.sessions_unchanged;
+        self.turns += other.turns;
+        self.signals += other.signals;
+        for (rule, count) in other.findings {
+            *self.findings.entry(rule).or_default() += count;
+        }
+        self.dropped_segments += other.dropped_segments;
+        self.quarantined += other.quarantined;
+        self.skipped_lines += other.skipped_lines;
+        self.errors.extend(other.errors);
+        self.session_ids.extend(other.session_ids);
+    }
+
+    fn found(&mut self, report: &Report) {
+        for (rule, count) in &report.counts {
+            *self.findings.entry(rule.clone()).or_default() += count;
+        }
+        self.dropped_segments += report.dropped_segments;
+        self.quarantined += usize::from(report.quarantined);
+    }
+}
+
+/// What a dry run found: the same counts an import would give, and nothing
+/// written anywhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LogScan {
+    pub files: usize,
+    pub bytes_read: u64,
+    /// The format each file was read as, by client id.
+    pub formats: BTreeMap<String, usize>,
+    pub sessions: usize,
+    pub turns: usize,
+    pub tool_calls: usize,
+    pub findings: BTreeMap<String, u64>,
+    pub dropped_segments: u64,
+    pub quarantined: usize,
+    pub skipped_lines: usize,
+    pub errors: Vec<LogError>,
+}
+
+/// What discovery finds for one client.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LogSource {
+    pub client: &'static str,
+    pub label: &'static str,
+    /// Whether an adapter reads this client's files. Without one its
+    /// sessions arrive by upload or `submit_session_log`.
+    pub reads_files: bool,
+    /// Whether `DAYDREAM_SOURCES` lets this client's logs be read.
+    pub allowed: bool,
+    pub roots: Vec<LogRoot>,
+    /// Sessions recorded from this client, and how many of them are held.
+    pub sessions: usize,
+    pub quarantined: usize,
+}
+
+/// One folder a client keeps sessions in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LogRoot {
+    pub path: String,
+    pub exists: bool,
+    pub files: usize,
+    /// The person's own switch for this folder.
+    pub enabled: bool,
+    pub last_import_at: Option<f64>,
+}
+
+fn unix(time: SystemTime) -> f64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Read `len` bytes of `file` from `start`, or as many as there are.
+fn read_range(file: &mut std::fs::File, start: u64, len: u64) -> std::io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The hash that says a file still starts the way it did: of the bytes just
+/// before `offset`, as many as [`WINDOW_BYTES`].
+fn window_hash(file: &mut std::fs::File, offset: u64) -> std::io::Result<String> {
+    let start = offset.saturating_sub(WINDOW_BYTES);
+    Ok(sha256_hex(&read_range(file, start, offset - start)?))
+}
+
+/// A session's turns as the store keeps them under `TRANSCRIPT_RETENTION`.
+fn stored_turns(session: &Session) -> Vec<StoredTurn> {
+    session
+        .turns
+        .iter()
+        .map(|turn| StoredTurn {
+            index: turn.index,
+            role: turn.role.as_str().to_owned(),
+            ts: turn.ts,
+            text: turn.text.truncated(RETAINED_TURN_CHARS),
+            tool_calls: turn
+                .tool_calls
+                .iter()
+                .map(|call| StoredToolCall {
+                    name: call.name.clone(),
+                    input_summary: call.input_summary.clone(),
+                    status: call.status.as_str().to_owned(),
+                    exit_code: call.exit_code,
+                    error_class: call
+                        .error_class
+                        .map(|c| c.as_str().to_owned())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// The gate for a dry run: the built-in rules and what the settings add,
+/// with a key that lasts as long as the scan. It never opens the store, so a
+/// scan can't write to one; rules added in the settings panel apply when a
+/// log is imported.
+pub fn scan_gate() -> Result<Scrubber> {
+    Scrubber::from_settings(&|name| omnimem_core::env::var(name)).map_err(|e| {
+        invalid(format!(
+            "the scrub gate couldn't be built, so nothing was read: {e}"
+        ))
+    })
+}
+
+/// The adapter for some bytes: the client the caller named, or the one whose
+/// format the content is.
+fn adapter_of(
+    input: &Input<'_>,
+    client: Option<Client>,
+) -> std::result::Result<&'static dyn Adapter, String> {
+    match client {
+        Some(client) => adapter_for(client).ok_or_else(|| {
+            format!(
+                "OmniMem doesn't read {}'s files; its sessions come in by upload of an export or from the agent itself",
+                client.label()
+            )
+        }),
+        None => detect(input).ok_or_else(|| "this isn't a session log in a format OmniMem knows".to_owned()),
+    }
+}
+
+/// The files a path names: itself, or for a folder every session file any
+/// adapter (or the named client's) finds under it.
+fn files_at(path: &Path, client: Option<Client>) -> Vec<std::path::PathBuf> {
+    if !path.is_dir() {
+        return vec![path.to_owned()];
+    }
+    let mut files: Vec<std::path::PathBuf> = adapters()
+        .into_iter()
+        .filter(|a| client.is_none_or(|c| a.client() == c))
+        .flat_map(|a| a.files(path))
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// Scan a file or a folder of them through the gate and say what was found,
+/// writing nothing: no store is opened, no session recorded.
+pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogScan {
+    let mut scan = LogScan::default();
+    for file in files_at(path, client) {
+        let name = file.to_string_lossy().into_owned();
+        let mut fail = |message: String| {
+            scan.errors.push(LogError {
+                path: name.clone(),
+                message,
+            })
+        };
+        let size = match std::fs::metadata(&file) {
+            Ok(meta) => meta.len(),
+            Err(e) => {
+                fail(format!("can't be read: {e}"));
+                continue;
+            }
+        };
+        if size > MAX_LOG_BYTES {
+            fail(format!("is too large to be a session log ({size} bytes)"));
+            continue;
+        }
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                fail(format!("can't be read: {e}"));
+                continue;
+            }
+        };
+        let input = Input::whole(&name, &bytes);
+        let adapter = match adapter_of(&input, client) {
+            Ok(adapter) => adapter,
+            Err(message) => {
+                fail(message);
+                continue;
+            }
+        };
+        let parsed = match adapter.parse(&input) {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                fail(e.to_string());
+                continue;
+            }
+        };
+        scan.files += 1;
+        scan.bytes_read += bytes.len() as u64;
+        scan.skipped_lines += parsed.skipped;
+        *scan
+            .formats
+            .entry(adapter.client().id().to_owned())
+            .or_default() += 1;
+        for raw in parsed.sessions {
+            let (session, report) = scrub(raw, gate, 0, None);
+            scan.sessions += 1;
+            scan.turns += session.turns.len();
+            scan.tool_calls += session
+                .turns
+                .iter()
+                .map(|t| t.tool_calls.len())
+                .sum::<usize>();
+            for (rule, count) in &report.counts {
+                *scan.findings.entry(rule.clone()).or_default() += count;
+            }
+            scan.dropped_segments += report.dropped_segments;
+            scan.quarantined += usize::from(report.quarantined);
+        }
+    }
+    scan
+}
+
+impl Engine {
+    /// Refuse when `DAYDREAM=off`.
+    fn daydream_allowed(&self) -> Result<()> {
+        if self.config.daydream == DaydreamMode::Off {
+            return Err(invalid("session logs aren't read while DAYDREAM is off"));
+        }
+        Ok(())
+    }
+
+    /// Whether `DAYDREAM_SOURCES` lets a client's logs be read.
+    pub fn log_source_allowed(&self, client: Client) -> bool {
+        self.config
+            .daydream_sources
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|id| id == client.id()))
+    }
+
+    /// Record one scrubbed session and run the detectors over it.
+    ///
+    /// `carried_on` says these turns follow ones already recorded for the
+    /// session (more of an append-only log): they are numbered on from
+    /// those and added to its row. Otherwise the session is recorded whole,
+    /// replacing whatever was there for it.
+    #[allow(clippy::too_many_arguments)]
+    fn record_session(
+        &self,
+        mut session: Session,
+        report: &Report,
+        origin: Origin,
+        carried_on: bool,
+        chunk_sha256: &str,
+        gate: &Scrubber,
+        lexicon: &Lexicon,
+        out: &mut LogImport,
+    ) -> Result<()> {
+        let client = session.client.id();
+        let existing = self
+            .store
+            .transcript_session_lookup(client, session.id.as_str())?;
+        let append = carried_on && existing.is_some();
+        let base = if append {
+            existing.as_ref().map_or(0, |e| e.turn_count)
+        } else {
+            0
+        };
+        if base > 0 {
+            for turn in &mut session.turns {
+                turn.index = turn.index.saturating_add(base);
+            }
+        }
+        let (digests, words) = daydream::digest(&session, gate, lexicon);
+        let digest = daydream::digest_json(&digests, gate);
+        // A session carried on is known by the chain of what was read.
+        let sha256 = match existing.as_ref().filter(|_| append) {
+            Some(before) => {
+                sha256_hex(format!("{}{chunk_sha256}", before.source_sha256).as_bytes())
+            }
+            None => chunk_sha256.to_owned(),
+        };
+        let kept = self.config.transcript_retention_days.map(|days| {
+            let until = unix(SystemTime::now()) + f64::from(days) * 86_400.0;
+            (stored_turns(&session), until)
+        });
+        let turn_count = u32::try_from(session.turns.len()).unwrap_or(u32::MAX);
+        let recorded = self.store.transcript_session_put(&NewSession {
+            client,
+            session_id: &session.id,
+            client_version: &session.client_version,
+            models: &session.models,
+            project: &session.project,
+            origin,
+            started_at: session.started_at,
+            ended_at: session.ended_at,
+            source_path: &session.source.path,
+            source_sha256: &sha256,
+            byte_start: session.source.byte_start,
+            byte_end: session.source.byte_end,
+            turn_count,
+            report,
+            retain: kept
+                .as_ref()
+                .map(|(turns, until)| (turns.as_slice(), *until)),
+            digest: &digest,
+            append,
+        })?;
+        match recorded {
+            Recorded::New(_) => out.sessions_new += 1,
+            Recorded::Updated(_) => out.sessions_updated += 1,
+            Recorded::Appended(_) => out.sessions_appended += 1,
+            Recorded::Unchanged(_) => {
+                out.sessions_unchanged += 1;
+                return Ok(());
+            }
+        }
+        out.turns += session.turns.len();
+        out.found(report);
+        out.session_ids.push(recorded.id());
+        // The detectors see the whole session: what was recorded before, and
+        // these turns, whose words they may quote.
+        let whole = if append {
+            self.store
+                .transcript_session_digest(recorded.id())?
+                .map(|json| daydream::parse_digest(&json))
+                .unwrap_or(digests)
+        } else {
+            digests
+        };
+        let signals = daydream::detect(&whole, &words, gate);
+        out.signals += self.store.daydream_signals_put(recorded.id(), &signals)?;
+        Ok(())
+    }
+
+    /// Read some bytes that are a whole log: an upload, or an export.
+    /// `name` is what the person called the file, for the format's sake.
+    pub fn import_log_bytes(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions<'_>,
+    ) -> Result<LogImport> {
+        self.daydream_allowed()?;
+        let gate = self.scrub_gate()?;
+        let lexicon = Lexicon::from_env();
+        let input = Input::whole(name, bytes);
+        let adapter = adapter_of(&input, options.client).map_err(invalid)?;
+        let parsed = adapter.parse(&input).map_err(|e| invalid(e.to_string()))?;
+        let mut out = LogImport {
+            files: 1,
+            bytes_read: bytes.len() as u64,
+            skipped_lines: parsed.skipped,
+            ..LogImport::default()
+        };
+        let sha256 = sha256_hex(bytes);
+        // What the person called an upload goes through the gate with the rest.
+        let shown = gate.scan(&RawText::from(name)).0;
+        for mut raw in parsed.sessions {
+            raw.source.sha256.clone_from(&sha256);
+            raw.source.byte_end = bytes.len() as u64;
+            let (mut session, report) = scrub(raw, &gate, 0, options.project);
+            session.source.path = shown.as_str().to_owned();
+            self.record_session(
+                session,
+                &report,
+                options.origin,
+                false,
+                &sha256,
+                &gate,
+                &lexicon,
+                &mut out,
+            )?;
+        }
+        Ok(out)
+    }
+
+    /// Read a log file, or every session file under a folder.
+    pub fn import_log_path(&self, path: &Path, options: &ImportOptions<'_>) -> Result<LogImport> {
+        self.daydream_allowed()?;
+        let gate = self.scrub_gate()?;
+        let lexicon = Lexicon::from_env();
+        let mut out = LogImport::default();
+        for file in files_at(path, options.client) {
+            out.add(self.import_file(&file, options, &gate, &lexicon));
+        }
+        Ok(out)
+    }
+
+    /// Read everything a client's adapter finds on this machine.
+    pub fn import_client_logs(
+        &self,
+        client: Client,
+        options: &ImportOptions<'_>,
+    ) -> Result<LogImport> {
+        self.daydream_allowed()?;
+        let adapter = adapter_for(client).ok_or_else(|| {
+            invalid(format!(
+                "OmniMem doesn't read {}'s files; its sessions come in by upload of an export or from the agent itself",
+                client.label()
+            ))
+        })?;
+        let gate = self.scrub_gate()?;
+        let lexicon = Lexicon::from_env();
+        let env = Env::from_process();
+        let options = ImportOptions {
+            client: Some(client),
+            ..*options
+        };
+        let mut out = LogImport::default();
+        for root in adapter.roots(&env) {
+            let shown = root.to_string_lossy();
+            let state = if root.is_dir() {
+                SourceState::Found
+            } else {
+                SourceState::Missing
+            };
+            let source = self.store.transcript_source_upsert(
+                client.id(),
+                &shown,
+                SourceKind::Root,
+                state,
+            )?;
+            if state == SourceState::Missing || !source.enabled {
+                continue;
+            }
+            for file in adapter.files(&root) {
+                out.add(self.import_file(&file, &options, &gate, &lexicon));
+            }
+            self.store.transcript_source_touch(source.id)?;
+        }
+        Ok(out)
+    }
+
+    /// Read every client's logs that `DAYDREAM_SOURCES` allows.
+    pub fn import_all_logs(&self, options: &ImportOptions<'_>) -> Result<LogImport> {
+        self.daydream_allowed()?;
+        let mut out = LogImport::default();
+        for adapter in adapters() {
+            if self.log_source_allowed(adapter.client()) {
+                out.add(self.import_client_logs(adapter.client(), options)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One file. A failure is that file's and is reported, not returned: a
+    /// folder of logs isn't abandoned for one that can't be read.
+    fn import_file(
+        &self,
+        path: &Path,
+        options: &ImportOptions<'_>,
+        gate: &Scrubber,
+        lexicon: &Lexicon,
+    ) -> LogImport {
+        let shown = path.to_string_lossy().into_owned();
+        let mut out = LogImport::default();
+        if let Err(message) = self.import_file_inner(path, &shown, options, gate, lexicon, &mut out)
+        {
+            out.errors.push(LogError {
+                path: shown,
+                message,
+            });
+        }
+        out
+    }
+
+    fn import_file_inner(
+        &self,
+        path: &Path,
+        shown: &str,
+        options: &ImportOptions<'_>,
+        gate: &Scrubber,
+        lexicon: &Lexicon,
+        out: &mut LogImport,
+    ) -> std::result::Result<(), String> {
+        let io = |e: std::io::Error| format!("can't be read: {e}");
+        let store = |e: omnimem_store::StoreError| format!("couldn't be recorded: {e}");
+        let meta = std::fs::metadata(path).map_err(io)?;
+        let size = meta.len();
+        if size > MAX_LOG_BYTES {
+            return Err(format!("is too large to be a session log ({size} bytes)"));
+        }
+        let modified = meta.modified().ok();
+        let settled = options.settled
+            || modified.is_some_and(|m| m.elapsed().is_ok_and(|age| age > SETTLED_AFTER));
+        let mut file = std::fs::File::open(path).map_err(io)?;
+        let head = read_range(&mut file, 0, HEAD_BYTES as u64).map_err(io)?;
+        let adapter = adapter_of(&Input::whole(shown, &head), options.client)?;
+        let client = adapter.client();
+
+        // Where it was read to last time, if it is still the same file.
+        let known = self
+            .store
+            .transcript_source(client.id(), shown)
+            .map_err(store)?;
+        let mut offset = 0;
+        if let Some(source) = &known {
+            let unmoved = source.size == size
+                && modified.is_none_or(|m| source.last_import_at.is_some_and(|at| unix(m) <= at));
+            if unmoved && (source.byte_offset == size || !adapter.append_only()) {
+                out.files_unchanged += 1;
+                return Ok(());
+            }
+            if adapter.append_only()
+                && source.byte_offset > 0
+                && source.byte_offset <= size
+                && window_hash(&mut file, source.byte_offset).map_err(io)? == source.prefix_sha256
+            {
+                offset = source.byte_offset;
+            }
+        }
+        let bytes = read_range(&mut file, offset, size - offset).map_err(io)?;
+        let parsed = adapter
+            .parse(&Input {
+                name: shown,
+                bytes: &bytes,
+                offset,
+                head: &head,
+                settled,
+            })
+            .map_err(|e| e.to_string())?;
+        let consumed = usize::try_from(parsed.consumed)
+            .unwrap_or(bytes.len())
+            .min(bytes.len());
+        let chunk_sha256 = sha256_hex(&bytes[..consumed]);
+        out.files += 1;
+        out.bytes_read += bytes.len() as u64;
+        out.skipped_lines += parsed.skipped;
+        for mut raw in parsed.sessions {
+            raw.source.path = shown.to_owned();
+            raw.source.sha256.clone_from(&chunk_sha256);
+            raw.source.byte_start = offset;
+            raw.source.byte_end = offset + consumed as u64;
+            let (session, report) = scrub(raw, gate, 0, options.project);
+            self.record_session(
+                session,
+                &report,
+                options.origin,
+                offset > 0,
+                &chunk_sha256,
+                gate,
+                lexicon,
+                out,
+            )
+            .map_err(|e| format!("couldn't be recorded: {e}"))?;
+        }
+        // Remember where to carry on from. A log that isn't append-only is
+        // read whole each time it changes.
+        let read_to = if adapter.append_only() {
+            offset + consumed as u64
+        } else {
+            size
+        };
+        let window = window_hash(&mut file, read_to).map_err(io)?;
+        let source = self
+            .store
+            .transcript_source_upsert(client.id(), shown, SourceKind::File, SourceState::Found)
+            .map_err(store)?;
+        self.store
+            .transcript_source_progress(source.id, read_to, size, &window)
+            .map_err(store)?;
+        Ok(())
+    }
+
+    /// What discovery finds: every guide client, whether its files can be
+    /// read, where they are and what has been read from them.
+    pub fn log_sources(&self) -> Result<Vec<LogSource>> {
+        let env = Env::from_process();
+        let counts = self.store.transcript_session_counts()?;
+        let known = self.store.transcript_sources()?;
+        Ok(Client::ALL
+            .into_iter()
+            .map(|client| {
+                let adapter = adapter_for(client);
+                let roots = adapter.map_or_else(Vec::new, |adapter| {
+                    adapter
+                        .roots(&env)
+                        .into_iter()
+                        .map(|root| {
+                            let path = root.to_string_lossy().into_owned();
+                            let row = known
+                                .iter()
+                                .find(|s| s.client == client.id() && s.path == path);
+                            let exists = root.is_dir();
+                            LogRoot {
+                                files: if exists {
+                                    adapter.files(&root).len()
+                                } else {
+                                    0
+                                },
+                                exists,
+                                enabled: row.is_none_or(|r| r.enabled),
+                                last_import_at: row.and_then(|r| r.last_import_at),
+                                path,
+                            }
+                        })
+                        .collect()
+                });
+                let (sessions, quarantined) = counts.get(client.id()).copied().unwrap_or_default();
+                LogSource {
+                    client: client.id(),
+                    label: client.label(),
+                    reads_files: adapter.is_some(),
+                    allowed: self.log_source_allowed(client),
+                    roots,
+                    sessions,
+                    quarantined,
+                }
+            })
+            .collect())
+    }
+
+    /// Hand a finished session's log to the queue, for the worker to read
+    /// once the hook that reported it has returned. Nothing is queued unless
+    /// `DAYDREAM=hooks` and the client is one `DAYDREAM_SOURCES` allows.
+    pub fn enqueue_session_log(
+        &self,
+        client: Client,
+        path: Option<&str>,
+        project: Option<&str>,
+    ) -> Result<bool> {
+        if self.config.daydream != DaydreamMode::Hooks || !self.log_source_allowed(client) {
+            return Ok(false);
+        }
+        queue_session_log(&self.store, client, path, project)?;
+        Ok(true)
+    }
+
+    /// Read a queued session log (see [`Engine::enqueue_session_log`]).
+    pub(crate) fn import_queued_log(&self, job: &Value) -> Result<LogImport> {
+        let client = job["client"]
+            .as_str()
+            .and_then(Client::parse)
+            .ok_or_else(|| invalid("a queued session log names no client"))?;
+        let options = ImportOptions {
+            origin: Origin::Hook,
+            project: job["project"].as_str().filter(|p| !p.trim().is_empty()),
+            client: Some(client),
+            // The hook fired because the session ended.
+            settled: true,
+        };
+        match job["path"].as_str().filter(|p| !p.is_empty()) {
+            Some(path) => {
+                wait_until_still(Path::new(path));
+                self.import_log_path(Path::new(path), &options)
+            }
+            // A client whose sessions aren't a file each: read what is new.
+            None => self.import_client_logs(client, &options),
+        }
+    }
+}
+
+/// The queue's name for a session log job.
+pub const SESSION_LOG_JOB: &str = "session_log";
+
+/// Put a session log on the queue, unless the same one is already waiting:
+/// a client can report a session's work stopping after every turn, and one
+/// read covers them all.
+pub fn queue_session_log(
+    store: &omnimem_store::Store,
+    client: Client,
+    path: Option<&str>,
+    project: Option<&str>,
+) -> Result<bool> {
+    Ok(store.enqueue_enrichment_once(&json!({
+        "kind": SESSION_LOG_JOB,
+        "client": client.id(),
+        "path": path,
+        "project": project,
+    }))?)
+}
+
+/// Wait, briefly, for a file to stop growing. A client can report the end of
+/// a session before it has finished writing the log (Cursor's `stop` hook
+/// does), and a log read mid-write is missing its last turns.
+fn wait_until_still(path: &Path) {
+    let size = || std::fs::metadata(path).map(|m| m.len()).ok();
+    let mut last = size();
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = size();
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+}

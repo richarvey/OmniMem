@@ -80,6 +80,19 @@ Once it's connected, just ask:
 - "Remember that we decided to use SQLite for the store"
 - "Check whether we've tried this approach before"
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Cursor sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). Cursor tells it when the agent stops, through a hook:
+
+```bash
+omnimem install-hooks --cursor             # ~/.cursor/hooks.json, for every project
+omnimem install-hooks --cursor --project   # .cursor/hooks.json here, for this one
+```
+
+That adds one `stop` hook and leaves any others in the file alone. It hands the session's transcript to OmniMem only when you've set `DAYDREAM=hooks`, and only when Cursor's own transcripts are switched on. Every log goes through the scrub gate before anything is stored.
+
+Two things to know. Cursor's transcript holds what the agent was asked to run but not what came back, so OmniMem sees a command repeated but not that it failed. And the adapter that reads Cursor's transcripts is built from what Cursor documents and still needs checking against a real install.
+
 ## Known quirks
 
 - **The tool limit**: Cursor has capped how many MCP tools it sends to the model (40 across all servers in the versions I've used). OmniMem has 48, so some won't reach the model even on its own. Switch off the ones you don't use in Cursor's MCP settings and keep `briefing`, `recall`, `remember`, `record_experience`, `log_abandoned` and `warn_if_abandoned`.

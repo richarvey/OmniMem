@@ -1,12 +1,14 @@
 // OmniMem for OpenCode, written by OmniMem (`omnimem install-hooks --opencode`
 // or the tray's "Add hooks to OpenCode"). Writing it again replaces this file.
 //
-// It does two of the jobs OmniMem's Claude Code hooks do, by running the same
+// It does the jobs OmniMem's Claude Code hooks do, by running the same
 // `omnimem hook` command with the same JSON:
 //
 //   - stops a tool call that repeats something this project already tried and
 //     abandoned, and tells the model what worked instead
 //   - opens each session with what OmniMem already knows about the project
+//   - tells OmniMem when a session goes idle, so it can read the session's
+//     log for daydream (only if you set DAYDREAM=hooks; otherwise nothing)
 //
 // It fails open: if OmniMem can't be run or says nothing, the work carries on.
 //
@@ -92,6 +94,14 @@ function omnimem(directory) {
       }
       return briefings.get(id);
     },
+    /** Tell OmniMem the session's work has stopped. Never waited for. */
+    idle(sessionID) {
+      hook(["session-end", "--agent", "opencode"], {
+        hook_event_name: "SessionEnd",
+        cwd: directory,
+        session_id: sessionID ?? "",
+      });
+    },
   };
 }
 
@@ -108,6 +118,10 @@ export default {
       const text = await memory.briefing(event.sessionID);
       if (text) event.system.push({ type: "text", text });
     });
+    // Experimental in OpenCode, so a version without it just doesn't tell us.
+    try {
+      await ctx.session.hook("experimental.idle", (event) => memory.idle(event.sessionID));
+    } catch {}
   },
   // OpenCode 1.x.
   async server({ directory }) {
@@ -118,6 +132,9 @@ export default {
       "experimental.chat.system.transform": async (input, output) => {
         const text = await memory.briefing(input.sessionID);
         if (text) output.system.push(text);
+      },
+      event: async ({ event }) => {
+        if (event?.type === "session.idle") memory.idle(event.properties?.sessionID);
       },
     };
   },

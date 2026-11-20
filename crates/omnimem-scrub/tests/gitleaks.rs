@@ -90,8 +90,11 @@ fn gitleaks_own_cases_pass() {
             continue;
         }
         checked += 1;
-        let (_, report) = gate.scan(&RawText::from(text.as_str()));
-        if report.counts.contains_key(&rule) != positive {
+        if gate
+            .matching_rules(&RawText::from(text.as_str()))
+            .contains(&rule)
+            != positive
+        {
             // gitleaks' cases are made up for its tests, so they can be shown.
             wrong.entry(rule).or_default().push(format!(
                 "line {} ({}): {text:?}",

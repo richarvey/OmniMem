@@ -412,6 +412,21 @@ impl Engine {
         };
         if !payload.is_object() {
             warn!(id, "enrichment queue: invalid payload");
+        } else if payload["kind"] == crate::logs::SESSION_LOG_JOB {
+            // A session log a hook handed over. Counts only in the log line:
+            // nothing from the session is ever logged.
+            let _audit = omnimem_store::enter(omnimem_store::Actor::Hook, "");
+            match self.import_queued_log(&payload) {
+                Ok(done) => info!(
+                    client = payload["client"].as_str().unwrap_or("?"),
+                    sessions = done.sessions_new + done.sessions_updated + done.sessions_appended,
+                    turns = done.turns,
+                    signals = done.signals,
+                    errors = done.errors.len(),
+                    "read a session log from the queue"
+                ),
+                Err(e) => warn!(error = %e, "could not read a queued session log"),
+            }
         } else if let Err(e) = self.enrich(&payload) {
             error!(
                 key = payload["key"].as_str().unwrap_or("?"),

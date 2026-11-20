@@ -20,6 +20,7 @@ use clap::{Parser, Subcommand};
 mod hook;
 mod in_person;
 mod install_hooks;
+mod logs_cli;
 mod trust_cli;
 
 use omnimem_app::{data_dir, feeds_path, load_embedder, open_engine, run_services};
@@ -124,6 +125,13 @@ enum Command {
         #[command(subcommand)]
         action: trust_cli::TrustCommand,
     },
+    /// Session logs: read them in (`import`), see what the scrub gate would
+    /// take out of one without importing it (`scan`), and list where each
+    /// client keeps them (`sources`). See docs/daydream.md.
+    Logs {
+        #[command(subcommand)]
+        action: logs_cli::LogsCommand,
+    },
     /// Record and vector counts per namespace.
     Stats,
     /// Nearest memories to a query by raw similarity, without recall's
@@ -208,26 +216,32 @@ enum Command {
         /// dead-end guard and session-start briefing from inside OpenCode:
         /// to ~/.config/opencode/plugins, or with --project to
         /// .opencode/plugins here. See guides/opencode.md.
-        #[arg(long, conflicts_with_all = ["vibe", "codex", "kiro"])]
+        #[arg(long, conflicts_with_all = ["vibe", "codex", "kiro", "cursor"])]
         opencode: bool,
         /// Put OmniMem's hooks in Mistral Vibe's hooks.toml instead: the
         /// dead-end guard and, from Vibe 3.1.1, the session-start briefing,
         /// in ~/.vibe (or $VIBE_HOME), or with --project in .vibe here. See
         /// guides/vibe.md.
-        #[arg(long, conflicts_with_all = ["codex", "kiro"])]
+        #[arg(long, conflicts_with_all = ["codex", "kiro", "cursor"])]
         vibe: bool,
         /// Put OmniMem's hooks in OpenAI Codex's hooks.json instead: the
         /// dead-end guard and the session-start briefing, in ~/.codex (or
         /// $CODEX_HOME), or with --project in .codex here. Codex runs them
         /// once you've trusted them. See guides/codex.md.
-        #[arg(long, conflicts_with = "kiro")]
+        #[arg(long, conflicts_with_all = ["kiro", "cursor"])]
         codex: bool,
         /// Put OmniMem's hooks in Kiro instead: the dead-end guard and the
         /// session-start briefing, as ~/.kiro/hooks/omnimem.json, which
         /// Kiro's CLI reads, or with --project as .kiro/hooks/omnimem.json
         /// here, which its IDE reads too. See guides/kiro.md.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "cursor")]
         kiro: bool,
+        /// Put OmniMem's hook in Cursor instead: one on `stop`, which hands
+        /// a finished session's log to OmniMem for daydream when
+        /// DAYDREAM=hooks is set. In ~/.cursor/hooks.json, or with --project
+        /// in .cursor/hooks.json here. See guides/cursor.md.
+        #[arg(long)]
+        cursor: bool,
     },
     /// Run one RSS ingestion cycle now and print the result. With
     /// --dry-run, fetch and parse the feeds and print what would be
@@ -293,6 +307,7 @@ fn main() -> Result<()> {
                 | Command::Audit { .. }
                 | Command::Contradictions { .. }
                 | Command::Trust { .. }
+                | Command::Logs { .. }
                 | Command::Stats
                 | Command::Search { .. }
                 | Command::Embed { .. }
@@ -335,6 +350,7 @@ fn main() -> Result<()> {
         vibe,
         codex,
         kiro,
+        cursor,
     } = command
     {
         let target = if opencode {
@@ -345,10 +361,19 @@ fn main() -> Result<()> {
             install_hooks::Target::Codex
         } else if kiro {
             install_hooks::Target::Kiro
+        } else if cursor {
+            install_hooks::Target::Cursor
         } else {
             install_hooks::Target::ClaudeCode
         };
         return install_hooks::run(db.as_deref(), project, dry_run, target);
+    }
+    // A scan opens no database, so it doesn't look for one either.
+    if let Command::Logs {
+        action: logs_cli::LogsCommand::Scan { path, client, json },
+    } = &command
+    {
+        return logs_cli::scan(path, client.as_deref(), *json);
     }
     let db = resolve_db(db, &settings)?;
     // What a command writes is the command line's, unless it says otherwise.
@@ -391,6 +416,10 @@ fn main() -> Result<()> {
         Command::Trust { action } => {
             db.must_exist(None)?;
             trust_cli::run(&db.path, action)
+        }
+        Command::Logs { action } => {
+            db.must_exist(Some("start OmniMem once first"))?;
+            logs_cli::run(&db.path, action)
         }
         Command::Hook {
             event,

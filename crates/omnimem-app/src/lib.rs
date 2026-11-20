@@ -9,6 +9,7 @@
 
 pub mod client_files;
 pub mod codex;
+pub mod cursor;
 mod instance;
 pub mod kiro;
 pub mod opencode;

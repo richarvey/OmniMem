@@ -23,6 +23,19 @@ impl Store {
     }
 
     /// Jobs waiting to be processed.
+    /// [`Store::enqueue_enrichment`], unless the very same job is already
+    /// waiting. `false` when it was. For jobs that say "read this again",
+    /// where two in a row are one.
+    pub fn enqueue_enrichment_once(&self, payload: &Value) -> Result<bool> {
+        let conn = self.conn();
+        let added = conn.execute(
+            "INSERT INTO enrich_queue (payload, created_at)
+             SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM enrich_queue WHERE payload = ?1)",
+            params![payload.to_string(), now()],
+        )?;
+        Ok(added == 1)
+    }
+
     pub fn enrichment_pending(&self) -> Result<usize> {
         let n: i64 = self
             .conn()

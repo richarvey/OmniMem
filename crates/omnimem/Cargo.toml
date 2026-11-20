@@ -24,6 +24,7 @@ omnimem-rss.workspace = true
 omnimem-scrub.workspace = true
 omnimem-settings.workspace = true
 omnimem-store.workspace = true
+omnimem-transcripts.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

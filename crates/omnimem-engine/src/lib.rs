@@ -19,6 +19,7 @@ pub mod classification;
 mod compiler;
 mod config;
 mod contradiction;
+pub mod daydream;
 mod dedup;
 pub mod domains;
 mod error;
@@ -30,6 +31,7 @@ mod knowledge;
 mod lifecycle;
 mod lineage;
 mod llm;
+pub mod logs;
 mod maintenance;
 mod projects;
 pub mod pyfmt;
@@ -65,8 +67,8 @@ use omnimem_store::Store;
 pub use audit_log::{change_summary, parse_when};
 pub use compiler::{ProposalCheck, SkillReview};
 pub use config::{
-    EngineConfig, EnrichmentTrust, GraveyardScope, HumanApproval, audit_level_from_env,
-    parse_transcript_retention,
+    DaydreamMode, EngineConfig, EnrichmentTrust, GraveyardScope, HumanApproval,
+    audit_level_from_env, parse_transcript_retention,
 };
 pub use dedup::DuplicateMatch;
 pub use error::EngineError;

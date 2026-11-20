@@ -148,6 +148,11 @@ pub struct EngineConfig {
     /// default (`none`), keeps no turn text at all; `scrubbed:<days>` is the
     /// only other value.
     pub transcript_retention_days: Option<u32>,
+    /// `DAYDREAM`: whether session logs are read at all, and when.
+    pub daydream: DaydreamMode,
+    /// `DAYDREAM_SOURCES`: the clients whose logs are read, by id. `None`,
+    /// the default, is every client an adapter finds.
+    pub daydream_sources: Option<Vec<String>>,
     /// `DEPRIORITISED_WEIGHT`
     pub deprioritised_weight: f64,
     /// `TRUST_DISPUTED_WEIGHT`: how much a memory in a confirmed, unresolved
@@ -237,6 +242,8 @@ impl Default for EngineConfig {
             audit_log: AuditLevel::Lifecycle,
             audit_retention_days: 0,
             transcript_retention_days: None,
+            daydream: DaydreamMode::Manual,
+            daydream_sources: None,
             deprioritised_weight: 0.2,
             trust_disputed_weight: 0.8,
             trust_candidate_weight: 0.9,
@@ -310,6 +317,47 @@ const NON_NEGATIVE: std::ops::RangeInclusive<f64> = 0.0..=f64::MAX;
 
 /// `GRAVEYARD_SCOPE`, falling back to the default (with a warning) on a value
 /// that is neither `project` nor `all`, like the numeric settings do.
+/// `DAYDREAM`: when session logs are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DaydreamMode {
+    /// Never. The import commands refuse, and hooks hand nothing over.
+    Off,
+    /// When a person imports a log or presses Daydream now. The default.
+    #[default]
+    Manual,
+    /// As `manual`, and also after each session a hook reports the end of.
+    Hooks,
+}
+
+impl DaydreamMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Manual => "manual",
+            Self::Hooks => "hooks",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "manual" => Some(Self::Manual),
+            "hooks" => Some(Self::Hooks),
+            _ => None,
+        }
+    }
+}
+
+fn daydream_mode(default: DaydreamMode) -> DaydreamMode {
+    match text("DAYDREAM") {
+        None => default,
+        Some(raw) => DaydreamMode::parse(&raw).unwrap_or_else(|| {
+            warn!("DAYDREAM={raw:?} is not off, manual or hooks; using the default");
+            default
+        }),
+    }
+}
+
 /// `TRANSCRIPT_RETENTION` read: `Some(None)` for `none` (or nothing),
 /// `Some(Some(days))` for `scrubbed:<days>` with at least one day, and `None`
 /// when it is neither.
@@ -440,6 +488,13 @@ impl EngineConfig {
             audit_log: audit_level_from_env(),
             audit_retention_days: number("AUDIT_RETENTION_DAYS", d.audit_retention_days),
             transcript_retention_days: transcript_retention(),
+            daydream: daydream_mode(d.daydream),
+            daydream_sources: text("DAYDREAM_SOURCES").map(|raw| {
+                raw.split(',')
+                    .map(|c| c.trim().to_ascii_lowercase())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            }),
             deprioritised_weight: float("DEPRIORITISED_WEIGHT", d.deprioritised_weight, UNIT),
             trust_disputed_weight: float("TRUST_DISPUTED_WEIGHT", d.trust_disputed_weight, UNIT),
             trust_candidate_weight: float("TRUST_CANDIDATE_WEIGHT", d.trust_candidate_weight, UNIT),

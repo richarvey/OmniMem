@@ -64,6 +64,8 @@ fn put(
             turn_count: 1,
             report: &report,
             retain: retain.map(|until| (&turns[..], until)),
+            digest: &CleanText::from_static("[]"),
+            append: false,
         })
         .unwrap()
 }
@@ -266,6 +268,8 @@ fn a_quarantined_session_waits_for_a_person() {
             turn_count: 1,
             report: &report,
             retain: None,
+            digest: &CleanText::from_static("[]"),
+            append: false,
         })
         .unwrap()
         .id();

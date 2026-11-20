@@ -98,7 +98,8 @@ The plugin runs OmniMem by its full path, since OpenCode's desktop app doesn't g
 - The project is named after the folder OpenCode was started in, or `OMNIMEM_PROJECT` when that's set, the same as the Claude Code hooks
 - The hooks read OmniMem's database directly, so they need OmniMem on the same machine as OpenCode
 - OpenCode doesn't run plugin hooks for tool calls made by a subagent started with the `task` tool ([anomalyco/opencode#5894](https://github.com/anomalyco/opencode/issues/5894)), so those calls aren't checked
-- Claude Code's third hook, recording what a session did when it ends, isn't in the plugin yet: OpenCode has no event for a session ending
+- Claude Code's third hook, recording what a session did when it ends, isn't in the plugin: OpenCode has no event for a session ending
+- From 7.2 the plugin tells OmniMem when a session goes idle, so it can read that session's log for [daydream](../docs/daydream.md). It does that only when you've set `DAYDREAM=hooks`; with the default it tells OmniMem nothing. Run `omnimem install-hooks --opencode` again to get the newer plugin
 - Not available in the Flatpak, whose sandbox can't reach OpenCode's config folder
 
 ## Verifying the connection

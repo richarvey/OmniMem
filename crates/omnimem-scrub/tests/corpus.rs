@@ -82,12 +82,8 @@ fn every_builtin_rule_has_a_planted_secret() {
 fn the_rule_named_in_the_corpus_is_the_one_that_fires() {
     let gate = gate();
     for (rule, _, line) in planted() {
-        let (_, report) = gate.scan(&RawText::from(line.as_str()));
-        assert!(
-            report.counts.contains_key(rule),
-            "{rule} didn't fire; fired: {:?}",
-            report.counts.keys().collect::<Vec<_>>()
-        );
+        let fired = gate.matching_rules(&RawText::from(line.as_str()));
+        assert!(fired.contains(rule), "{rule} didn't fire; fired: {fired:?}");
     }
 }
 

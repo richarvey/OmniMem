@@ -1,0 +1,281 @@
+//! `omnimem logs`: read session logs in, see what a read would find, and
+//! list where each client keeps them.
+//!
+//! Everything printed here is a count, a path or a rule's name. Nothing a
+//! session said is ever printed, by `scan` least of all: it shows what the
+//! gate would take out, never the thing itself.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Result, anyhow, bail};
+use clap::Subcommand;
+use omnimem_engine::logs::{ImportOptions, LogError, LogImport, LogScan, scan_gate, scan_path};
+use omnimem_store::Origin;
+use omnimem_transcripts::Client;
+
+#[derive(Subcommand)]
+pub(crate) enum LogsCommand {
+    /// Read session logs into OmniMem: a file, a folder of them, one
+    /// client's own logs (--client) or every client's (--all). Each goes
+    /// through the scrub gate first, and a log already read is carried on
+    /// from where it was left.
+    Import {
+        /// A log file, or a folder to look for them in.
+        #[arg(conflicts_with = "all")]
+        path: Option<PathBuf>,
+        /// The client whose logs these are: with a path, how to read it;
+        /// alone, read that client's own folders. See `omnimem logs sources`.
+        #[arg(long)]
+        client: Option<String>,
+        /// Every client OmniMem can read (those DAYDREAM_SOURCES allows).
+        #[arg(long, conflicts_with = "client")]
+        all: bool,
+        /// File the sessions under this project. Defaults to OMNIMEM_PROJECT,
+        /// then each session's own folder name.
+        #[arg(long)]
+        project: Option<String>,
+        /// One JSON object instead of the summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// A dry run: put a log through the scrub gate and say what it finds,
+    /// per rule. Nothing is imported and no database is opened. It uses the
+    /// built-in rules and your settings; rules added in the settings panel
+    /// apply when a log is imported.
+    Scan {
+        /// A log file, or a folder to look for them in.
+        path: PathBuf,
+        /// The client whose format it is, when it isn't recognised.
+        #[arg(long)]
+        client: Option<String>,
+        /// One JSON object instead of the summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Where each client keeps its sessions on this machine, and what has
+    /// been read from them.
+    Sources {
+        /// One JSON array instead of the table.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn client(name: Option<&str>) -> Result<Option<Client>> {
+    name.map(|name| {
+        Client::parse(name).ok_or_else(|| {
+            let known: Vec<&str> = Client::ALL.iter().map(|c| c.id()).collect();
+            anyhow!(
+                "{name:?} isn't a client OmniMem knows. Use one of: {}",
+                known.join(", ")
+            )
+        })
+    })
+    .transpose()
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+fn print_findings(
+    findings: &std::collections::BTreeMap<String, u64>,
+    dropped: u64,
+    quarantined: usize,
+) {
+    if findings.is_empty() {
+        println!("the scrub gate found nothing to take out");
+    } else {
+        let total: u64 = findings.values().sum();
+        println!("the scrub gate took out {total}:");
+        for (rule, count) in findings {
+            println!("  {count:>6}  {rule}");
+        }
+    }
+    if dropped > 0 {
+        println!(
+            "{dropped} turns or tool outputs were dropped whole (a private key, or a .env file)"
+        );
+    }
+    if quarantined == 1 {
+        println!("1 session is held for you to look at before anything is learned from it");
+    } else if quarantined > 1 {
+        println!(
+            "{quarantined} sessions are held for you to look at before anything is learned from them"
+        );
+    }
+}
+
+fn print_errors(errors: &[LogError]) {
+    for error in errors {
+        eprintln!("{}: {}", error.path, error.message);
+    }
+}
+
+fn print_import(done: &LogImport) {
+    let sessions = done.sessions_new + done.sessions_updated + done.sessions_appended;
+    println!(
+        "read {} ({:.1} MB): {}, {}",
+        plural(done.files, "file", "files"),
+        done.bytes_read as f64 / 1e6,
+        plural(sessions, "session", "sessions"),
+        plural(done.turns, "turn", "turns"),
+    );
+    if done.sessions_appended > 0 {
+        println!(
+            "  {} carried on from where they were left",
+            done.sessions_appended
+        );
+    }
+    if done.sessions_updated > 0 {
+        println!(
+            "  {} read again from the start (the log had changed)",
+            done.sessions_updated
+        );
+    }
+    if done.files_unchanged + done.sessions_unchanged > 0 {
+        println!(
+            "  {} and {} hadn't changed and were left alone",
+            plural(done.files_unchanged, "file", "files"),
+            plural(done.sessions_unchanged, "session", "sessions")
+        );
+    }
+    if done.skipped_lines > 0 {
+        println!(
+            "  {} couldn't be read and were skipped",
+            plural(done.skipped_lines, "line", "lines")
+        );
+    }
+    print_findings(&done.findings, done.dropped_segments, done.quarantined);
+    println!("{} found", plural(done.signals, "signal", "signals"));
+}
+
+fn print_scan(scan: &LogScan) {
+    let formats: Vec<String> = scan
+        .formats
+        .iter()
+        .map(|(client, files)| format!("{client} ({files})"))
+        .collect();
+    println!(
+        "scanned {} ({:.1} MB): {}, {}, {}",
+        plural(scan.files, "file", "files"),
+        scan.bytes_read as f64 / 1e6,
+        plural(scan.sessions, "session", "sessions"),
+        plural(scan.turns, "turn", "turns"),
+        plural(scan.tool_calls, "tool call", "tool calls"),
+    );
+    if !formats.is_empty() {
+        println!("read as: {}", formats.join(", "));
+    }
+    if scan.skipped_lines > 0 {
+        println!(
+            "{} couldn't be read and were skipped",
+            plural(scan.skipped_lines, "line", "lines")
+        );
+    }
+    print_findings(&scan.findings, scan.dropped_segments, scan.quarantined);
+    println!("nothing was imported");
+}
+
+/// `omnimem logs scan`, which needs no database.
+pub(crate) fn scan(path: &Path, client_name: Option<&str>, json: bool) -> Result<()> {
+    let client = client(client_name)?;
+    let gate = scan_gate().map_err(|e| anyhow!("{e}"))?;
+    let scan = scan_path(path, client, &gate);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&scan)?);
+    } else {
+        print_scan(&scan);
+        print_errors(&scan.errors);
+    }
+    if scan.files == 0 && !scan.errors.is_empty() {
+        bail!("nothing could be read");
+    }
+    Ok(())
+}
+
+/// The other two, on the database.
+pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
+    let engine = crate::hook::open_engine(db)?;
+    match command {
+        LogsCommand::Scan { .. } => unreachable!("handled before a database is looked for"),
+        LogsCommand::Sources { json } => {
+            let sources = engine.log_sources().map_err(|e| anyhow!("{e}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sources)?);
+                return Ok(());
+            }
+            for source in sources {
+                let how = match (source.reads_files, source.allowed) {
+                    (false, _) => "no files to read: by upload, or from the agent itself",
+                    (true, false) => "left out by DAYDREAM_SOURCES",
+                    (true, true) => "",
+                };
+                println!(
+                    "{:<16} {:<18} {} recorded{}{}",
+                    source.client,
+                    source.label,
+                    plural(source.sessions, "session", "sessions"),
+                    if source.quarantined > 0 {
+                        format!(", {} held", source.quarantined)
+                    } else {
+                        String::new()
+                    },
+                    if how.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  ({how})")
+                    },
+                );
+                for root in source.roots {
+                    let state = match (root.exists, root.enabled) {
+                        (false, _) => "not there".to_owned(),
+                        (true, false) => "switched off".to_owned(),
+                        (true, true) => plural(root.files, "log", "logs"),
+                    };
+                    println!("    {}  ({state})", root.path);
+                }
+            }
+            Ok(())
+        }
+        LogsCommand::Import {
+            path,
+            client: client_name,
+            all,
+            project,
+            json,
+        } => {
+            let client = client(client_name.as_deref())?;
+            let from_env =
+                omnimem_core::env::var("OMNIMEM_PROJECT").filter(|p| !p.trim().is_empty());
+            let project = project.or(from_env);
+            let options = ImportOptions {
+                project: project.as_deref(),
+                client,
+                ..ImportOptions::new(Origin::Disk)
+            };
+            let done = match (&path, client, all) {
+                (Some(path), _, _) => {
+                    if !path.exists() {
+                        bail!("there's nothing at {}", path.display());
+                    }
+                    engine.import_log_path(path, &options)
+                }
+                (None, Some(client), _) => engine.import_client_logs(client, &options),
+                (None, None, true) => engine.import_all_logs(&options),
+                (None, None, false) => bail!("say what to read: a path, --client <name> or --all"),
+            }
+            .map_err(|e| anyhow!("{e}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&done)?);
+            } else {
+                print_import(&done);
+                print_errors(&done.errors);
+            }
+            if done.files + done.files_unchanged == 0 && !done.errors.is_empty() {
+                bail!("nothing could be read");
+            }
+            Ok(())
+        }
+    }
+}

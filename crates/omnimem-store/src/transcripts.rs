@@ -208,6 +208,15 @@ pub struct NewSession<'a> {
     pub report: &'a Report,
     /// Scrubbed turns to keep, and until when (`TRANSCRIPT_RETENTION`).
     pub retain: Option<(&'a [StoredTurn], f64)>,
+    /// What the detectors need of these turns, with no words in it: a JSON
+    /// array, one entry a turn, of roles, tool names, outcomes and hashes.
+    /// The engine writes it and reads it back; the store only keeps it.
+    pub digest: &'a CleanText,
+    /// These turns carry on a session already recorded (more of an
+    /// append-only log) rather than being the whole of it. The row's turn
+    /// count, digest, findings and kept turns are added to, and the signals
+    /// already found stay until the detectors run over the whole again.
+    pub append: bool,
 }
 
 /// What recording a session did.
@@ -215,9 +224,11 @@ pub struct NewSession<'a> {
 pub enum Recorded {
     /// Not seen before.
     New(i64),
-    /// Seen before from different bytes (an append-only log that grew): the
-    /// row is replaced and its signals dropped, to be found again.
+    /// Seen before from different bytes: the row is replaced and its
+    /// signals dropped, to be found again.
     Updated(i64),
+    /// More turns of a session already recorded were added to it.
+    Appended(i64),
     /// The same session from the same bytes: nothing changed.
     Unchanged(i64),
 }
@@ -225,7 +236,7 @@ pub enum Recorded {
 impl Recorded {
     pub fn id(self) -> i64 {
         match self {
-            Self::New(id) | Self::Updated(id) | Self::Unchanged(id) => id,
+            Self::New(id) | Self::Updated(id) | Self::Appended(id) | Self::Unchanged(id) => id,
         }
     }
 }
@@ -571,6 +582,15 @@ impl Store {
         Ok(())
     }
 
+    /// Note that a source was read just now.
+    pub fn transcript_source_touch(&self, id: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE transcript_sources SET last_import_at = ?2 WHERE id = ?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
     /// Forget a source. The sessions read from it stay.
     pub fn transcript_source_delete(&self, id: i64) -> Result<bool> {
         Ok(self
@@ -609,17 +629,71 @@ impl Store {
         if let Some((id, sha)) = &existing
             && sha == session.source_sha256
             && !sha.is_empty()
+            && !session.append
         {
             return Ok(Recorded::Unchanged(*id));
         }
         let at = now();
-        let recorded = if let Some((id, _)) = existing {
+        let recorded = if let (Some((id, _)), true) = (&existing, session.append) {
+            let id = *id;
+            let (old_findings, old_digest, old_turns, old_models): (
+                String,
+                String,
+                Option<String>,
+                String,
+            ) = tx.query_row(
+                "SELECT findings, digest, turns, models FROM transcript_sessions WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            let merged = merge_reports(&old_findings, session.report);
+            let digest = concat_arrays(&old_digest, session.digest.as_str());
+            // Kept turns are added to only while retention is still on.
+            let (turns, retain_until) = match (session.retain, old_turns) {
+                (Some((more, until)), old) => {
+                    let more = serde_json::to_string(more).unwrap_or_else(|_| "[]".to_owned());
+                    (
+                        Some(concat_arrays(old.as_deref().unwrap_or("[]"), &more)),
+                        Some(until),
+                    )
+                }
+                (None, _) => (None, None),
+            };
+            let mut all_models = models_of(&old_models);
+            for model in session.models {
+                if !all_models.iter().any(|m| m == model.as_str()) {
+                    all_models.push(model.as_str().to_owned());
+                }
+            }
+            tx.execute(
+                "UPDATE transcript_sessions SET models = ?2, ended_at = max(coalesce(ended_at, ?3), coalesce(?3, ended_at)),
+                        source_sha256 = ?4, byte_end = ?5, turn_count = turn_count + ?6, findings = ?7,
+                        quarantined = max(quarantined, ?8), imported_at = ?9, daydreamed_at = NULL, turns = ?10,
+                        retain_until = ?11, digest = ?12
+                  WHERE id = ?1",
+                params![
+                    id,
+                    serde_json::to_string(&all_models).unwrap_or_else(|_| "[]".to_owned()),
+                    session.ended_at,
+                    session.source_sha256,
+                    session.byte_end as i64,
+                    session.turn_count,
+                    serde_json::to_string(&merged).unwrap_or_else(|_| "{}".to_owned()),
+                    merged.quarantined,
+                    at,
+                    turns,
+                    retain_until,
+                    digest,
+                ],
+            )?;
+            Recorded::Appended(id)
+        } else if let Some((id, _)) = existing {
             tx.execute("DELETE FROM daydream_signals WHERE session = ?1", [id])?;
             tx.execute(
                 "UPDATE transcript_sessions SET client_version = ?2, models = ?3, project = ?4, origin = ?5,
                         started_at = ?6, ended_at = ?7, source_path = ?8, source_sha256 = ?9, byte_start = ?10,
                         byte_end = ?11, turn_count = ?12, findings = ?13, quarantined = ?14, imported_at = ?15,
-                        daydreamed_at = NULL, turns = ?16, retain_until = ?17
+                        daydreamed_at = NULL, turns = ?16, retain_until = ?17, digest = ?18
                   WHERE id = ?1",
                 params![
                     id,
@@ -639,6 +713,7 @@ impl Store {
                     at,
                     turns,
                     retain_until,
+                    session.digest.as_str(),
                 ],
             )?;
             Recorded::Updated(id)
@@ -646,8 +721,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO transcript_sessions (client, session_id, client_version, models, project, origin,
                         started_at, ended_at, source_path, source_sha256, byte_start, byte_end, turn_count,
-                        findings, quarantined, imported_at, turns, retain_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                        findings, quarantined, imported_at, turns, retain_until, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     session.client,
                     session.session_id.as_str(),
@@ -667,6 +742,7 @@ impl Store {
                     at,
                     turns,
                     retain_until,
+                    session.digest.as_str(),
                 ],
             )?;
             Recorded::New(tx.last_insert_rowid())
@@ -700,6 +776,22 @@ impl Store {
             .query_row(
                 &format!("SELECT {SESSION_COLUMNS} FROM transcript_sessions WHERE id = ?1"),
                 [id],
+                session_of,
+            )
+            .optional()?)
+    }
+
+    /// The session a client knows by this id, if it has been recorded.
+    pub fn transcript_session_lookup(
+        &self,
+        client: &str,
+        session_id: &str,
+    ) -> Result<Option<TranscriptSession>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM transcript_sessions WHERE client = ?1 AND session_id = ?2"),
+                params![client, session_id],
                 session_of,
             )
             .optional()?)
@@ -777,6 +869,27 @@ impl Store {
         Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
     }
 
+    /// The session's digest: what the detectors need of every turn read so
+    /// far, with no words in it. A JSON array the engine wrote.
+    pub fn transcript_session_digest(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT digest FROM transcript_sessions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Mark every session as not yet daydreamed, so the detectors run over
+    /// all of them again: for when a detector changes.
+    pub fn transcript_sessions_redo(&self) -> Result<usize> {
+        Ok(self
+            .conn()
+            .execute("UPDATE transcript_sessions SET daydreamed_at = NULL", [])?)
+    }
+
     /// Drop retained turns whose time is up. Returns how many sessions lost
     /// their text. The maintenance pass and opening the engine call this.
     pub fn purge_expired_transcripts(&self) -> Result<usize> {
@@ -844,9 +957,24 @@ impl Store {
 
     /// Record what the detectors found in a session, replacing whatever was
     /// recorded for it before, and mark it daydreamed.
+    ///
+    /// A signal that comes with no excerpt keeps the one recorded before for
+    /// the same detector, turn and key. The detectors can run over a session
+    /// whose words are no longer to hand (they are never kept by default),
+    /// and what was quoted when they were must not be lost to that.
     pub fn daydream_signals_put(&self, session: i64, signals: &[NewSignal]) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let kept: std::collections::HashMap<(String, i64, String), (String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT detector, turn_index, signal_key, excerpt, detail FROM daydream_signals
+                  WHERE session = ?1 AND excerpt != ''",
+            )?;
+            stmt.query_map([session], |r| {
+                Ok(((r.get(0)?, r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
         tx.execute("DELETE FROM daydream_signals WHERE session = ?1", [session])?;
         {
             let mut stmt = tx.prepare(
@@ -854,6 +982,19 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for signal in signals {
+                let mut excerpt = signal.excerpt.as_str().to_owned();
+                let mut detail =
+                    serde_json::to_string(&signal.detail).unwrap_or_else(|_| "{}".to_owned());
+                if excerpt.is_empty()
+                    && let Some((old_excerpt, old_detail)) = kept.get(&(
+                        signal.detector.to_owned(),
+                        i64::from(signal.turn_index),
+                        signal.signal_key.clone(),
+                    ))
+                {
+                    excerpt.clone_from(old_excerpt);
+                    detail.clone_from(old_detail);
+                }
                 stmt.execute(params![
                     session,
                     signal.detector,
@@ -861,8 +1002,8 @@ impl Store {
                     signal.tool.as_str(),
                     signal.error_class,
                     signal.signal_key,
-                    signal.excerpt.as_str(),
-                    serde_json::to_string(&signal.detail).unwrap_or_else(|_| "{}".to_owned()),
+                    excerpt,
+                    detail,
                 ])?;
             }
         }
@@ -1103,7 +1244,7 @@ impl Store {
                 "SELECT id, client, session_id, client_version, models, project, origin, started_at, ended_at,
                         source_path, source_sha256, byte_start, byte_end, turn_count, findings, quarantined,
                         imported_at, daydreamed_at,
-                        CASE WHEN retain_until IS NULL OR retain_until > ?1 THEN turns END, retain_until
+                        CASE WHEN retain_until IS NULL OR retain_until > ?1 THEN turns END, retain_until, digest
                    FROM transcript_sessions ORDER BY client, session_id",
             )?;
             let mut signals = conn.prepare(
@@ -1133,6 +1274,7 @@ impl Store {
                     "quarantined": r.get::<_, bool>(15)?,
                     "imported_at": r.get::<_, f64>(16)?,
                     "daydreamed_at": r.get::<_, Option<f64>>(17)?,
+                    "digest": json_of(r.get(20)?),
                 });
                 if let Some(turns) = r.get::<_, Option<String>>(18)? {
                     session["turns"] = json_of(turns);
@@ -1356,6 +1498,11 @@ impl Store {
                 ),
                 _ => (None, None),
             };
+            // The digest is the engine's, and still goes through the gate.
+            let digest = match row.get("digest") {
+                Some(digest @ Value::Array(_)) => clean(&mut scan, digest.to_string()),
+                _ => clean(&mut scan, "[]".to_owned()),
+            };
             // The findings are counts and positions; anything else in them is dropped.
             let findings: Report = row
                 .get("findings")
@@ -1365,8 +1512,8 @@ impl Store {
             tx.execute(
                 "INSERT INTO transcript_sessions (client, session_id, client_version, models, project, origin,
                         started_at, ended_at, source_path, source_sha256, byte_start, byte_end, turn_count,
-                        findings, quarantined, imported_at, daydreamed_at, turns, retain_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                        findings, quarantined, imported_at, daydreamed_at, turns, retain_until, digest)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                 params![
                     client,
                     session_id.as_str(),
@@ -1387,6 +1534,7 @@ impl Store {
                     time(row, "daydreamed_at"),
                     turns,
                     retain_until,
+                    digest.as_str(),
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -1422,6 +1570,45 @@ impl Store {
         tx.commit()?;
         Ok(report)
     }
+}
+
+/// Two JSON arrays as one. Anything that isn't an array counts as empty.
+fn concat_arrays(first: &str, second: &str) -> String {
+    let list = |raw: &str| match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    let mut all = list(first);
+    all.extend(list(second));
+    Value::Array(all).to_string()
+}
+
+/// A session's findings so far with a later read's added: counts summed, and
+/// the later findings' segments numbered on from the earlier ones.
+fn merge_reports(earlier: &str, later: &Report) -> Report {
+    let mut merged = serde_json::from_str::<ReportIn>(earlier)
+        .map(ReportIn::into_report)
+        .unwrap_or_default();
+    let base = merged.segments;
+    merged.segments += later.segments;
+    for (rule, count) in &later.counts {
+        *merged.counts.entry(rule.clone()).or_default() += count;
+    }
+    for finding in &later.findings {
+        if merged.findings.len() >= omnimem_scrub::MAX_FINDINGS {
+            merged.findings_truncated = true;
+            break;
+        }
+        merged.findings.push(omnimem_scrub::Finding {
+            rule: finding.rule.clone(),
+            segment: base + finding.segment,
+            offset: finding.offset,
+        });
+    }
+    merged.findings_truncated |= later.findings_truncated;
+    merged.dropped_segments += later.dropped_segments;
+    merged.quarantined |= later.quarantined;
+    merged
 }
 
 /// A signal's detail from a backup: numbers kept, strings scrubbed,

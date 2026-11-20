@@ -476,6 +476,20 @@ const GROUPS: &[(&str, &[Setting])] = &[
         "Session logs",
         &[
             setting(
+                "DAYDREAM",
+                "Read session logs",
+                Kind::Choice(&["off", "manual", "hooks"]),
+                "manual",
+                "Daydream is OmniMem learning from the sessions you actually had. Manual, the default, reads a session log only when you import one or press Daydream now. Hooks also reads each session when its client reports it has ended (Claude Code, Cursor and OpenCode, once their hooks are installed). Off reads none. Nothing ever runs on a timer.",
+            ),
+            setting(
+                "DAYDREAM_SOURCES",
+                "Clients whose logs are read",
+                Kind::Text,
+                "",
+                "Leave empty for every client OmniMem finds. Or name the ones to read, separated by commas: claude-code, codex, cursor, copilot, kiro, vibe, opencode.",
+            ),
+            setting(
                 "SCRUB_RULES_FILE",
                 "Extra scrub rules",
                 Kind::Text,

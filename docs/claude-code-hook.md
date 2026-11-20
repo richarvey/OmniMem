@@ -161,6 +161,11 @@ Reads the session transcript and writes one episodic memory tagged
 `session-log`, recording what was asked, the agent's closing account of what it
 did, and which files changed.
 
+From 7.2 it does one more thing when you've set `DAYDREAM=hooks`: it puts the
+transcript's path on OmniMem's queue for [daydream](daydream.md) and returns.
+The reading happens afterwards, in the running app, so the hook stays well
+inside its budget. With the default, `DAYDREAM=manual`, it queues nothing.
+
 What it will not do:
 
 * **It will not record a session that changed nothing.** No edits, or no closing

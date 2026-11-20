@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::{Engine, EngineConfig};
-use omnimem_scrub::RawText;
+use omnimem_scrub::{CleanText, RawText};
 use omnimem_store::{NewSession, Origin, Store};
 use serde_json::{Value, json};
 
@@ -83,6 +83,8 @@ fn a_backup_carries_the_session_log_index_once_there_is_one() {
             turn_count: 3,
             report: &report,
             retain: None,
+            digest: &CleanText::from_static("[]"),
+            append: false,
         })
         .unwrap();
 

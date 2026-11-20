@@ -208,7 +208,8 @@ UPDATE memories
 /// - `transcript_sessions`: one row per session read. `findings` is the scrub
 ///   gate's report (counts and positions, no values). `turns` is NULL unless
 ///   `TRANSCRIPT_RETENTION` asked for scrubbed text to be kept, and goes back
-///   to NULL when `retain_until` passes.
+///   to NULL when `retain_until` passes. `digest` is what the detectors need
+///   of each turn with no words in it: roles, tool names, outcomes, hashes.
 /// - `daydream_signals`: what the detectors found. `excerpt` is a short piece
 ///   of text that has been through the gate.
 /// - `scrub_rules`: a person's own rule files and allowlist entries.
@@ -251,6 +252,7 @@ CREATE TABLE transcript_sessions (
     daydreamed_at  REAL,
     turns          TEXT CHECK (turns IS NULL OR json_valid(turns)),
     retain_until   REAL,
+    digest         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(digest)),
     UNIQUE (client, session_id)
 ) STRICT;
 
@@ -289,6 +291,15 @@ CREATE TABLE scrub_fingerprints (
     created_at REAL NOT NULL
 ) STRICT;
 ";
+
+/// Whether `transcript_sessions` has its `digest` column. The first 7.2
+/// development builds made the table without it, and `ADD COLUMN` has no
+/// `IF NOT EXISTS`. It can go once 7.2.0 is out.
+fn has_session_digest(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn
+        .prepare("SELECT 1 FROM pragma_table_xinfo('transcript_sessions') WHERE name = 'digest'")?;
+    Ok(stmt.exists([])?)
+}
 
 /// Version 4: the audit log, one row per change (see `audit.rs`). `key` is
 /// the memory, project or skill key, or the topic for a suppression;
@@ -432,6 +443,11 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     }
     if version < 7 {
         conn.execute_batch(&format!("BEGIN; {V7} PRAGMA user_version = 7; COMMIT;"))?;
+    } else if !has_session_digest(conn)? {
+        // A 7.2 development store from before sessions had a digest.
+        conn.execute_batch(
+            "ALTER TABLE transcript_sessions ADD COLUMN digest TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(digest));",
+        )?;
     }
     conn.execute_batch(&ensured_indexes())?;
     Ok(())
@@ -862,6 +878,20 @@ mod tests {
             assert_eq!(rows, 0, "{table}");
         }
         // Again is a no-op.
+        migrate(&conn).unwrap();
+    }
+
+    /// A store an early 7.2 development build opened has the sessions table
+    /// without its digest. It gains the column, once.
+    #[test]
+    fn an_early_72_development_store_gains_the_digest() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE transcript_sessions DROP COLUMN digest;")
+            .unwrap();
+        assert!(!has_session_digest(&conn).unwrap());
+        migrate(&conn).unwrap();
+        assert!(has_session_digest(&conn).unwrap());
         migrate(&conn).unwrap();
     }
 }

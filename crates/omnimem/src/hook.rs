@@ -140,6 +140,12 @@ pub(crate) enum Agent {
     /// Kiro, whose hooks read exit codes: 2 blocks a tool call with stderr
     /// as the reason, and what a hook prints otherwise joins the context.
     Kiro,
+    /// Cursor, which only tells OmniMem that a session's work has stopped
+    /// (its `stop` hook), for daydream to read the log.
+    Cursor,
+    /// OpenCode telling OmniMem a session has gone idle, for the same.
+    #[value(name = "opencode")]
+    OpenCode,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -761,6 +767,52 @@ fn record_session(db: &Path, project: &str, payload: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Put a finished session's log on the queue for daydream, when
+/// `DAYDREAM=hooks` asks for that. The setting is read before anything is
+/// opened, so with the default (`manual`) this costs nothing.
+///
+/// The project goes along only when a person named one (`--project`,
+/// `OMNIMEM_PROJECT`); otherwise each session is filed under its own folder,
+/// as an import files it.
+fn queue_session_log(
+    db: &Path,
+    agent: Agent,
+    project: Option<&str>,
+    payload: &Value,
+) -> Result<()> {
+    use omnimem_transcripts::Client;
+    let asked = omnimem_core::env::var("DAYDREAM")
+        .and_then(|mode| omnimem_engine::DaydreamMode::parse(&mode))
+        .is_some_and(|mode| mode == omnimem_engine::DaydreamMode::Hooks);
+    if !asked {
+        return Ok(());
+    }
+    let transcript = payload
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty());
+    let (client, path) = match agent {
+        Agent::ClaudeCode => (Client::ClaudeCode, transcript),
+        Agent::Cursor => (Client::Cursor, transcript),
+        // OpenCode keeps its sessions in one database, not a file each.
+        Agent::OpenCode => (Client::OpenCode, None),
+        Agent::Vibe | Agent::Kiro => return Ok(()),
+    };
+    // Cursor sends no path when its transcripts are switched off.
+    if path.is_none() && agent != Agent::OpenCode {
+        return Ok(());
+    }
+    let named = project
+        .map(str::to_owned)
+        .or_else(|| omnimem_core::env::var("OMNIMEM_PROJECT"))
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    open_engine(db)?
+        .enqueue_session_log(client, path, named.as_deref())
+        .map_err(|error| anyhow!("{error}"))?;
+    Ok(())
+}
+
 /// The context a session should start with, or none when there is nothing
 /// worth saying.
 fn session_start_context(db: &Path, project: &str) -> Result<Option<String>> {
@@ -777,7 +829,7 @@ fn session_start_context(db: &Path, project: &str) -> Result<Option<String>> {
 fn session_start_answer(agent: Agent, project: &str, context: &str) -> Value {
     match agent {
         Agent::Kiro => Value::String(context.to_owned()),
-        Agent::ClaudeCode => json!({
+        Agent::ClaudeCode | Agent::Cursor | Agent::OpenCode => json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
                 "additionalContext": context,
@@ -820,6 +872,16 @@ pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) 
         // this one, so a stray call records nothing rather than misreading it.
         Event::SessionEnd if matches!(agent, Agent::Vibe | Agent::Kiro) => {}
         Event::SessionEnd => {
+            // For daydream: hand the log to the queue and return, so the
+            // reading happens after this hook has.
+            if let Err(error) = queue_session_log(db, agent, project, &payload) {
+                eprintln!("omnimem hook: {error}");
+            }
+            // The record a finished session leaves is read from Claude
+            // Code's transcript, which is the only one this reads.
+            if agent != Agent::ClaudeCode {
+                return Ok(());
+            }
             let Some(name) = project_name(project, &payload) else {
                 return Ok(());
             };
