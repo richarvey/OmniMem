@@ -389,6 +389,57 @@ async fn signing_out_ends_the_session() {
     );
 }
 
+/// Only the Logs page may compile WebAssembly (its in-browser scan), and it
+/// says so in the header a browser enforces, not only in the page.
+#[tokio::test]
+async fn only_the_logs_page_is_allowed_webassembly() {
+    let f = fixture(AccessConfig::default());
+    let cookie = signed_in(&f).await;
+    let policy = |response: &Response<Body>| {
+        response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let logs = get(&f, "/admin/logs", Some(&cookie)).await;
+    assert!(
+        policy(&logs).contains("script-src 'self' 'wasm-unsafe-eval';"),
+        "{}",
+        policy(&logs)
+    );
+    assert!(
+        !policy(&logs).contains("'unsafe-inline'; img")
+            || policy(&logs).contains("style-src 'self' 'unsafe-inline'")
+    );
+    for other in [
+        "/admin/",
+        "/admin/backups",
+        "/admin/unconfirmed",
+        "/admin/static/logs.js",
+        "/admin/logs/gate.json",
+    ] {
+        let response = get(&f, other, Some(&cookie)).await;
+        assert!(
+            policy(&response).contains("script-src 'self';"),
+            "{other}: {}",
+            policy(&response)
+        );
+        assert!(
+            !policy(&response).contains("wasm"),
+            "{other} may run WebAssembly"
+        );
+    }
+    // And without a session there is no Logs page at all.
+    assert_eq!(
+        get(&f, "/admin/logs", None).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(
+        get(&f, "/admin/logs/gate.json", None).await.status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
 #[tokio::test]
 async fn the_stylesheet_and_logo_load_before_sign_in() {
     let f = fixture(AccessConfig::default());

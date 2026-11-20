@@ -511,6 +511,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "The path of a file with one phrase a line. A reply that starts with one of them is taken as you putting the agent right. Leave empty for the built-in English list (no, that's wrong, not what I asked, undo and so on).",
             ),
             setting(
+                "MAX_UPLOAD_MB",
+                "Largest log upload (MB)",
+                Kind::Integer,
+                "100",
+                "The biggest file the Session logs page takes. It applies from the next start.",
+            ),
+            setting(
                 "SCRUB_RULES_FILE",
                 "Extra scrub rules",
                 Kind::Text,

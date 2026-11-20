@@ -27,11 +27,19 @@
   <h2 id="attention-h" class="section-heading">Requires your attention</h2>
   {% if waiting > 0 %}
   <ul class="attention-grid">
-    {% if attention.unconfirmed > 0 %}
+    {% set facts = attention.unconfirmed - attention.daydreamed %}
+    {% if facts > 0 %}
     <li><a class="attention-tile" href="{{ admin }}/unconfirmed">
-      <span class="attention-num">{{ num(attention.unconfirmed) }}</span>
-      <span class="attention-label">unconfirmed fact{{ '' if attention.unconfirmed == 1 else 's' }}</span>
+      <span class="attention-num">{{ num(facts) }}</span>
+      <span class="attention-label">unconfirmed fact{{ '' if facts == 1 else 's' }}</span>
       <span class="attention-hint">Concluded by OmniMem, waiting for a yes or no</span>
+    </a></li>
+    {% endif %}
+    {% if attention.daydreamed > 0 %}
+    <li><a class="attention-tile" href="{{ admin }}/unconfirmed">
+      <span class="attention-num">{{ num(attention.daydreamed) }}</span>
+      <span class="attention-label">daydream suggestion{{ '' if attention.daydreamed == 1 else 's' }}</span>
+      <span class="attention-hint">Seen in more than one of your sessions. Nothing is believed until you say so.</span>
     </a></li>
     {% endif %}
     {% if attention.contradictions > 0 %}

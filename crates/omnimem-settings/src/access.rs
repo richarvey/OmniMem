@@ -398,12 +398,17 @@ fn query_param(request: &Request, name: &str) -> Option<String> {
 /// form POST, which the Host/Origin guard refuses as "Forbidden Origin", so
 /// no form in the panel could be submitted.
 fn harden(mut response: Response, is_static: bool) -> Response {
+    // One page has a policy of its own (the Logs page, for WebAssembly).
+    let csp = response
+        .extensions()
+        .get::<crate::render::PageCsp>()
+        .map_or(crate::render::CSP, |page| page.0);
     let headers = response.headers_mut();
     for (name, value) in [
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "same-origin"),
-        (header::CONTENT_SECURITY_POLICY, crate::render::CSP),
+        (header::CONTENT_SECURITY_POLICY, csp),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }

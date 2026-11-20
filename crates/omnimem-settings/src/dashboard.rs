@@ -356,6 +356,8 @@ fn attention(engine: &Engine) -> omnimem_engine::Result<Value> {
         .sum();
     Ok(json!({
         "unconfirmed": engine.store().count_unconfirmed()?,
+        // The part of them daydream suggested, which has a tile of its own.
+        "daydreamed": engine.daydream_waiting()?,
         "contradictions": contradictions,
         "wording": wording,
         "proposals": proposals,

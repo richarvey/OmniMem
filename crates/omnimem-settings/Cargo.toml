@@ -19,7 +19,9 @@ minijinja.workspace = true
 minijinja-contrib.workspace = true
 omnimem-core.workspace = true
 omnimem-engine.workspace = true
+omnimem-scrub.workspace = true
 omnimem-store.workspace = true
+omnimem-transcripts.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 sha2.workspace = true
@@ -27,3 +29,6 @@ tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
 ulid.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

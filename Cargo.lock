@@ -3196,7 +3196,9 @@ dependencies = [
  "minijinja-contrib",
  "omnimem-core",
  "omnimem-engine",
+ "omnimem-scrub",
  "omnimem-store",
+ "omnimem-transcripts",
  "serde_json",
  "serde_yaml_ng",
  "sha2",
@@ -3204,6 +3206,7 @@ dependencies = [
  "tower",
  "tracing",
  "ulid",
+ "zip",
 ]
 
 [[package]]

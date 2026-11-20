@@ -9,6 +9,7 @@
       <span class="badge ns-{{ i.namespace }}">{{ i.namespace }}</span>
       {% if i.state != 'active' %}<span class="badge {{ i.state }}">{{ i.state }}</span>{% endif %}
       {% if i.project %}<span class="review-project">{{ i.project }}</span>{% endif %}
+      {% if i.daydream %}<span class="badge badge-weak" title="Suggested by daydream from your session logs">daydream, from {{ i.daydream.sessions }} session{{ '' if i.daydream.sessions == 1 else 's' }}{% if i.daydream.client %} in {{ i.daydream.client }}{% endif %}</span>{% endif %}
     </div>
     <a href="{{ admin }}/memory/{{ i.key|urlsegment }}?back={{ here|urlquote }}" class="review-content">{{ i.content|plain }}</a>
   </div>
@@ -31,7 +32,7 @@
 <header class="page-header">
   <div>
     <h1>Unconfirmed <span class="count-chip">{{ total|thousands }}</span></h1>
-    <p class="page-intro">Facts and preferences OmniMem concluded for itself that nothing has vouched for yet. Confirm the right ones and reject the wrong ones. Only you can: an agent can't confirm what it concluded.</p>
+    <p class="page-intro">Facts and preferences OmniMem concluded for itself that nothing has vouched for yet, and what daydream suggests from your session logs. Confirm the right ones and reject the wrong ones. Only you can: an agent can't confirm what it concluded.</p>
   </div>
 </header>
 

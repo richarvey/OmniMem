@@ -129,6 +129,17 @@ fn markupsafe_escape(text: &str, out: &mut String) {
 /// `base.html` too.
 pub(crate) const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
 
+/// The Logs page's policy: the panel's, and WebAssembly too, which its
+/// in-browser scan of an upload is. `'wasm-unsafe-eval'` lets a page compile
+/// WebAssembly and nothing else: inline scripts and `eval` stay forbidden.
+/// No other page gets it.
+pub(crate) const LOGS_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
+
+/// A page's own Content Security Policy, carried on its response for the
+/// layer that sets the header (`access::harden`) to use in place of [`CSP`].
+#[derive(Clone, Copy)]
+pub(crate) struct PageCsp(pub &'static str);
+
 pub(crate) fn environment(notice: Arc<RwLock<Option<String>>>) -> Environment<'static> {
     let mut env = Environment::new();
     env.set_auto_escape_callback(|_| AutoEscape::Html);

@@ -151,6 +151,18 @@
 
   // Destructive forms ask first. The question is plain text in an
   // attribute, so a name inside it is only ever text.
+
+  // Copy a piece of text the page shows (the lines to give an agent).
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-copy-target]');
+    var source = button && byId(button.getAttribute('data-copy-target'));
+    if (!source || !navigator.clipboard) return;
+    navigator.clipboard.writeText(source.textContent.trim()).then(function () {
+      var label = button.textContent;
+      button.textContent = 'Copied';
+      setTimeout(function () { button.textContent = label; }, 1500);
+    });
+  });
   document.addEventListener('submit', function (event) {
     var form = event.target.closest('[data-confirm]');
     if (form && !window.confirm(form.getAttribute('data-confirm'))) {

@@ -1068,6 +1068,38 @@ impl Store {
         Ok(n.max(0) as usize)
     }
 
+    /// How many signals each session has, by session id.
+    pub fn daydream_signal_counts(&self) -> Result<BTreeMap<i64, usize>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT session, count(*) FROM daydream_signals GROUP BY session")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (session, count) = row?;
+            out.insert(session, count.max(0) as usize);
+        }
+        Ok(out)
+    }
+
+    /// What the gate took out of the sessions read since `since`, per rule.
+    pub fn scrub_rule_hits(&self, since: f64) -> Result<BTreeMap<String, u64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT j.key, sum(j.value) FROM transcript_sessions s, json_each(s.findings, '$.counts') j
+              WHERE s.imported_at >= ?1 GROUP BY j.key",
+        )?;
+        let rows = stmt.query_map([since], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (rule, count) = row?;
+            out.insert(rule, count.max(0) as u64);
+        }
+        Ok(out)
+    }
+
     // ── the gate's own records ─────────────────────────────────────────────
 
     /// The key placeholders are hashed with, made the first time it is asked

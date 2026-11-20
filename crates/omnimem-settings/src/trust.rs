@@ -83,7 +83,16 @@ pub(crate) async fn list(
             .store()
             .get_fields_multi(
                 &shown_keys,
-                &["content", "enriched_from", "project", "created_at", "state"],
+                &[
+                    "content",
+                    "enriched_from",
+                    "project",
+                    "created_at",
+                    "state",
+                    "origin",
+                    "origin_client",
+                    "source_refs",
+                ],
             )?
             .into_iter()
             .zip(shown_keys)
@@ -128,6 +137,16 @@ pub(crate) async fn list(
                 "content": crate::render::clip(&get("content"), CLIP),
                 "project": get("project"),
                 "state": get("state"),
+                // Where a daydream suggestion came from: how many sessions,
+                // and the client when it was seen in only one.
+                "daydream": (get("origin") == "daydream").then(|| {
+                    let sessions: std::collections::BTreeSet<String> = serde_json::from_str::<Vec<Value>>(&get("source_refs"))
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|r| format!("{}:{}", r["client"].as_str().unwrap_or(""), r["session"].as_str().unwrap_or("")))
+                        .collect();
+                    json!({"sessions": sessions.len(), "client": get("origin_client")})
+                }),
             });
             let from = get("enriched_from");
             match groups.iter_mut().find(|g| g["source"] == from.as_str()) {

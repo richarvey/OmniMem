@@ -39,6 +39,12 @@ use crate::{Engine, Result};
 /// The largest file read. A session log past this is something else.
 pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
+/// The most files a zip of logs may hold, the most one may unpack to, and
+/// the most they may unpack to between them.
+pub const MAX_ZIP_ENTRIES: usize = 5_000;
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_ZIP_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// How much of a file's start an adapter is shown when it is carried on from
 /// further in.
 const HEAD_BYTES: usize = 64 * 1024;
@@ -556,6 +562,89 @@ impl Engine {
             "signals": out.signals,
             "held_for_review": report.quarantined,
         }))
+    }
+
+    /// Read an upload: a log, or a zip of them (an account's export, or a
+    /// folder someone zipped).
+    ///
+    /// A zip is read entry by entry in memory and nothing is ever written
+    /// out, so an entry's name can't reach the filesystem: it is only a hint
+    /// at the format and a label, and goes through the gate like the rest.
+    /// The protections are the skill bundle import's: an entry's declared
+    /// size is checked and then not trusted (the read stops just past the
+    /// limit), and the entry count and the total are bounded, so a zip bomb
+    /// is refused rather than unpacked. Entries that aren't a log in a format
+    /// OmniMem knows (an export holds other files) are passed over.
+    pub fn import_log_upload(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        options: &ImportOptions<'_>,
+    ) -> Result<LogImport> {
+        if !bytes.starts_with(b"PK\x03\x04") {
+            return self.import_log_bytes(name, bytes, options);
+        }
+        self.daydream_allowed()?;
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+            .map_err(|_| invalid("the zip can't be read"))?;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            return Err(invalid(format!(
+                "the zip has too many files in it ({}, and {MAX_ZIP_ENTRIES} is the most)",
+                archive.len()
+            )));
+        }
+        let mut out = LogImport::default();
+        let mut total = 0u64;
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|_| invalid("the zip can't be read"))?;
+            if entry.is_dir() {
+                continue;
+            }
+            // A name that isn't text is no hint at anything.
+            let entry_name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+            let wanted = [".jsonl", ".json", ".txt"]
+                .iter()
+                .any(|ext| entry_name.to_ascii_lowercase().ends_with(ext));
+            if !wanted {
+                continue;
+            }
+            total = total.saturating_add(entry.size());
+            if entry.size() > MAX_ZIP_ENTRY_BYTES || total > MAX_ZIP_TOTAL_BYTES {
+                return Err(invalid("the zip unpacks to more than OmniMem will read"));
+            }
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut (&mut entry).take(MAX_ZIP_ENTRY_BYTES + 1), &mut data)
+                .map_err(|_| invalid("the zip can't be read"))?;
+            // What an entry says its size is, and what it unpacks to, can differ.
+            if data.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                return Err(invalid("the zip unpacks to more than OmniMem will read"));
+            }
+            drop(entry);
+            let input = Input::whole(&entry_name, &data);
+            if options.client.is_none() && detect(&input).is_none() {
+                continue;
+            }
+            match self.import_log_bytes(&entry_name, &data, options) {
+                Ok(done) => out.add(done),
+                Err(e) => out.errors.push(LogError {
+                    // The gate has the entry's name before it is shown.
+                    path: self
+                        .scrub_gate()?
+                        .scan(&RawText::from(entry_name.as_str()))
+                        .0
+                        .into_string(),
+                    message: e.to_string(),
+                }),
+            }
+        }
+        if out.files == 0 && out.errors.is_empty() {
+            return Err(invalid(
+                "there's no session log in that zip in a format OmniMem knows",
+            ));
+        }
+        Ok(out)
     }
 
     /// Read a log file, or every session file under a folder.

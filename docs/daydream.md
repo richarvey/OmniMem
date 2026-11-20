@@ -42,6 +42,17 @@ Sessions are filed under the name of the folder they were run in. `--project <na
 
 Add `--json` to any of them for one JSON object.
 
+## In the settings panel
+
+**Session logs** in the sidebar does all of the above without a terminal.
+
+- **Sources**: every client, where it keeps its sessions and what has been read. **Read now** reads one client's logs, and each folder has a switch. A client with no files to read shows the lines to give its agent.
+- **Upload**: a log, or a zip of them. When you choose a file it is scanned in your browser first, by the same rules compiled to WebAssembly, and you see what the gate finds (a count for each rule, never what it found) before anything is sent. It is scanned again when it arrives, and the upload itself is never kept.
+- **Scrub rules**: the rules in force and how often each fired in the last 30 days, your own rule files and allowlist, your own secrets, and a box to try some text against the rules.
+- **History**: the sessions read. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too.
+
+**Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
+
 ## After each session, if you want that
 
 Set `DAYDREAM=hooks` and each session is read when its client says it has ended. The hook itself does no reading: it puts the log on a queue and returns, and the running app reads it from there, so a hook is never slowed down.
@@ -127,5 +138,4 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 
 ## Still to come in 7.2
 
-- The Logs page in the settings panel, with upload and an in-browser scan
 - Session logs in the tray menu
