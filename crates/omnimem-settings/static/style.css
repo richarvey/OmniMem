@@ -333,6 +333,8 @@ html.sidebar-collapsed .content {
   background: var(--accent-wash);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* On the light sidebar's wash the accent is 4.3:1, under AA for text. */
+:root[data-theme="light"] .nav-link.active { color: var(--accent-hover); }
 
 .nav-divider {
   height: 1px;
