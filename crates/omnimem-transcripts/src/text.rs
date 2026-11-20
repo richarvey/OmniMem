@@ -67,6 +67,16 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<f64> {
     Some(time.timestamp_millis() as f64 / 1000.0)
 }
 
+/// An ISO 8601 time as Unix seconds. One with no zone is taken as UTC, for
+/// want of anything in the file to say where it was written.
+pub(crate) fn parse_iso_or_utc(text: &str) -> Option<f64> {
+    parse_rfc3339(text).or_else(|| {
+        let naive =
+            chrono::NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%dT%H:%M:%S%.f").ok()?;
+        Some(naive.and_utc().timestamp_millis() as f64 / 1000.0)
+    })
+}
+
 /// A Unix time in milliseconds, as seconds.
 pub(crate) fn millis_to_secs(millis: &Value) -> Option<f64> {
     let millis = millis.as_f64()?;
@@ -111,5 +121,14 @@ mod tests {
             Some(1_795_166_042.118)
         );
         assert_eq!(parse_rfc3339("yesterday"), None);
+        assert_eq!(
+            parse_iso_or_utc("2026-10-05T10:15:02.120417+00:00"),
+            Some(1_791_195_302.12)
+        );
+        assert_eq!(
+            parse_iso_or_utc("2026-10-05T10:15:02.120417"),
+            Some(1_791_195_302.12)
+        );
+        assert_eq!(parse_iso_or_utc("2026-10-05"), None);
     }
 }

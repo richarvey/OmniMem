@@ -63,6 +63,21 @@ fn all() -> Vec<Fixture> {
             "sqlite-v2/opencode.sql",
             "opencode.db",
         ),
+        file(
+            Client::Vibe,
+            "vibe",
+            "logs/session/session_20260110_101502_8c1e5b2a.json",
+        ),
+        file(
+            Client::Vibe,
+            "vibe",
+            "logs/session/session_20261005_101502_3f9c2a7e/messages.jsonl",
+        ),
+        file(
+            Client::Vibe,
+            "vibe",
+            "logs/session/unified/d41f7a06-93be-4c15-8a2e-5b7c9d0e1f23/CURRENT",
+        ),
     ]
 }
 

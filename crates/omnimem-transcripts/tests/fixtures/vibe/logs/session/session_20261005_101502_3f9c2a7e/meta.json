@@ -1,0 +1,66 @@
+{
+  "session_id": "3f9c2a7e-51d0-4c8b-9e62-7a1b04d5c3f8",
+  "parent_session_id": null,
+  "start_time": "2026-10-05T10:15:02.120417+00:00",
+  "end_time": "2026-10-05T10:16:40.008911+00:00",
+  "git_commit": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  "git_branch": "main",
+  "environment": {
+    "working_directory": "/home/dev/projects/lock-keeper"
+  },
+  "origin_directory": "/home/dev/projects/lock-keeper",
+  "username": "dev",
+  "child_sessions": [],
+  "loops": [],
+  "title": "Fix the gate test",
+  "title_source": "auto",
+  "bumped_at": null,
+  "pinned_at": null,
+  "archived_at": null,
+  "unseen_at": null,
+  "seen_at": null,
+  "experiments": null,
+  "config": {
+    "active_model": "devstral-2"
+  },
+  "import_provenance": null,
+  "created_worktree": null,
+  "stats": {
+    "steps": 6,
+    "session_prompt_tokens": 19204,
+    "session_completion_tokens": 412,
+    "tool_calls_agreed": 4,
+    "tool_calls_rejected": 0,
+    "tool_calls_failed": 1,
+    "tool_calls_succeeded": 3,
+    "context_tokens": 4410
+  },
+  "total_messages": 16,
+  "last_message_fingerprint": "d51f81311c6b057ac090670b9615dde9a946917736f4abf362c6f37473eae5a3",
+  "tools_available": [
+    {
+      "type": "function",
+      "function": {
+        "name": "bash",
+        "description": "Run a shell command.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "agent_profile": {
+    "name": "default",
+    "overrides": {}
+  },
+  "system_prompt": {
+    "role": "system",
+    "content": "You are Vibe, a coding agent working in the terminal.",
+    "injected": false
+  }
+}

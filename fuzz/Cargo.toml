@@ -48,5 +48,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "vibe"
+path = "fuzz_targets/vibe.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

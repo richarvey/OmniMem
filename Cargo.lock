@@ -3236,6 +3236,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
  "zstd",
 ]
 
