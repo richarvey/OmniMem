@@ -43,6 +43,8 @@ finish-args:
   # GitHub Copilot's chats, which VS Code keeps.
   - --filesystem=xdg-config/Code:ro
   - '--filesystem=xdg-config/Code - Insiders:ro'
+  # Open Design's own store of its conversations.
+  - '--filesystem=xdg-config/Open Design:ro'
 modules:
   - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
 

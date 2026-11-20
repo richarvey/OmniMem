@@ -50,10 +50,13 @@ The other commands are for moving data and poking at a store: `import` (a 6.x ba
 | `omnimem-core` | Namespaces, keys, record types, validation, the licence and provenance vocabularies, the content hash, the settings overlay every crate reads through |
 | `omnimem-embed` | The ONNX engine and model resolution (local folder, Hugging Face cache, download pinned to a revision) |
 | `omnimem-store` | SQLite schema and migrations, the in-memory vector matrix, filtered exact k-NN, backup import and export, the OAuth tables |
-| `omnimem-engine` | The recall pipeline, dedup, contradictions, lifecycle, experience, projects and domains, lineage, chunking, dates, the skill compiler, scan and transfer, maintenance, enrichment |
+| `omnimem-engine` | The recall pipeline, dedup, contradictions, lifecycle, experience, projects and domains, lineage, chunking, dates, the skill compiler, scan and transfer, maintenance, enrichment, and daydream: importing session logs, the detectors and the suggestions |
 | `omnimem-llm` | The Anthropic Messages client, with retries |
 | `omnimem-mcp` | The 50 tools and their descriptions, the instructions, bearer and OAuth 2.1 auth, the Host and Origin guard |
 | `omnimem-rss` | Feed fetching and parsing, summary and digest modes, the licence gate, the scheduler |
+| `omnimem-scrub` | The scrub gate (7.2): gitleaks-format rules, the `RawText` and `CleanText` types that keep unscanned text from being printed or stored, fingerprints of secrets you name. No model, no network, no logging |
+| `omnimem-scrub-wasm` | The same gate as a `.wasm`, for the panel's in-browser scan of an upload |
+| `omnimem-transcripts` | Session logs from AI clients (7.2): one model of a session, and an adapter for each client that reads its files into it |
 | `omnimem-settings` | The settings panel's pages, rendered in-process. No HTTP routes |
 | `omnimem-app` | What the server and the desktop app share: opening the engine, running the services, the data folder, the single-instance lock |
 | `omnimem-desktop` | The tray or menu bar icon, the settings panel, start at login |

@@ -72,7 +72,7 @@ Either way the panel's **Sources** tab says how long Claude Code keeps sessions 
 
 ### In the Flatpak
 
-The Flatpak can read the folders where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, the Kiro CLI and VS Code keep their sessions, and nothing else of yours: each is read-only, and none of them is your home folder. That is enough for **Daydream now** and **Read now**.
+The Flatpak can read the folders where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, the Kiro CLI, Open Design and VS Code keep their sessions, and nothing else of yours: each is read-only, and none of them is your home folder. That is enough for **Daydream now** and **Read now**.
 
 It isn't enough for **Read after each session**, which the Flatpak's menu doesn't offer: a client running outside the sandbox can't start the OmniMem inside it, so no hook can report in. Nor can it change Claude Code's settings, so there is no offer to keep sessions longer. If your client keeps its sessions somewhere else (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`), the sandbox can't see them: upload them on the panel's Session logs page, or give the app access yourself with `flatpak override --user --filesystem=/that/folder:ro com.squarecows.OmniMem`.
 
@@ -163,11 +163,12 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 | GitHub Copilot | VS Code's `chatSessions`, stable and Insiders, and an exported chat | Not yet. Built from VS Code's source |
 | Kiro | The CLI's `data.sqlite3`. Not the IDE's history, which has no published format | Not yet. Built from the Amazon Q CLI's source |
 | Cursor | Transcripts in `~/.cursor/projects`. No tool results: Cursor doesn't record them there | Not yet, and the least certain: Cursor publishes no format |
-| claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo, Open Design | The agent reports the session itself, with the `submit_session_log` tool. Each guide has the lines to give it | n/a |
+| Open Design | Its own `app.sqlite`, for conversations answered by an agent OmniMem doesn't already read; and a project's `.transcript.jsonl` | Not yet. Built from Open Design's source |
+| claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo | The agent reports the session itself, with the `submit_session_log` tool. Each guide has the lines to give it | n/a |
 
 A database is always opened read-only, and nothing is written to it or beside it. Reading a claude.ai or Le Chat account export isn't built yet.
 
-"Not yet" means what it says: those six adapters pass their own tests against files made from each client's source, and none has read a real session. If one reads yours wrongly, or not at all, please open an issue.
+"Not yet" means what it says: those seven adapters pass their own tests against files made from each client's source, and none has read a real session. If one reads yours wrongly, or not at all, please open an issue.
 
 ## Still to come in 7.2
 

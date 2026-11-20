@@ -480,7 +480,10 @@ impl Adapter for Kiro {
         if head.starts_with(sqlite::MAGIC) {
             // The schema is kept as the text that made it.
             let look = head.get(..DETECT_BYTES).unwrap_or(head);
-            let table = contains(look, b"CREATE TABLE conversations");
+            // A `messages` table beside it is another program's store with
+            // a table of the same name: Open Design's has both.
+            let table = contains(look, b"CREATE TABLE conversations")
+                && !contains(look, b"CREATE TABLE messages");
             let named = file_name(input.name) == "data.sqlite3";
             return match (table, named) {
                 (true, _) => 90,

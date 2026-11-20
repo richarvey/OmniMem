@@ -62,3 +62,41 @@ fn the_settings_files_parse_to_what_they_show() {
     assert_eq!(get("MCP_PORT"), Some("8765"));
     assert_eq!(values.len(), 4, "{values:?}");
 }
+
+/// The names of the fuzz targets, from `fuzz/Cargo.toml`'s `[[bin]]` tables.
+fn fuzz_targets() -> Vec<String> {
+    let manifest = repo_file("fuzz/Cargo.toml");
+    let mut names: Vec<String> = manifest
+        .split("[[bin]]")
+        .skip(1)
+        .filter_map(|table| {
+            table
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("name = "))
+                .map(|name| name.trim_matches('"').to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_nightly_job_fuzzes_every_target_there_is() {
+    let workflow = repo_file(".forgejo/workflows/fuzz.yml");
+    let line = workflow
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("target: ["))
+        .expect("the workflow's matrix of targets");
+    let mut listed: Vec<String> = line
+        .trim_end_matches(']')
+        .split(',')
+        .map(|name| name.trim().to_owned())
+        .collect();
+    listed.sort();
+    let targets = fuzz_targets();
+    assert!(targets.len() >= 8, "found only {targets:?}");
+    assert_eq!(
+        listed, targets,
+        "a fuzz target the nightly job doesn't run, or one it runs that isn't there"
+    );
+}

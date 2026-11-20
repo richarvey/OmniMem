@@ -1,0 +1,52 @@
+name: Nightly fuzzing
+
+# The scrub gate and every transcript parser, an hour each, every night:
+# they are what reads text OmniMem didn't write. Beside the build, never in
+# it, so a crash found at night doesn't hold up a package; it fails this run
+# and leaves the input that did it as an artifact.
+#
+# Forgejo runs a schedule from the default branch's copy of this file, so
+# the nightly run starts once this is on main. Until then, and for a branch,
+# it is run by hand (workflow_dispatch), or on a machine with Docker:
+# scripts/fuzz-nightly.sh.
+
+on:
+  schedule:
+    # 01:17 UTC, when nothing else is building.
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz each target, in seconds
+        default: "3600"
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    # Either Linux runner. Two at a time, so a night's nine hours of
+    # fuzzing take under five and a runner is never tied up alone.
+    runs-on: linux
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        # Every [[bin]] in fuzz/Cargo.toml; a test in crates/omnimem checks
+        # the two lists are the same.
+        target: [scrub, claude_code, codex, opencode, vibe, copilot, cursor, kiro, open_design]
+    env:
+      # The AWS runner is behind DNS64; see build.yml.
+      NODE_OPTIONS: --dns-result-order=ipv4first
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fuzz
+        run: scripts/fuzz-nightly.sh "${{ inputs.seconds || '3600' }}" "${{ matrix.target }}"
+
+      - name: Keep what crashed it
+        # Raw fuzzer bytes, never anyone's transcript.
+        if: failure()
+        uses: actions/upload-artifact@v3
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/

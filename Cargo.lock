@@ -3098,6 +3098,7 @@ dependencies = [
  "omnimem-store",
  "omnimem-transcripts",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3106,6 +3107,7 @@ dependencies = [
  "similar",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "ulid",
  "zip",
 ]

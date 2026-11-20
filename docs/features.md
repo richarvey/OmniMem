@@ -164,6 +164,10 @@ Every recall hit carries its `trust`, so an agent can see why something ranked l
 
 Provenance still says who stated a memory and is never scored on. Trust says whether it's believed.
 
+## Daydream
+
+Since 7.2 OmniMem can also learn from the session logs your AI clients keep, when you ask it to. Every log goes through a scrub gate that takes out passwords and keys before anything is stored, what is kept is an index and not the conversation, and what it finds (a command that failed session after session, a correction you keep making, an approach that was given up) arrives as a `candidate` under **Unconfirmed**, marked as daydream's, for you to confirm or reject like any other. A suggested dead end doesn't warn anyone until you accept it. [Daydream](daydream.md) has the whole of it.
+
 ## When it was true
 
 Since 7.0.11 a memory also says when it was true (`valid_from` and `valid_to`) and when OmniMem believed it (`created_at` and `retired_at`), so "where did Sam live last March" and "what did we think last March" are different questions with different answers. Recall takes `valid_at` and `known_at` to ask them, and a memory that has stopped being true ranks lower and says so. See [bi-temporal memory](bitemporal.md).

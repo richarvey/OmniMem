@@ -26,3 +26,9 @@ thiserror.workspace = true
 tracing.workspace = true
 ulid.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+# The canary test builds the SQLite fixtures, reads every value back out of
+# the store's file, and captures what is logged.
+rusqlite.workspace = true
+tracing-subscriber.workspace = true

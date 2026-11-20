@@ -93,6 +93,7 @@ It isn't a key-value store with an MCP wrapper. OmniMem tries to behave the way 
 - **[The skill compiler](docs/skill-compiler.md)**: turns reinforced lessons and dead ends into loadable skills, behind a propose-and-accept gate so a one-off opinion can't quietly become policy.
 - **[Auto-maintenance](docs/features.md#automatic-maintenance)**: duplicates archived, contradictions flagged, expired articles tidied, all in the background.
 - **[Licence and provenance](docs/memory-types.md#common-fields)**: every memory records whether it can be redistributed and who's speaking (you, the agent, or a source it retrieved), so a later session can tell evidence from inference.
+- **[Daydream](docs/daydream.md)** (from 7.2): your agents' session logs already say what kept going wrong, and mostly nobody reads them. OmniMem reads them when you ask, takes passwords and keys out before anything is kept, and suggests what looks worth remembering: the command that failed in three sessions running, the correction you keep having to make. It keeps an index, not the conversation, and nothing it suggests is believed until you accept it.
 - **[Trust](docs/features.md#trust)**: whether OmniMem believes a memory, not just whether it shows it. A fact it extracted for itself waits for you to confirm it, one side of a confirmed contradiction is marked disputed, a memory a newer one replaced folds into it, and one you've judged wrong never comes back. Only you can confirm or reject, in the settings panel or the terminal, never an agent.
 
 The ranking behind every recall:
@@ -198,6 +199,7 @@ The tools, the vectors and your compiled skills behave as they did, so nothing n
 | [Configuration](docs/configuration.md) | Every setting, for the desktop app and headless installs |
 | [Features in depth](docs/features.md) | Lifecycle, graveyard, experience scoring, dedup, contradictions, briefing |
 | [The skill compiler](docs/skill-compiler.md) | Compiling experience into loadable skills |
+| [Daydream](docs/daydream.md) | Learning from your agents' session logs, behind a scrub gate |
 | [MCP tool reference](docs/mcp-tools.md) | All 50 tools |
 | [RSS and knowledge](docs/rss-knowledge.md) | Passive knowledge ingestion and promotion |
 | [Multiple machines](docs/remote-access.md) | Reverse proxies, OAuth 2.1 for claude.ai, troubleshooting |

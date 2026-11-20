@@ -251,7 +251,7 @@ pub struct LogsMenu {
 }
 
 /// The clients a submenu is made for: the ones an adapter reads.
-const SOURCES: [Source; 7] = [
+const SOURCES: [Source; 8] = [
     Source::ClaudeCode,
     Source::Codex,
     Source::Copilot,
@@ -259,6 +259,7 @@ const SOURCES: [Source; 7] = [
     Source::Kiro,
     Source::Vibe,
     Source::OpenCode,
+    Source::OpenDesign,
 ];
 
 impl LogsMenu {

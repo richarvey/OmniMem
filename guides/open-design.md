@@ -125,7 +125,20 @@ Because it's a public client, OmniMem neither issues nor asks for a `client_secr
 
 ## Session logs
 
-From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). Open Design keeps its chats in a database of its own, which OmniMem doesn't read yet. So the agent sends the session itself, with the `submit_session_log` tool. Add this to the instructions you give your Open Design agent:
+From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it ([daydream](../docs/daydream.md)). There are two ways, and which one depends on where OmniMem runs.
+
+**OmniMem on the same machine as Open Design** (the desktop app, say): Open Design keeps its conversations in a database of its own, `app.sqlite` in its data folder, and OmniMem reads it there, read-only, writing nothing to it or beside it.
+
+```bash
+omnimem logs scan --client open-design "$HOME/.config/Open Design/namespaces/default/data"   # a dry run
+omnimem logs import --client open-design                                                    # read them
+```
+
+Two things to know. Open Design drives other agents for you (Claude Code, Codex, OpenCode and more), and those keep their own logs, which say more: exit codes, whole output. So a conversation answered by one of the agents OmniMem already reads is left to that agent's own log, and only the rest are read from Open Design's database, its bundled agent's among them. And the adapter is built from Open Design's source and hasn't been checked against a real install yet, including where the data folder is: if it reads your sessions wrongly, or not at all, please open an issue.
+
+A project's `.transcript.jsonl`, which Open Design writes when you finalise or hand off a design, can be uploaded on the settings panel's Session logs page instead.
+
+**OmniMem on another machine** (a server Open Design reaches over HTTPS): it can't see Open Design's files, so the agent sends the session itself, with the `submit_session_log` tool. Add this to the instructions you give your Open Design agent:
 
 ```
 At the end of a session, or when I ask, call OmniMem's submit_session_log with
@@ -134,7 +147,7 @@ you did, each tool you used with its input and whether it worked. Keep
 remembering decisions with remember() as you go; this is as well, not instead.
 ```
 
-OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
+Either way OmniMem takes the secrets out before anything is stored and keeps an index of the session, not the conversation. A session the agent reported is treated as its own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
 
 ## OAuth and access tokens together
 

@@ -76,5 +76,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "open_design"
+path = "fuzz_targets/open_design.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

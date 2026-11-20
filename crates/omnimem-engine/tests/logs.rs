@@ -562,7 +562,7 @@ fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
 fn claude_codes_retention_is_read_from_its_settings_and_nowhere_else() {
     use omnimem_engine::logs::{claude_code_cleanup_days, claude_code_settings_path};
     use omnimem_transcripts::Env;
-    let dir = scratch("retention");
+    let dir = scratch("claude-code-keeps");
     assert_eq!(
         claude_code_settings_path(&Env::new("/home/dev", &[])).unwrap(),
         std::path::Path::new("/home/dev/.claude/settings.json")

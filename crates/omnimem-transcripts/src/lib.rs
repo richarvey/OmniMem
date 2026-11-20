@@ -23,6 +23,7 @@ mod cursor;
 mod jsonl;
 mod kiro;
 mod model;
+mod open_design;
 mod opencode;
 mod patch;
 mod report;
@@ -42,6 +43,7 @@ pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
 };
+pub use open_design::OpenDesign;
 pub use opencode::OpenCode;
 pub use report::{MAX_REPORTED_TURNS, from_report, kind_from_name};
 pub use scrub::{INPUT_SUMMARY_CHARS, OUTPUT_EXCERPT_CHARS, scrub};
@@ -65,6 +67,7 @@ pub fn adapters() -> Vec<&'static dyn Adapter> {
         &Copilot,
         &Cursor,
         &Kiro,
+        &OpenDesign,
     ]
 }
 
