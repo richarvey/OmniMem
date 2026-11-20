@@ -65,6 +65,9 @@ pub enum ParseError {
     TooLarge(u64),
     #[error("the file couldn't be opened or read")]
     Unreadable,
+    /// Its owner is writing to it, and reading now could get in the way.
+    #[error("the program that owns this file is writing to it just now; it will be read next time")]
+    Busy,
 }
 
 /// How sure an adapter is that a file is its own, out of 100.
@@ -162,6 +165,15 @@ impl Env {
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
         }
+    }
+
+    /// With one more variable, over whatever the environment had for it: how
+    /// a setting of OmniMem's own reaches an adapter.
+    #[must_use]
+    pub fn with(mut self, name: &str, value: &str) -> Self {
+        self.vars.retain(|(known, _)| known != name);
+        self.vars.push((name.to_owned(), value.to_owned()));
+        self
     }
 
     pub fn var(&self, name: &str) -> Option<&str> {

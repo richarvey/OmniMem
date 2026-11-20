@@ -72,18 +72,61 @@ pub(crate) fn open(path: &Path) -> Result<Connection, ParseError> {
     }
     let mut log = path.as_os_str().to_owned();
     log.push("-wal");
+    connect(path, !Path::new(&log).exists())
+}
+
+/// Open a database whose owner keeps it open and writes to it all day,
+/// such that the owner is never made to wait and nothing is made beside it.
+///
+/// In WAL mode a reader doesn't block a writer, and the newest of the
+/// owner's writes are in the `-wal` it already has, so the file is read
+/// through that; without both the `-wal` and its `-shm` there (the owner
+/// has closed it) it is read as it stands. In rollback-journal mode a
+/// reader's lock CAN block the owner's commit, so the file is only ever
+/// opened as immutable, which takes no lock, and not at all while a
+/// `-journal` says a write is under way: [`ParseError::Busy`], and the
+/// caller reads it another time.
+pub(crate) fn open_beside_its_writer(path: &Path) -> Result<Connection, ParseError> {
+    use std::io::Read as _;
+    let mut header = [0u8; 20];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|_| ParseError::Unreadable)?;
+    if &header[..16] != MAGIC {
+        return Err(ParseError::Unreadable);
+    }
+    // Bytes 18 and 19 are the file format's write and read versions: 2 is
+    // WAL, 1 is a rollback journal.
+    let wal_mode = header[18] == 2 && header[19] == 2;
+    let beside = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        Path::new(&name).exists()
+    };
+    match (wal_mode, beside("-wal"), beside("-shm"), beside("-journal")) {
+        (true, true, true, _) => connect(path, false),
+        // A log with no index beside it: opening would make one.
+        (true, true, false, _) => Err(ParseError::Busy),
+        (false, _, _, true) => Err(ParseError::Busy),
+        _ => connect(path, true),
+    }
+}
+
+/// A read-only connection, immutable (no locks, no other file looked at or
+/// made) or ordinary.
+fn connect(path: &Path, immutable: bool) -> Result<Connection, ParseError> {
     let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     // A path that isn't text can't be written as a URI, and without one
     // there is no opening it as immutable: not opened at all, sooner than
     // opened in the way that can leave files beside it.
     let uri = uri_path(path).ok_or(ParseError::Unreadable)?;
-    let conn = if Path::new(&log).exists() {
-        Connection::open_with_flags(path, read_only)
-    } else {
+    let conn = if immutable {
         Connection::open_with_flags(
             format!("file:{uri}?immutable=1"),
             read_only | OpenFlags::SQLITE_OPEN_URI,
         )
+    } else {
+        Connection::open_with_flags(path, read_only)
     }
     .map_err(|_| ParseError::Unreadable)?;
     let _ = conn.busy_timeout(Duration::from_secs(2));

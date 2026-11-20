@@ -32,8 +32,10 @@ finish-args:
   # folder, which is also where it keeps its credentials
   # (~/.claude/.credentials.json, ~/.codex/auth.json, OpenCode's auth.json),
   # and never the home folder. A path that isn't there is simply not
-  # mounted. The xdg ones also appear under the app's own data and config
-  # folders, which is where the adapters look for them inside the sandbox.
+  # mounted. Each appears in the sandbox where it is on the machine, not
+  # under the app's own data and config folders (which is where XDG_DATA_HOME
+  # and XDG_CONFIG_HOME point in here), so OmniMem looks for another
+  # program's files under the machine's folders when it runs as a Flatpak.
   # A database is named with the two files SQLite keeps beside it while its
   # owner is running.
   #

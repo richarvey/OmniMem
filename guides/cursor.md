@@ -93,7 +93,26 @@ That adds one `stop` hook and leaves any others in the file alone. It hands the 
 
 Without the hook, read them when you like: `omnimem logs import --client cursor` reads the transcripts under `~/.cursor/projects`.
 
-Two things to know. Cursor's transcript holds what the agent was asked to run but not what came back, so OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
+### Cursor's own chat store, if you want what the transcripts leave out
+
+Cursor's transcript holds what the agent was asked to run but not what came back. What came back (a command's output, its exit code, whether it failed) is in Cursor's own store, `state.vscdb` in its `User/globalStorage` folder. OmniMem leaves that file alone unless you ask:
+
+```bash
+DAYDREAM_CURSOR_STORE=on
+```
+
+With it on, `omnimem logs import --client cursor` (and **Read now**, and **Daydream now**) read the store as well. A conversation that is in both is recorded once, from the store.
+
+Why it is off by default, and what OmniMem does about each reason:
+
+- **Cursor has the file open and is writing to it all day.** OmniMem only ever reads it, and never in a way that can make Cursor wait. In WAL mode, which current Cursor uses, a reader can't block a writer and OmniMem reads through the log Cursor already has. In the older journal mode a reader's lock can fail one of Cursor's writes, so there OmniMem takes no lock at all, and doesn't open the file while a write is under way: it says the store is busy and reads it next time. It never creates a file beside Cursor's.
+- **The file is large.** Tens of gigabytes is not unusual. OmniMem reads by key and takes the 400 most recently changed conversations in a pass, so the cost is those conversations and not the file.
+- **It holds more than conversations**: Cursor's sign-in, whole files, everything sent to the model. OmniMem reads the conversation rows only, and of a message only who said it, the words, the tool, what it was asked and, for a terminal command, what it printed. A file that was read or edited is known by its path, never its contents. Everything goes through the scrub gate as usual.
+- **Cursor doesn't publish the layout, and changes it.** The reader is built from the source of some thirty open-source tools that read this file on real installs, most updated in the last two months, and uses only what several agree on. It hasn't been checked against a real install. A conversation in a layout none of them describes is skipped, and if every conversation is, OmniMem reads none and says so. Expect that after a Cursor update, until OmniMem catches up.
+
+The Flatpak can't see this file, on purpose: it holds Cursor's sign-in. To use it there, grant it yourself with `flatpak override --user --filesystem=xdg-config/Cursor/User/globalStorage:ro com.squarecows.OmniMem`.
+
+Two things to know about the transcripts. Cursor's transcript holds what the agent was asked to run but not what came back, so without the store OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
 
 ## Known quirks
 

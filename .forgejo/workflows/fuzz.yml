@@ -23,8 +23,8 @@ on:
 jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
-    # Either Linux runner. Two at a time, so a night's nine hours of
-    # fuzzing take under five and a runner is never tied up alone.
+    # Either Linux runner. Two at a time, so a night's ten hours of
+    # fuzzing take five and a runner is never tied up alone.
     runs-on: linux
     timeout-minutes: 100
     strategy:
@@ -33,7 +33,7 @@ jobs:
       matrix:
         # Every [[bin]] in fuzz/Cargo.toml; a test in crates/omnimem checks
         # the two lists are the same.
-        target: [scrub, claude_code, codex, opencode, vibe, copilot, cursor, kiro, open_design]
+        target: [scrub, claude_code, codex, opencode, vibe, copilot, cursor, cursor_store, kiro, open_design]
     env:
       # The AWS runner is behind DNS64; see build.yml.
       NODE_OPTIONS: --dns-result-order=ipv4first

@@ -106,8 +106,9 @@ docker run --rm --privileged \
             # them. Made-up ones are planted where four clients keep theirs:
             # a folder under the home folder (Claude Code), a file under it
             # (its settings), a folder under the data folder (OpenCode) and
-            # a file under that (the Kiro CLI database), the last two seen
-            # by the sandbox under its own data folder. Each planted folder
+            # a file under that (the Kiro CLI database). The data folder is
+            # the machine's: inside the sandbox XDG_DATA_HOME is the app's
+            # own, and OmniMem has to look past it. Each planted folder
             # holds a marker, so one left by a run that was killed is known
             # as this test and cleared, and anything else is left alone.
             fixtures=crates/omnimem-transcripts/tests/fixtures
@@ -149,7 +150,7 @@ docker run --rm --privileged \
             probe=\$(flatpak run --command=sh \"\$app\" -c \"
                 touch \$HOME/.claude/projects/written 2>/dev/null && echo wrote-projects
                 cat \$HOME/.claude/.credentials.json 2>/dev/null && echo read-claude-credentials
-                cat \$HOME/.local/share/opencode/auth.json \$HOME/.var/app/\$app/data/opencode/auth.json 2>/dev/null && echo read-opencode-credentials
+                cat \$HOME/.local/share/opencode/auth.json 2>/dev/null && echo read-opencode-credentials
                 echo probed\")
             if [ \"\$probe\" != probed ] || [ -e \"\$HOME/.claude/projects/written\" ]; then
                 echo \"the sandbox reaches more than the session logs: \$probe\" >&2

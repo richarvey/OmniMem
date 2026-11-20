@@ -404,6 +404,56 @@ fn is_text_form(head: &[u8]) -> bool {
         && (contains(head, b"\nA:") || contains(head, b"<user_query>"))
 }
 
+/// The setting that says Cursor's own store may be read, as the engine
+/// hands it on.
+pub const STORE_SETTING: &str = "DAYDREAM_CURSOR_STORE";
+
+fn store_wanted(env: &Env) -> bool {
+    env.var(STORE_SETTING).is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "on" | "true" | "1" | "yes"
+        )
+    })
+}
+
+/// The operating systems Cursor's user folder differs on.
+#[derive(Clone, Copy)]
+enum Os {
+    Linux,
+    Mac,
+    Windows,
+}
+
+impl Os {
+    fn here() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// Where Cursor keeps its global store: `User/globalStorage` in its user
+/// folder, which is where VS Code's is with Cursor's name.
+fn store_folder(env: &Env, os: Os) -> Option<PathBuf> {
+    let app_data = match os {
+        Os::Linux => match env.var("XDG_CONFIG_HOME") {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => env.home_join(".config"),
+        },
+        Os::Mac => env.home_join("Library/Application Support"),
+        Os::Windows => match env.var("APPDATA") {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None => env.home_join("AppData/Roaming"),
+        },
+    };
+    app_data.map(|data| data.join("Cursor/User/globalStorage"))
+}
+
 impl Adapter for Cursor {
     fn client(&self) -> Client {
         Client::Cursor
@@ -414,6 +464,14 @@ impl Adapter for Cursor {
     }
 
     fn detect(&self, input: &Input<'_>) -> Confidence {
+        // Its own store, by the table no other program's has.
+        if input.head.starts_with(crate::sqlite::MAGIC) {
+            return if crate::text::contains(input.head, b"cursorDiskKV") {
+                90
+            } else {
+                0
+            };
+        }
         let placed = input
             .name
             .split(['/', '\\'])
@@ -433,6 +491,12 @@ impl Adapter for Cursor {
     }
 
     fn parse(&self, input: &Input<'_>) -> Result<Parsed, ParseError> {
+        if input.bytes.starts_with(crate::sqlite::MAGIC) {
+            return Err(ParseError::Unsupported(
+                "Cursor's store is read from where Cursor keeps it, and can't be read from an upload"
+                    .to_owned(),
+            ));
+        }
         let mut read = Read::default();
         let mut skipped = 0;
         if is_text_form(input.bytes) {
@@ -475,10 +539,38 @@ impl Adapter for Cursor {
     }
 
     fn roots(&self, env: &Env) -> Vec<PathBuf> {
-        env.home_join(".cursor/projects").into_iter().collect()
+        let mut roots: Vec<PathBuf> = env.home_join(".cursor/projects").into_iter().collect();
+        // Its own store as well, only when a person has asked for it.
+        if store_wanted(env) {
+            roots.extend(store_folder(env, Os::here()));
+        }
+        roots
+    }
+
+    fn parse_path(&self, path: &Path, _env: &Env) -> Result<Parsed, ParseError> {
+        // The store by its first bytes, whatever it is called.
+        let mut magic = [0u8; 16];
+        let is_db = std::fs::File::open(path)
+            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+            .is_ok()
+            && &magic == crate::sqlite::MAGIC;
+        if is_db {
+            return crate::cursor_store::read(path);
+        }
+        let bytes = crate::adapter::read_file(path)?;
+        self.parse(&Input::whole(&path.to_string_lossy(), &bytes))
     }
 
     fn files(&self, root: &Path) -> Vec<PathBuf> {
+        // Cursor's own store, when that is the folder asked about.
+        if root.file_name().and_then(|name| name.to_str()) == Some("globalStorage") {
+            let store = root.join(crate::cursor_store::FILE_NAME);
+            return if store.is_file() {
+                vec![store]
+            } else {
+                Vec::new()
+            };
+        }
         files_under(root, 4, &|path| {
             if !matches!(
                 path.extension().and_then(|e| e.to_str()),

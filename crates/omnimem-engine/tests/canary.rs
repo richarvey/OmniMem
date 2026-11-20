@@ -249,6 +249,16 @@ fn nothing_planted_in_any_fixture_is_anywhere_omnimem_writes_or_sends() {
             ),
         ),
         (Client::OpenDesign, f.join("open-design/transcript.jsonl")),
+        // Cursor's own store, which also holds things that are never read.
+        (
+            Client::Cursor,
+            database(
+                &dir,
+                "globalStorage",
+                "state.vscdb",
+                &f.join("cursor/store/state.sql"),
+            ),
+        ),
     ];
     // The fixtures do hold them: a canary that isn't there proves nothing.
     for client in [
@@ -403,6 +413,12 @@ fn nothing_planted_in_any_fixture_is_anywhere_omnimem_writes_or_sends() {
     assert!(
         values.contains("[redacted:"),
         "no scrubbed text was kept, so this proves little"
+    );
+    // Cursor's store holds its sign-in token, file contents and what was
+    // sent to the model beside the conversations: none of it is read.
+    assert!(
+        !values.contains("never-read"),
+        "something beside the conversations was read"
     );
     assert!(
         values.contains("station files first"),

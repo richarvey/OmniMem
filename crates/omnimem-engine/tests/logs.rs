@@ -447,6 +447,41 @@ fn claude_home(dir: &std::path::Path) -> omnimem_transcripts::Env {
 }
 
 #[test]
+fn inside_a_flatpak_other_programs_data_is_looked_for_where_it_really_is() {
+    use omnimem_engine::logs::outside_the_sandbox;
+    use omnimem_transcripts::{Adapter, Env, OpenCode};
+    let sandbox = [
+        ("FLATPAK_ID", "com.squarecows.OmniMem"),
+        (
+            "XDG_DATA_HOME",
+            "/home/dev/.var/app/com.squarecows.OmniMem/data",
+        ),
+        (
+            "XDG_CONFIG_HOME",
+            "/home/dev/.var/app/com.squarecows.OmniMem/config",
+        ),
+    ];
+    // The app's own data folder is not where OpenCode keeps anything.
+    let inside = outside_the_sandbox(Env::new("/home/dev", &sandbox));
+    assert_eq!(inside.var("XDG_DATA_HOME"), Some("/home/dev/.local/share"));
+    assert_eq!(inside.var("XDG_CONFIG_HOME"), Some("/home/dev/.config"));
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            OpenCode.roots(&inside)[0],
+            std::path::Path::new("/home/dev/.local/share/opencode")
+        );
+    }
+    // Where the machine has them somewhere else, Flatpak says where.
+    let mut moved = sandbox.to_vec();
+    moved.push(("HOST_XDG_DATA_HOME", "/srv/data"));
+    let inside = outside_the_sandbox(Env::new("/home/dev", &moved));
+    assert_eq!(inside.var("XDG_DATA_HOME"), Some("/srv/data"));
+    // Outside a Flatpak nothing is changed.
+    let plain = outside_the_sandbox(Env::new("/home/dev", &[("XDG_DATA_HOME", "/data")]));
+    assert_eq!(plain.var("XDG_DATA_HOME"), Some("/data"));
+}
+
+#[test]
 fn a_hook_can_only_queue_a_file_in_its_clients_own_folder() {
     let dir = scratch("queue-where");
     let env = claude_home(&dir);

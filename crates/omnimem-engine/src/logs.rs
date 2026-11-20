@@ -216,6 +216,48 @@ pub struct LogRoot {
     pub last_import_at: Option<f64>,
 }
 
+/// The environment the adapters look for logs in: the process's own, and
+/// the one setting of OmniMem's that says where to look. It is read here,
+/// through the settings overlay, since an adapter knows nothing of OmniMem's
+/// settings.
+fn log_env() -> Env {
+    let env = outside_the_sandbox(Env::from_process());
+    match omnimem_core::env::var(omnimem_transcripts::CURSOR_STORE_SETTING) {
+        Some(value) => env.with(omnimem_transcripts::CURSOR_STORE_SETTING, &value),
+        None => env,
+    }
+}
+
+/// Inside a Flatpak, `XDG_DATA_HOME` and `XDG_CONFIG_HOME` are the app's
+/// own private folders, and another program's data is not under them: the
+/// paths the Flatpak is allowed to read are where they are on the machine.
+/// So there the adapters are told the machine's folders, which Flatpak
+/// passes on as `HOST_XDG_*` when it has them, and which are otherwise
+/// where they always are under the home folder.
+pub fn outside_the_sandbox(env: Env) -> Env {
+    if !env.var("FLATPAK_ID").is_some_and(|id| !id.is_empty()) {
+        return env;
+    }
+    let mut env = env;
+    for (name, host, usual) in [
+        ("XDG_DATA_HOME", "HOST_XDG_DATA_HOME", ".local/share"),
+        ("XDG_CONFIG_HOME", "HOST_XDG_CONFIG_HOME", ".config"),
+    ] {
+        let folder = env
+            .var(host)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                env.home_join(usual)
+                    .map(|dir| dir.to_string_lossy().into_owned())
+            });
+        if let Some(folder) = folder {
+            env = env.with(name, &folder);
+        }
+    }
+    env
+}
+
 /// The clients a person has said not to read after each session: a kv hash,
 /// client id to "1". Not there, a client is read whenever `DAYDREAM=hooks`
 /// and `DAYDREAM_SOURCES` allow.
@@ -398,7 +440,7 @@ fn content_hash(session: &Session) -> String {
 /// writing nothing: no store is opened, no session recorded.
 pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogScan {
     let mut scan = LogScan::default();
-    let env = Env::from_process();
+    let env = log_env();
     for (file, client) in files_at(path, client) {
         let name = file.to_string_lossy().into_owned();
         let mut fail = |message: String| {
@@ -415,10 +457,6 @@ pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogSca
                 continue;
             }
         };
-        if size > MAX_LOG_BYTES {
-            fail(format!("is too large to be a session log ({size} bytes)"));
-            continue;
-        }
         let adapter = match adapter_at(&file, &name, client) {
             Ok(adapter) => adapter,
             Err(message) => {
@@ -426,6 +464,11 @@ pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogSca
                 continue;
             }
         };
+        // A database is read a row at a time, by its adapter's own limits.
+        if adapter.append_only() && size > MAX_LOG_BYTES {
+            fail(format!("is too large to be a session log ({size} bytes)"));
+            continue;
+        }
         let parsed = match adapter.parse_path(&file, &env) {
             Ok(parsed) => parsed,
             Err(e) => {
@@ -503,7 +546,7 @@ impl Engine {
         let Some(adapter) = adapter_for(client) else {
             return Ok(false);
         };
-        for root in adapter.roots(&Env::from_process()) {
+        for root in adapter.roots(&log_env()) {
             if path.starts_with(&root)
                 && self
                     .store
@@ -547,6 +590,20 @@ impl Engine {
         let existing = self
             .store
             .transcript_session_lookup(client, session.id.as_str())?;
+        // Cursor keeps a conversation twice, under one id: in a transcript
+        // file, and in its own store, which also has what each command
+        // printed and whether it failed. Once the store's account is
+        // recorded, the transcript's doesn't replace it.
+        let from_store = |path: &str| path.ends_with("state.vscdb");
+        if session.client == Client::Cursor
+            && existing
+                .as_ref()
+                .is_some_and(|e| from_store(&e.source_path))
+            && !from_store(&session.source.path)
+        {
+            out.sessions_unchanged += 1;
+            return Ok(());
+        }
         let append = carried_on && existing.is_some();
         let base = if append {
             existing.as_ref().map_or(0, |e| e.turn_count)
@@ -872,7 +929,7 @@ impl Engine {
         })?;
         let gate = self.scrub_gate()?;
         let lexicon = Lexicon::from_env();
-        let env = Env::from_process();
+        let env = log_env();
         let options = ImportOptions {
             client: Some(client),
             ..*options
@@ -958,15 +1015,17 @@ impl Engine {
             return Err("isn't a file or a folder".to_owned());
         }
         let size = if meta.is_file() { meta.len() } else { 0 };
-        if size > MAX_LOG_BYTES {
-            return Err(format!("is too large to be a session log ({size} bytes)"));
-        }
         let adapter = adapter_at(path, shown, options.client)?;
         let client = adapter.client();
         // A session that isn't one append-only file (a database, a folder, a
-        // log rewritten whole) is read by its adapter, all of it.
+        // log rewritten whole) is read by its adapter, all of it. The adapter
+        // has its own limits: a database is read a row at a time and can be
+        // far larger than anything read whole.
         if !adapter.append_only() || !meta.is_file() {
             return self.import_whole(adapter, path, shown, &meta, options, gate, lexicon, out);
+        }
+        if size > MAX_LOG_BYTES {
+            return Err(format!("is too large to be a session log ({size} bytes)"));
         }
         let modified = meta.modified().ok();
         let settled = options.settled
@@ -1091,7 +1150,7 @@ impl Engine {
             }
         }
         let parsed = adapter
-            .parse_path(path, &Env::from_process())
+            .parse_path(path, &log_env())
             .map_err(|e| e.to_string())?;
         out.files += 1;
         out.bytes_read += size;
@@ -1155,7 +1214,7 @@ impl Engine {
         path: Option<&str>,
         project: Option<&str>,
     ) -> Result<bool> {
-        self.enqueue_session_log_in(&Env::from_process(), client, path, project)
+        self.enqueue_session_log_in(&log_env(), client, path, project)
     }
 
     /// [`Engine::enqueue_session_log`], with the environment the client's
@@ -1224,7 +1283,7 @@ fn sources_from(
     off: Option<&omnimem_store::Fields>,
     allowed: &dyn Fn(Client) -> bool,
 ) -> Vec<LogSource> {
-    let env = Env::from_process();
+    let env = log_env();
     Client::ALL
         .into_iter()
         .map(|client| {

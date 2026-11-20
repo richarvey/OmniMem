@@ -490,6 +490,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Leave empty for every client OmniMem finds. Or name the ones to read, separated by commas: claude-code, codex, cursor, copilot, kiro, vibe, opencode.",
             ),
             setting(
+                "DAYDREAM_CURSOR_STORE",
+                "Read Cursor's own chat store",
+                Kind::Choice(&["off", "on"]),
+                "off",
+                "Off by default. Cursor's transcript files say what its agent ran but not what came back. Its own store (state.vscdb) has the rest: output, exit codes, whether a command failed. On reads that too, read-only, and never while it could get in the way of Cursor writing to it. It is Cursor's private file in a layout Cursor doesn't publish, so OmniMem reads only the layouts it knows and refuses any other.",
+            ),
+            setting(
                 "DAYDREAM_MIN_SESSIONS",
                 "Sessions before something is suggested",
                 Kind::Integer,

@@ -77,6 +77,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cursor_store"
+path = "fuzz_targets/cursor_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "open_design"
 path = "fuzz_targets/open_design.rs"
 test = false

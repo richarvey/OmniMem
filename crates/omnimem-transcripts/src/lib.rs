@@ -20,6 +20,7 @@ mod claude_code;
 mod codex;
 mod copilot;
 mod cursor;
+mod cursor_store;
 mod jsonl;
 mod kiro;
 mod model;
@@ -37,7 +38,7 @@ pub use classify::{GUARD_MARKERS, error_class};
 pub use claude_code::ClaudeCode;
 pub use codex::Codex;
 pub use copilot::Copilot;
-pub use cursor::Cursor;
+pub use cursor::{Cursor, STORE_SETTING as CURSOR_STORE_SETTING};
 pub use kiro::Kiro;
 pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
@@ -53,6 +54,7 @@ pub use vibe::Vibe;
 /// row's JSON: it can't make a database, and these are where the parsing is.
 #[doc(hidden)]
 pub mod fuzzing {
+    pub use crate::cursor_store::from_lines as cursor_store_bubbles;
     pub use crate::opencode::rows_from_lines as opencode_rows;
     pub use crate::vibe::unified_from_bytes as vibe_unified;
 }

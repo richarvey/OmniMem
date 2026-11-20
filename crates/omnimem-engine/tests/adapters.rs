@@ -157,3 +157,90 @@ fn a_folder_of_several_clients_logs_is_read_each_by_its_own_adapter() {
         );
     }
 }
+
+#[test]
+fn cursors_own_store_is_not_replaced_by_its_thinner_transcript() {
+    // Cursor keeps a conversation twice under one id: a transcript file,
+    // which has no tool results, and its own store, which has them.
+    const ID: &str = "7c1d9e42-5b3a-4f0e-9a61-2d8c4e6f1b07";
+    let dir = std::env::temp_dir().join(format!("omnimem-cursor-both-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = dir.join("globalStorage/state.vscdb");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&store)
+        .unwrap()
+        .execute_batch(&std::fs::read_to_string(fixtures().join("cursor/store/state.sql")).unwrap())
+        .unwrap();
+    let transcript = dir.join(format!(
+        "projects/home-dev-projects-ledger/agent-transcripts/{ID}/{ID}.jsonl"
+    ));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::copy(
+        fixtures().join("cursor/projects/home-dev-projects-ledger/agent-transcripts/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c.jsonl"),
+        &transcript,
+    )
+    .unwrap();
+
+    let e = Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    );
+    let options = ImportOptions {
+        client: Some(Client::Cursor),
+        settled: true,
+        ..ImportOptions::new(Origin::Disk)
+    };
+    let read = e.import_log_path(&store, &options).unwrap();
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    assert_eq!(read.sessions_new, 4);
+    let from_store = e
+        .store()
+        .transcript_session_lookup("cursor", ID)
+        .unwrap()
+        .unwrap();
+    assert!(from_store.source_path.ends_with("state.vscdb"));
+
+    // The transcript of the same conversation, read afterwards: left alone.
+    let thin = e.import_log_path(&transcript, &options).unwrap();
+    assert!(thin.errors.is_empty(), "{:?}", thin.errors);
+    assert_eq!(
+        (
+            thin.sessions_new,
+            thin.sessions_updated,
+            thin.sessions_unchanged
+        ),
+        (0, 0, 1)
+    );
+    let still = e
+        .store()
+        .transcript_session_lookup("cursor", ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (still.source_path, still.turn_count),
+        (from_store.source_path, from_store.turn_count)
+    );
+
+    // The other way round, the store's fuller account takes the place of
+    // the transcript's.
+    let e = Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    );
+    assert_eq!(
+        e.import_log_path(&transcript, &options)
+            .unwrap()
+            .sessions_new,
+        1
+    );
+    let read = e.import_log_path(&store, &options).unwrap();
+    assert_eq!((read.sessions_new, read.sessions_updated), (3, 1));
+    // And a store that hasn't changed isn't opened again.
+    assert_eq!(
+        e.import_log_path(&store, &options).unwrap().files_unchanged,
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
