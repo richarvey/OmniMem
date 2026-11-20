@@ -21,7 +21,10 @@ mod codex;
 mod jsonl;
 mod model;
 mod report;
+mod opencode;
+mod patch;
 mod scrub;
+mod sqlite;
 mod text;
 
 pub use adapter::{Adapter, Confidence, Env, Input, ParseError, Parsed, files_under, sha256_hex};
@@ -33,11 +36,19 @@ pub use model::{
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
 };
 pub use report::{MAX_REPORTED_TURNS, from_report, kind_from_name};
+pub use opencode::OpenCode;
 pub use scrub::{INPUT_SUMMARY_CHARS, OUTPUT_EXCERPT_CHARS, scrub};
+
+/// Ways in for the fuzzer, to the parts of an adapter that read a database
+/// row's JSON: it can't make a database, and these are where the parsing is.
+#[doc(hidden)]
+pub mod fuzzing {
+    pub use crate::opencode::rows_from_lines as opencode_rows;
+}
 
 /// Every adapter there is, in the order they are asked about a file.
 pub fn adapters() -> Vec<&'static dyn Adapter> {
-    vec![&ClaudeCode, &Codex]
+    vec![&ClaudeCode, &Codex, &OpenCode]
 }
 
 /// The adapter for a client, when it has one that reads files.

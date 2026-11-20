@@ -67,6 +67,20 @@ pub(crate) fn parse_rfc3339(text: &str) -> Option<f64> {
     Some(time.timestamp_millis() as f64 / 1000.0)
 }
 
+/// A Unix time in milliseconds, as seconds.
+pub(crate) fn millis_to_secs(millis: &Value) -> Option<f64> {
+    let millis = millis.as_f64()?;
+    (millis.is_finite() && millis > 0.0).then_some(millis / 1000.0)
+}
+
+/// Whether `needle` is somewhere in `haystack`.
+pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
 /// A file's own name, from either kind of path.
 pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or_default()

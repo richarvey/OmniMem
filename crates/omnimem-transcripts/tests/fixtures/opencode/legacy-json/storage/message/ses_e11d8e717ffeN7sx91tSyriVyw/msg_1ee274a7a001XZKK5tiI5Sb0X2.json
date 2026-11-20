@@ -1,0 +1,29 @@
+{
+  "id": "msg_1ee274a7a001XZKK5tiI5Sb0X2",
+  "sessionID": "ses_e11d8e717ffeN7sx91tSyriVyw",
+  "role": "assistant",
+  "time": {
+    "created": 1794996914810,
+    "completed": 1794996923910
+  },
+  "parentID": "msg_1ee2718e8001ePxsG993vmc4d9",
+  "modelID": "claude-sonnet-4-5",
+  "providerID": "anthropic",
+  "mode": "build",
+  "agent": "build",
+  "path": {
+    "cwd": "/home/dev/projects/signal-box",
+    "root": "/home/dev/projects/signal-box"
+  },
+  "cost": 0.0116,
+  "tokens": {
+    "input": 3104,
+    "output": 96,
+    "reasoning": 0,
+    "cache": {
+      "read": 0,
+      "write": 0
+    }
+  },
+  "finish": "tool-calls"
+}

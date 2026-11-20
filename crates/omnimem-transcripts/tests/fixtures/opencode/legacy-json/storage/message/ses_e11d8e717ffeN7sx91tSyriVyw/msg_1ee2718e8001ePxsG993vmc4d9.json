@@ -1,0 +1,13 @@
+{
+  "id": "msg_1ee2718e8001ePxsG993vmc4d9",
+  "sessionID": "ses_e11d8e717ffeN7sx91tSyriVyw",
+  "role": "user",
+  "time": {
+    "created": 1794996902120
+  },
+  "agent": "build",
+  "model": {
+    "providerID": "anthropic",
+    "modelID": "claude-sonnet-4-5"
+  }
+}

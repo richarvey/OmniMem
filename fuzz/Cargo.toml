@@ -41,5 +41,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "opencode"
+path = "fuzz_targets/opencode.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

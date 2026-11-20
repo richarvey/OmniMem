@@ -1,0 +1,26 @@
+{
+  "id": "prt_1ee271c30006dO36y0JiGLA69R",
+  "sessionID": "ses_e11d8e717ffeN7sx91tSyriVyw",
+  "messageID": "msg_1ee271910001XRGDkD4ST24zXL",
+  "type": "tool",
+  "callID": "toolu_df40067c96c435d305071cf9",
+  "tool": "bash",
+  "state": {
+    "status": "completed",
+    "input": {
+      "command": "npm test",
+      "description": "Run the test suite"
+    },
+    "output": "\n> signal-box@0.4.1 test\n> vitest run\n\n FAIL  test/lever.test.js > lever > locks when the route is set\nAssertionError: expected 'free' to be 'locked'\n    at test/lever.test.js:14:27\n\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 16 passed (17)\nnpm notice run with GITHUB_TOKEN=ghp_Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L in the environment\n",
+    "title": "Run the test suite",
+    "metadata": {
+      "output": "\n> signal-box@0.4.1 test\n> vitest run\n\n FAIL  test/lever.test.js > lever > locks when the route is set\nAssertionError: expected 'free' to be 'locked'\n    at test/lever.test.js:14:27\n\n Test Files  1 failed | 2 passed (3)\n      Tests  1 failed | 16 passed (17)\nnpm notice run with GITHUB_TOKEN=ghp_Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L in the environment\n",
+      "exit": 1,
+      "description": "Run the test suite"
+    },
+    "time": {
+      "start": 1794996902960,
+      "end": 1794996903260
+    }
+  }
+}

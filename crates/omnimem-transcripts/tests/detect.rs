@@ -3,38 +3,65 @@
 
 mod common;
 
-use std::path::PathBuf;
-
-use common::fixtures;
+use common::{database, fixtures};
 use omnimem_transcripts::{Client, Input, MIN_CONFIDENCE, adapters, detect};
 
-/// Each client's session files in the fixtures, as discovery would hand them
-/// over.
-fn all() -> Vec<(Client, PathBuf)> {
-    let claude = fixtures("claude-code").join("projects/-home-dev-projects-tide-tables");
-    let codex = fixtures("codex").join("sessions");
+/// A session file as discovery would hand it over: whose it is, its path,
+/// and its bytes.
+type Fixture = (Client, String, Vec<u8>);
+
+fn file(client: Client, fixture: &str, path: &str) -> Fixture {
+    let path = fixtures(fixture).join(path);
+    let bytes = std::fs::read(&path).unwrap();
+    (client, path.to_string_lossy().into_owned(), bytes)
+}
+
+/// A database fixture, which is kept as SQL and built here.
+fn built(client: Client, fixture: &str, sql: &str, name: &str) -> Fixture {
+    let folder = format!("detect-{}", sql.replace(['/', '.'], "-"));
+    let path = database(&folder, name, &fixtures(fixture).join(sql));
+    let bytes = std::fs::read(&path).unwrap();
+    (client, path.to_string_lossy().into_owned(), bytes)
+}
+
+fn all() -> Vec<Fixture> {
     vec![
-        (
+        file(
             Client::ClaudeCode,
-            claude.join("dba0082e-c68e-42d4-afa9-26dcc91fb9b0.jsonl"),
+            "claude-code",
+            "projects/-home-dev-projects-tide-tables/dba0082e-c68e-42d4-afa9-26dcc91fb9b0.jsonl",
         ),
-        (
+        file(
             Client::ClaudeCode,
-            claude.join(
-                "dba0082e-c68e-42d4-afa9-26dcc91fb9b0/subagents/agent-a1b2c3d4e5f60718.jsonl",
-            ),
+            "claude-code",
+            "projects/-home-dev-projects-tide-tables/dba0082e-c68e-42d4-afa9-26dcc91fb9b0/subagents/agent-a1b2c3d4e5f60718.jsonl",
         ),
-        (
+        file(
             Client::Codex,
-            codex.join(
-                "2026/11/20/rollout-2026-11-20T10-15-02-01a1f873-d0d5-7c41-9f0e-3a6b1c2d4e5f.jsonl",
-            ),
+            "codex",
+            "sessions/2026/11/20/rollout-2026-11-20T10-15-02-01a1f873-d0d5-7c41-9f0e-3a6b1c2d4e5f.jsonl",
         ),
-        (
+        file(
             Client::Codex,
-            codex.join(
-                "2026/02/14/rollout-2026-02-14T09-02-10-019c5b62-da2c-7d33-a4c2-91e0f3a5b6c7.jsonl",
-            ),
+            "codex",
+            "sessions/2026/02/14/rollout-2026-02-14T09-02-10-019c5b62-da2c-7d33-a4c2-91e0f3a5b6c7.jsonl",
+        ),
+        file(
+            Client::OpenCode,
+            "opencode",
+            "legacy-json/storage/session/4b825dc642cb6eb9a060e54bf8d69288fbee4904/ses_e11d8e717ffeN7sx91tSyriVyw.json",
+        ),
+        built(
+            Client::OpenCode,
+            "opencode",
+            "sqlite-v1/opencode.sql",
+            "opencode.db",
+        ),
+        built(
+            Client::OpenCode,
+            "opencode",
+            "sqlite-v2/opencode.sql",
+            "opencode.db",
         ),
     ]
 }
@@ -45,33 +72,29 @@ fn only_a_files_own_adapter_claims_it() {
     // Every adapter has a fixture here, so none is left out of the check.
     for adapter in adapters() {
         assert!(
-            files.iter().any(|(client, _)| *client == adapter.client()),
+            files.iter().any(|(client, ..)| *client == adapter.client()),
             "no fixture for {}",
             adapter.client()
         );
     }
-    for (client, path) in files {
-        let bytes = std::fs::read(&path).unwrap();
-        let name = path.to_string_lossy();
+    for (client, path, bytes) in files {
         // By its path, as discovery sees it, and by a name that says nothing,
         // as an upload is.
-        for name in [name.as_ref(), "upload.bin"] {
+        for name in [path.as_str(), "upload.bin"] {
             let input = Input::whole(name, &bytes);
             for adapter in adapters() {
                 let confidence = adapter.detect(&input);
                 if adapter.client() == client {
                     assert!(
                         confidence >= MIN_CONFIDENCE,
-                        "{client} didn't claim its own {}",
-                        path.display()
+                        "{client} didn't claim its own {path}"
                     );
                 } else {
                     assert_eq!(
                         confidence,
                         0,
-                        "{} claimed {client}'s {}",
-                        adapter.client(),
-                        path.display()
+                        "{} claimed {client}'s {path}",
+                        adapter.client()
                     );
                 }
             }

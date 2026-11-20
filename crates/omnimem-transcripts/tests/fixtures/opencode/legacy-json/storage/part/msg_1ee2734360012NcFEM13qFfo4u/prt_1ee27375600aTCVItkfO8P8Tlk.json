@@ -1,0 +1,19 @@
+{
+  "id": "prt_1ee27375600aTCVItkfO8P8Tlk",
+  "sessionID": "ses_e11d8e717ffeN7sx91tSyriVyw",
+  "messageID": "msg_1ee2734360012NcFEM13qFfo4u",
+  "type": "tool",
+  "callID": "toolu_c46f68bd27afbf2ad37e13a7",
+  "tool": "read",
+  "state": {
+    "status": "error",
+    "input": {
+      "filePath": "/home/dev/projects/signal-box/src/interlock.js"
+    },
+    "error": "Error: File not found: /home/dev/projects/signal-box/src/interlock.js",
+    "time": {
+      "start": 1794996909910,
+      "end": 1794996910210
+    }
+  }
+}

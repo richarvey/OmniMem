@@ -3231,6 +3231,7 @@ version = "7.2.0-dev"
 dependencies = [
  "chrono",
  "omnimem-scrub",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

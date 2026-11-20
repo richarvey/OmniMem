@@ -28,6 +28,20 @@ pub fn gate() -> Scrubber {
         .unwrap()
 }
 
+/// A SQLite file made from a fixture's SQL, in a folder of its own under the
+/// build's temporary folder. Fixtures are kept as SQL so they can be read.
+pub fn database(folder: &str, file: &str, sql: &Path) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(&std::fs::read_to_string(sql).unwrap())
+        .unwrap();
+    drop(conn);
+    path
+}
+
 /// One raw session through the gate, numbered from `first_index`.
 pub fn clean(raw: RawSession, first_index: u32) -> (Session, Report) {
     scrub(raw, &gate(), first_index, None)
