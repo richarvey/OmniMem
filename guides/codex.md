@@ -89,6 +89,19 @@ If you keep your hooks inline in `config.toml` (`[[hooks.PreToolUse]]`) instead,
 - Codex's hosted tools (web search) and MCP tools aren't checked, only what it runs and edits locally
 - Not available in the Flatpak, whose sandbox can't reach `~/.codex`
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Codex sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads the rollout files Codex keeps in `~/.codex/sessions` (or `$CODEX_HOME`), compressed ones included. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client codex ~/.codex/sessions   # a dry run: what the gate would take out
+omnimem logs import --client codex        # read them
+```
+
+Codex has no hook for a session ending, so there is nothing to set up: read them when you like.
+
+The adapter is built from Codex's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
+
 ## Known quirks
 
 - **The section name matters**: it must be `[mcp_servers]` with an underscore. `[mcp-servers]` or `[mcpservers]` and Codex quietly ignores the whole block.

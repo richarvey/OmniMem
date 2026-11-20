@@ -286,7 +286,7 @@ fn a_file_that_was_rewritten_is_read_from_the_start() {
 }
 
 #[test]
-fn a_folder_is_read_file_by_file_and_one_bad_file_is_only_that() {
+fn a_folder_is_read_file_by_file_and_a_file_that_is_not_a_log_is_only_that() {
     let dir = scratch("folder");
     let project = dir.join("-home-dev-projects-tide-tables");
     std::fs::create_dir_all(project.join(format!("{SESSION_ID}/subagents"))).unwrap();
@@ -307,12 +307,26 @@ fn a_folder_is_read_file_by_file_and_one_bad_file_is_only_that() {
     .unwrap();
     std::fs::write(project.join("notes.jsonl"), b"this is not a session log\n").unwrap();
     let e = engine();
+    // With nobody saying whose folder it is, a file is read only if its
+    // content says what it is: the one that isn't a log is passed over.
     let done = e.import_log_path(&dir, &disk()).unwrap();
     assert_eq!((done.files, done.sessions_new), (2, 2));
-    assert_eq!(done.errors.len(), 1);
-    assert!(done.errors[0].path.ends_with("notes.jsonl"));
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+
+    // Told it is Claude Code's folder, the file that can't be read is
+    // reported, and only it.
+    let named = ImportOptions {
+        client: Some(Client::ClaudeCode),
+        ..disk()
+    };
+    let again = e.import_log_path(&dir, &named).unwrap();
+    // (A log written a moment ago may have its last lines still to be read,
+    // so not both of them need be unchanged.)
+    assert_eq!(again.errors.len(), 1);
+    assert_eq!(again.sessions_new, 0);
+    assert!(again.errors[0].path.ends_with("notes.jsonl"));
     assert!(
-        !done.errors[0].message.contains("not a session log\n"),
+        !again.errors[0].message.contains("not a session log\n"),
         "an error never quotes the file"
     );
     let counts = e.store().transcript_session_counts().unwrap();

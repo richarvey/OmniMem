@@ -341,14 +341,14 @@ pub(crate) async fn upload(State(state): State<PanelState>, mut multipart: Multi
         return back("upload", true, "No file selected");
     };
     let lower = filename.to_ascii_lowercase();
-    if ![".jsonl", ".json", ".zip", ".txt"]
+    if ![".jsonl", ".json", ".zip", ".txt", ".jsonl.zst"]
         .iter()
         .any(|ext| lower.ends_with(ext))
     {
         return back(
             "upload",
             true,
-            "That isn't a kind of file OmniMem reads here: .jsonl, .json or .zip",
+            "That isn't a kind of file OmniMem reads here: .jsonl, .json, .jsonl.zst or .zip",
         );
     }
     let client = match fields

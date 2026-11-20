@@ -3207,6 +3207,7 @@ dependencies = [
  "tracing",
  "ulid",
  "zip",
+ "zstd",
 ]
 
 [[package]]

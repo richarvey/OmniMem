@@ -110,11 +110,11 @@
 {% if tab == 'upload' %}
 <section aria-labelledby="upload-h">
   <h2 id="upload-h" class="section-heading">Upload a log</h2>
-  <p class="section-note">A session log (<span class="mono">.jsonl</span> or <span class="mono">.json</span>), or a <span class="mono">.zip</span> of them, up to {{ max_upload_mb }} MB. When you choose a file it is scanned here in your browser first, so you can see what the scrub gate finds before anything is sent. It is scanned again when it arrives, and the upload itself is never kept.</p>
+  <p class="section-note">A session log (<span class="mono">.jsonl</span>, <span class="mono">.json</span> or Codex's <span class="mono">.jsonl.zst</span>), or a <span class="mono">.zip</span> of them, up to {{ max_upload_mb }} MB. When you choose a file it is scanned here in your browser first, so you can see what the scrub gate finds before anything is sent. It is scanned again when it arrives, and the upload itself is never kept.</p>
   <form method="POST" action="{{ admin }}/logs/upload" enctype="multipart/form-data" class="config-form" data-log-upload data-wasm="{{ admin }}/static/scrub.wasm?v={{ asset_version }}" data-gate="{{ admin }}/logs/gate.json">
     <div class="form-group">
       <label class="field-label" for="log-file">File</label>
-      <input class="form-input" type="file" id="log-file" name="file" accept=".jsonl,.json,.zip,.txt" required aria-describedby="log-scan">
+      <input class="form-input" type="file" id="log-file" name="file" accept=".jsonl,.json,.zip,.txt,.zst" required aria-describedby="log-scan">
     </div>
     <div id="log-scan" class="callout callout-note" role="status" aria-live="polite"><p>Choose a file to see what the gate would take out of it.</p></div>
     <div class="form-group">

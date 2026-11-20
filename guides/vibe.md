@@ -106,6 +106,19 @@ The hooks run OmniMem by its full path. If you move or reinstall OmniMem somewhe
 - **On Windows**, Vibe runs hooks in Git Bash when it's installed and PowerShell otherwise. OmniMem writes its path with forward slashes, which both read, but PowerShell can't run a command whose path is in quotes, so if OmniMem's path has a space in it and you don't have Git Bash, put `& ` in front of the `command`
 - Not available in the Flatpak, whose sandbox can't reach `~/.vibe`
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Vibe sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads the sessions Vibe keeps in `~/.vibe/logs/session` (or `VIBE_HOME`, or `session_logging.save_dir`), in all three of the formats Vibe has used. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client vibe ~/.vibe/logs/session   # a dry run: what the gate would take out
+omnimem logs import --client vibe        # read them
+```
+
+Vibe has no hook for a session ending, so there is nothing to set up: read them when you like.
+
+The adapter is built from Vibe's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
+
 ## Verifying the connection
 
 Start Vibe and type `/mcp`: OmniMem should be listed with its tools. Then ask:

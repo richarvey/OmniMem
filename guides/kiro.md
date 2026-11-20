@@ -132,6 +132,19 @@ The hooks run OmniMem by its full path. If you move or reinstall it, install the
 - MCP tools and Kiro's web tools aren't checked, only what it runs and writes locally
 - Not available in the Flatpak, whose sandbox can't reach `~/.kiro`
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Kiro sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads the conversations the Kiro CLI keeps in its `data.sqlite3`, opened read-only so nothing is written to it or beside it. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client kiro ~/.local/share/amazon-q/data.sqlite3   # a dry run: what the gate would take out
+omnimem logs import --client kiro        # read them
+```
+
+Two limits. That database holds only the latest conversation for each folder, since the CLI replaces it every turn. And the Kiro IDE's own chat history isn't read: it has no published format, and OmniMem doesn't guess one.
+
+The adapter is built from the Amazon Q CLI's source, which the Kiro CLI descends from and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
+
 ## Known quirks
 
 - **Silent failures**: if OmniMem can't be reached, Kiro can fail to load every MCP server without saying anything. If your tools suddenly disappear, check OmniMem is running first.

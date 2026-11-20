@@ -328,6 +328,41 @@ async fn uploads_that_are_not_logs_are_refused_cleanly() {
 }
 
 #[tokio::test]
+async fn a_compressed_codex_rollout_is_read_and_a_truncated_one_refused() {
+    let (panel, engine) = setup();
+    let rollout = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../omnimem-transcripts/tests/fixtures/codex/sessions/2026/11/20")
+            .join("rollout-2026-11-20T10-15-02-01a1f873-d0d5-7c41-9f0e-3a6b1c2d4e5f.jsonl"),
+    )
+    .unwrap();
+    let packed = zstd::stream::encode_all(&rollout[..], 3).unwrap();
+    let name = "rollout-2026-11-20T10-15-02-01a1f873-d0d5-7c41-9f0e-3a6b1c2d4e5f.jsonl.zst";
+
+    // Cut short, it is refused and nothing of it is kept.
+    let cut = upload(
+        &panel,
+        "/logs/upload",
+        &[],
+        Some(("file", name, &packed[..packed.len() / 2])),
+    )
+    .await;
+    assert!(
+        location(&cut).starts_with("/logs?tab=upload&error="),
+        "{}",
+        location(&cut)
+    );
+    assert_eq!(engine.store().transcript_session_count().unwrap(), 0);
+
+    let done = upload(&panel, "/logs/upload", &[], Some(("file", name, &packed))).await;
+    assert!(said(&done).contains("Read 1 session"), "{}", said(&done));
+    assert_eq!(
+        engine.store().transcript_session_counts().unwrap()["codex"].0,
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_zip_is_read_entry_by_entry_and_its_names_go_nowhere() {
     let (panel, engine) = setup();
     let log = fixture();

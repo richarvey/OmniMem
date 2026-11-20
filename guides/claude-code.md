@@ -122,6 +122,17 @@ in [the hooks guide](../docs/claude-code-hook.md).
 
 When Claude proposes a skill and then asks to write it, Claude Code shows you a dialog in the terminal with the diff and Accept and Decline. Claude can't answer it for you. If you'd rather not be asked at all, or you run Claude Code non-interactively, see [who accepts](../docs/skill-compiler.md#who-accepts): a write that nobody can be asked about waits under Pending proposals on the Skills page of OmniMem's settings panel.
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Claude Code sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads the transcripts Claude Code keeps in `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`), subagents' included. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client claude-code ~/.claude/projects   # a dry run: what the gate would take out
+omnimem logs import --client claude-code        # read them
+```
+
+With `DAYDREAM=hooks`, the SessionEnd hook hands each finished session over as it ends. Claude Code deletes transcripts older than `cleanupPeriodDays` (30 by default) when it starts, so read them before then, or use the hook.
+
 ## Verifying the connection
 
 Start Claude Code and run:

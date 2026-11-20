@@ -129,12 +129,20 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 
 ## Which clients
 
-| Client | In 7.2 |
-|---|---|
-| Claude Code | Read from `~/.claude/projects`, subagents included |
-| Codex, Cursor, GitHub Copilot, Kiro, Mistral Vibe, OpenCode | Adapters are being built from each client's own source and documents, and still need checking against real installs |
-| claude.ai, Claude Desktop, Mistral Le Chat | By uploading the account's export. Not built yet |
-| GitLab Duo, Lumo, Open Design | From the agent itself, through an MCP tool. Not built yet |
+| Client | How its sessions are read | Checked against a real install |
+|---|---|---|
+| Claude Code | `~/.claude/projects`, subagents included | Yes: built from real session files |
+| Codex | Rollouts in `~/.codex/sessions`, compressed ones too | Not yet. Built from Codex's source |
+| OpenCode | Its SQLite database or older JSON files, in `~/.local/share/opencode` | Not yet. Built from OpenCode's source |
+| Mistral Vibe | `~/.vibe/logs/session`, all three formats it has used | Not yet. Built from Vibe's source |
+| GitHub Copilot | VS Code's `chatSessions`, stable and Insiders, and an exported chat | Not yet. Built from VS Code's source |
+| Kiro | The CLI's `data.sqlite3`. Not the IDE's history, which has no published format | Not yet. Built from the Amazon Q CLI's source |
+| Cursor | Transcripts in `~/.cursor/projects`. No tool results: Cursor doesn't record them there | Not yet, and the least certain: Cursor publishes no format |
+| claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo, Open Design | The agent reports the session itself, with the `submit_session_log` tool. Each guide has the lines to give it | n/a |
+
+A database is always opened read-only, and nothing is written to it or beside it. Reading a claude.ai or Le Chat account export isn't built yet.
+
+"Not yet" means what it says: those six adapters pass their own tests against files made from each client's source, and none has read a real session. If one reads yours wrongly, or not at all, please open an issue.
 
 ## Still to come in 7.2
 

@@ -102,6 +102,19 @@ The plugin runs OmniMem by its full path, since OpenCode's desktop app doesn't g
 - From 7.2 the plugin tells OmniMem when a session goes idle, so it can read that session's log for [daydream](../docs/daydream.md). It does that only when you've set `DAYDREAM=hooks`; with the default it tells OmniMem nothing. Run `omnimem install-hooks --opencode` again to get the newer plugin
 - Not available in the Flatpak, whose sandbox can't reach OpenCode's config folder
 
+## Session logs
+
+From 7.2 OmniMem can learn from your OpenCode sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads OpenCode's own store in `~/.local/share/opencode` (or `XDG_DATA_HOME`, or the file `OPENCODE_DB` names): the SQLite database newer versions keep, opened read-only, or the JSON files older ones did. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client opencode ~/.local/share/opencode   # a dry run: what the gate would take out
+omnimem logs import --client opencode        # read them
+```
+
+With `DAYDREAM=hooks` and the plugin installed, OpenCode tells OmniMem when a session goes idle and it is read then.
+
+The adapter is built from OpenCode's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
+
 ## Verifying the connection
 
 Start an OpenCode session and ask:

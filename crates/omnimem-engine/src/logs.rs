@@ -269,27 +269,79 @@ fn adapter_of(
     }
 }
 
-/// The files a path names: itself, or for a folder every session file any
-/// adapter (or the named client's) finds under it.
-fn files_at(path: &Path, client: Option<Client>) -> Vec<std::path::PathBuf> {
+/// The session stores a path names, each with the client whose it is when
+/// that is known: the path itself, or for a folder everything any adapter
+/// (or the named client's) finds under it. A "file" here can be a database
+/// or a folder that is one session; its adapter knows how to read it.
+fn files_at(path: &Path, client: Option<Client>) -> Vec<(std::path::PathBuf, Option<Client>)> {
     if !path.is_dir() {
-        return vec![path.to_owned()];
+        return vec![(path.to_owned(), client)];
     }
-    let mut files: Vec<std::path::PathBuf> = adapters()
+    // With no client named, every adapter is asked what it finds under the
+    // folder, and a file is its only if its content says so too: one
+    // client's folder can hold files another's adapter would pick up by name.
+    let mut found: Vec<(std::path::PathBuf, Client, u8)> = Vec::new();
+    for adapter in adapters()
         .into_iter()
         .filter(|a| client.is_none_or(|c| a.client() == c))
-        .flat_map(|a| a.files(path))
-        .collect();
-    files.sort();
-    files.dedup();
-    files
+    {
+        for file in adapter.files(path) {
+            let confidence = if client.is_some() || !file.is_file() {
+                u8::MAX
+            } else {
+                let head = std::fs::File::open(&file)
+                    .and_then(|mut f| read_range(&mut f, 0, HEAD_BYTES as u64))
+                    .unwrap_or_default();
+                adapter.detect(&Input::whole(&file.to_string_lossy(), &head))
+            };
+            if confidence >= omnimem_transcripts::MIN_CONFIDENCE {
+                found.push((file, adapter.client(), confidence));
+            }
+        }
+    }
+    // One reader for each: the surest, and for a tie the first by client.
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.cmp(&a.2)).then(a.1.cmp(&b.1)));
+    found.dedup_by(|a, b| a.0 == b.0);
+    found
+        .into_iter()
+        .map(|(file, client, _)| (file, Some(client)))
+        .collect()
+}
+
+/// The adapter for something on disk: the client's when it is known, or the
+/// one whose format the start of the file is.
+fn adapter_at(
+    path: &Path,
+    shown: &str,
+    client: Option<Client>,
+) -> std::result::Result<&'static dyn Adapter, String> {
+    if client.is_some() {
+        return adapter_of(&Input::whole(shown, &[]), client);
+    }
+    if path.is_dir() {
+        return Err(
+            "is a folder OmniMem doesn't know as a session; say which client's it is".to_owned(),
+        );
+    }
+    let mut file = std::fs::File::open(path).map_err(|e| format!("can't be read: {e}"))?;
+    let head =
+        read_range(&mut file, 0, HEAD_BYTES as u64).map_err(|e| format!("can't be read: {e}"))?;
+    adapter_of(&Input::whole(shown, &head), None)
+}
+
+/// A hash that stands for a session's content, for one whose adapter read it
+/// from a database or a folder and so has no file's bytes to hash: of its
+/// scrubbed turns. The same session read again has the same one.
+fn content_hash(session: &Session) -> String {
+    sha256_hex(&serde_json::to_vec(&session.turns).unwrap_or_default())
 }
 
 /// Scan a file or a folder of them through the gate and say what was found,
 /// writing nothing: no store is opened, no session recorded.
 pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogScan {
     let mut scan = LogScan::default();
-    for file in files_at(path, client) {
+    let env = Env::from_process();
+    for (file, client) in files_at(path, client) {
         let name = file.to_string_lossy().into_owned();
         let mut fail = |message: String| {
             scan.errors.push(LogError {
@@ -298,7 +350,8 @@ pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogSca
             })
         };
         let size = match std::fs::metadata(&file) {
-            Ok(meta) => meta.len(),
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => 0,
             Err(e) => {
                 fail(format!("can't be read: {e}"));
                 continue;
@@ -308,22 +361,14 @@ pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogSca
             fail(format!("is too large to be a session log ({size} bytes)"));
             continue;
         }
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                fail(format!("can't be read: {e}"));
-                continue;
-            }
-        };
-        let input = Input::whole(&name, &bytes);
-        let adapter = match adapter_of(&input, client) {
+        let adapter = match adapter_at(&file, &name, client) {
             Ok(adapter) => adapter,
             Err(message) => {
                 fail(message);
                 continue;
             }
         };
-        let parsed = match adapter.parse(&input) {
+        let parsed = match adapter.parse_path(&file, &env) {
             Ok(parsed) => parsed,
             Err(e) => {
                 fail(e.to_string());
@@ -331,7 +376,7 @@ pub fn scan_path(path: &Path, client: Option<Client>, gate: &Scrubber) -> LogSca
             }
         };
         scan.files += 1;
-        scan.bytes_read += bytes.len() as u64;
+        scan.bytes_read += size;
         scan.skipped_lines += parsed.skipped;
         *scan
             .formats
@@ -653,8 +698,9 @@ impl Engine {
         let gate = self.scrub_gate()?;
         let lexicon = Lexicon::from_env();
         let mut out = LogImport::default();
-        for file in files_at(path, options.client) {
-            out.add(self.import_file(&file, options, &gate, &lexicon));
+        for (file, client) in files_at(path, options.client) {
+            let options = ImportOptions { client, ..*options };
+            out.add(self.import_file(&file, &options, &gate, &lexicon));
         }
         Ok(out)
     }
@@ -682,7 +728,7 @@ impl Engine {
         let mut out = LogImport::default();
         for root in adapter.roots(&env) {
             let shown = root.to_string_lossy();
-            let state = if root.is_dir() {
+            let state = if root.exists() {
                 SourceState::Found
             } else {
                 SourceState::Missing
@@ -749,17 +795,22 @@ impl Engine {
         let io = |e: std::io::Error| format!("can't be read: {e}");
         let store = |e: omnimem_store::StoreError| format!("couldn't be recorded: {e}");
         let meta = std::fs::metadata(path).map_err(io)?;
-        let size = meta.len();
+        let size = if meta.is_file() { meta.len() } else { 0 };
         if size > MAX_LOG_BYTES {
             return Err(format!("is too large to be a session log ({size} bytes)"));
+        }
+        let adapter = adapter_at(path, shown, options.client)?;
+        let client = adapter.client();
+        // A session that isn't one append-only file (a database, a folder, a
+        // log rewritten whole) is read by its adapter, all of it.
+        if !adapter.append_only() || !meta.is_file() {
+            return self.import_whole(adapter, path, shown, &meta, options, gate, lexicon, out);
         }
         let modified = meta.modified().ok();
         let settled = options.settled
             || modified.is_some_and(|m| m.elapsed().is_ok_and(|age| age > SETTLED_AFTER));
         let mut file = std::fs::File::open(path).map_err(io)?;
         let head = read_range(&mut file, 0, HEAD_BYTES as u64).map_err(io)?;
-        let adapter = adapter_of(&Input::whole(shown, &head), options.client)?;
-        let client = adapter.client();
 
         // Where it was read to last time, if it is still the same file.
         let known = self
@@ -835,6 +886,88 @@ impl Engine {
         Ok(())
     }
 
+    /// Read a session store whole, through its adapter's own way in: a
+    /// database, a folder that is one session, or a file that is rewritten
+    /// and not appended to. A file that hasn't changed since it was last
+    /// read (nor the write-ahead log beside a database) isn't read again,
+    /// and a session read again unchanged is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn import_whole(
+        &self,
+        adapter: &'static dyn Adapter,
+        path: &Path,
+        shown: &str,
+        meta: &std::fs::Metadata,
+        options: &ImportOptions<'_>,
+        gate: &Scrubber,
+        lexicon: &Lexicon,
+        out: &mut LogImport,
+    ) -> std::result::Result<(), String> {
+        let store = |e: omnimem_store::StoreError| format!("couldn't be recorded: {e}");
+        let client = adapter.client();
+        let size = if meta.is_file() { meta.len() } else { 0 };
+        let known = self
+            .store
+            .transcript_source(client.id(), shown)
+            .map_err(store)?;
+        if meta.is_file()
+            && let Some(source) = &known
+            && source.size == size
+            && let Some(read_at) = source.last_import_at
+        {
+            // A SQLite store's newest writes are in the file beside it.
+            let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+            let newest = [Some(meta.clone()), std::fs::metadata(&wal).ok()]
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.modified().ok())
+                .map(unix)
+                .fold(0.0f64, f64::max);
+            if newest <= read_at {
+                out.files_unchanged += 1;
+                return Ok(());
+            }
+        }
+        let parsed = adapter
+            .parse_path(path, &Env::from_process())
+            .map_err(|e| e.to_string())?;
+        out.files += 1;
+        out.bytes_read += size;
+        out.skipped_lines += parsed.skipped;
+        for mut raw in parsed.sessions {
+            if raw.source.path.is_empty() {
+                shown.clone_into(&mut raw.source.path);
+            }
+            let given = std::mem::take(&mut raw.source.sha256);
+            let (mut session, report) = scrub(raw, gate, 0, options.project);
+            let sha256 = if given.is_empty() {
+                content_hash(&session)
+            } else {
+                given
+            };
+            session.source.sha256.clone_from(&sha256);
+            self.record_session(
+                session,
+                &report,
+                options.origin,
+                false,
+                &sha256,
+                gate,
+                lexicon,
+                out,
+            )
+            .map_err(|e| format!("couldn't be recorded: {e}"))?;
+        }
+        let source = self
+            .store
+            .transcript_source_upsert(client.id(), shown, SourceKind::File, SourceState::Found)
+            .map_err(store)?;
+        self.store
+            .transcript_source_progress(source.id, size, size, "")
+            .map_err(store)?;
+        Ok(())
+    }
+
     /// What discovery finds: every guide client, whether its files can be
     /// read, where they are and what has been read from them.
     pub fn log_sources(&self) -> Result<Vec<LogSource>> {
@@ -854,7 +987,7 @@ impl Engine {
                             let row = known
                                 .iter()
                                 .find(|s| s.client == client.id() && s.path == path);
-                            let exists = root.is_dir();
+                            let exists = root.exists();
                             LogRoot {
                                 files: if exists {
                                     adapter.files(&root).len()

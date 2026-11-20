@@ -91,7 +91,9 @@ omnimem install-hooks --cursor --project   # .cursor/hooks.json here, for this o
 
 That adds one `stop` hook and leaves any others in the file alone. It hands the session's transcript to OmniMem only when you've set `DAYDREAM=hooks`, and only when Cursor's own transcripts are switched on. Every log goes through the scrub gate before anything is stored.
 
-Two things to know. Cursor's transcript holds what the agent was asked to run but not what came back, so OmniMem sees a command repeated but not that it failed. And the adapter that reads Cursor's transcripts is built from what Cursor documents and still needs checking against a real install.
+Without the hook, read them when you like: `omnimem logs import --client cursor` reads the transcripts under `~/.cursor/projects`.
+
+Two things to know. Cursor's transcript holds what the agent was asked to run but not what came back, so OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
 
 ## Known quirks
 

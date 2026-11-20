@@ -80,6 +80,19 @@ In Agent mode Copilot can call OmniMem on its own as part of a multi-step task.
 - "Remember this architectural decision in OmniMem"
 - "Check OmniMem for anything we've already solved here"
 
+## Session logs
+
+From 7.2 OmniMem can learn from your Copilot Chat sessions as well as from what the agent chooses to remember ([daydream](../docs/daydream.md)). It reads the chat sessions VS Code keeps under its `User/workspaceStorage` folder, for the stable and Insiders builds, and names each session's project from the workspace it belongs to. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.
+
+```bash
+omnimem logs scan --client copilot ~/.config/Code/User/workspaceStorage   # a dry run: what the gate would take out
+omnimem logs import --client copilot        # read them
+```
+
+You can also upload the file from **Chat: Export Chat...** on the settings panel's Session logs page.
+
+The adapter is built from VS Code's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
+
 ## Verifying the connection
 
 VS Code asks you to trust a new MCP server the first time it starts it. Approve it, then ask in Agent mode:
