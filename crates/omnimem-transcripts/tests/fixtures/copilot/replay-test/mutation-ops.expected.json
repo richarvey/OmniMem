@@ -1,0 +1,22 @@
+{
+  "version": 3,
+  "sessionId": "replay-test",
+  "creationDate": 1,
+  "customTitle": "new",
+  "requests": [
+    {
+      "requestId": "r1",
+      "response": [
+        "a",
+        "B",
+        "C"
+      ],
+      "modelState": null
+    }
+  ],
+  "pendingRequests": [
+    {
+      "id": "p1"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "client": "copilot",
+  "id": "5b1f0c3e-6a52-4c8e-9d1b-2f7a4e9c0d11",
+  "client_version": "",
+  "models": [
+    "gpt-4o"
+  ],
+  "project": "chart-room",
+  "started_at": 1757404800.0,
+  "ended_at": 1757404803.0,
+  "source": {
+    "path": "",
+    "sha256": "",
+    "byte_start": 0,
+    "byte_end": 0
+  },
+  "turns": [
+    {
+      "index": 0,
+      "role": "user",
+      "text": "What does the bearing module export?",
+      "ts": 1757404803.0
+    },
+    {
+      "index": 1,
+      "role": "assistant",
+      "text": "I'll look.",
+      "ts": 1757404803.0,
+      "tool_calls": [
+        {
+          "name": "copilot_runInTerminal",
+          "kind": "shell",
+          "input_summary": "grep -n export src/bearing.ts",
+          "output_excerpt": "",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "role": "assistant",
+      "text": "One function, `normalise`.",
+      "ts": 1757404803.0
+    }
+  ]
+}

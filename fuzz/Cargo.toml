@@ -55,5 +55,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "copilot"
+path = "fuzz_targets/copilot.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

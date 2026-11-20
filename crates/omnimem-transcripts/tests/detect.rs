@@ -78,6 +78,22 @@ fn all() -> Vec<Fixture> {
             "vibe",
             "logs/session/unified/d41f7a06-93be-4c15-8a2e-5b7c9d0e1f23/CURRENT",
         ),
+        file(
+            Client::Copilot,
+            "copilot",
+            "user-data/User/workspaceStorage/3f2a9c1d8e7b4a6f5d0c1b2a3e4f5a6b/chatSessions/a7d4e2b9-13f6-4b0a-8c55-9e1d3f7a2c40.jsonl",
+        ),
+        file(
+            Client::Copilot,
+            "copilot",
+            "user-data/User/workspaceStorage/3f2a9c1d8e7b4a6f5d0c1b2a3e4f5a6b/chatSessions/5b1f0c3e-6a52-4c8e-9d1b-2f7a4e9c0d11.json",
+        ),
+        file(
+            Client::Copilot,
+            "copilot",
+            "user-data/User/globalStorage/emptyWindowChatSessions/e2c8f4a6-71b3-4d9e-b0a5-3c6d8e1f2a47.jsonl",
+        ),
+        file(Client::Copilot, "copilot", "chat-export.json"),
     ]
 }
 

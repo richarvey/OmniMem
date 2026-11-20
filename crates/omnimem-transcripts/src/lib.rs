@@ -18,6 +18,7 @@ mod adapter;
 mod classify;
 mod claude_code;
 mod codex;
+mod copilot;
 mod jsonl;
 mod model;
 mod report;
@@ -32,6 +33,7 @@ pub use adapter::{Adapter, Confidence, Env, Input, ParseError, Parsed, files_und
 pub use classify::{GUARD_MARKERS, error_class};
 pub use claude_code::ClaudeCode;
 pub use codex::Codex;
+pub use copilot::Copilot;
 pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
@@ -51,7 +53,7 @@ pub mod fuzzing {
 
 /// Every adapter there is, in the order they are asked about a file.
 pub fn adapters() -> Vec<&'static dyn Adapter> {
-    vec![&ClaudeCode, &Codex, &OpenCode, &Vibe]
+    vec![&ClaudeCode, &Codex, &OpenCode, &Vibe, &Copilot]
 }
 
 /// The adapter for a client, when it has one that reads files.

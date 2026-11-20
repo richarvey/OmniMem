@@ -1,0 +1,9 @@
+{"kind":0,"v":{"version":3,"sessionId":"replay-test","creationDate":1,"customTitle":"old","requests":[{"requestId":"r1","response":["a","b","c"],"vote":1},{"requestId":"r2","response":[]}],"inputState":{"inputText":"x"}}}
+{"kind":1,"k":["customTitle"],"v":"new"}
+{"kind":1,"k":["requests",0,"vote"]}
+{"kind":2,"k":["requests",0,"response"],"v":["d"]}
+{"kind":2,"k":["requests",0,"response"],"v":["B","C"],"i":1}
+{"kind":2,"k":["requests"],"i":1}
+{"kind":3,"k":["inputState"]}
+{"kind":2,"k":["pendingRequests"],"v":[{"id":"p1"}]}
+{"kind":1,"k":["requests",0,"modelState"],"v":null}
