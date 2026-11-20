@@ -417,6 +417,12 @@ fn main() -> Result<()> {
             db.must_exist(None)?;
             trust_cli::run(&db.path, action)
         }
+        Command::Logs {
+            action: logs_cli::LogsCommand::Daydream { no_import, json },
+        } => {
+            db.must_exist(Some("start OmniMem once first"))?;
+            logs_cli::daydream(&open_engine(&db.path)?, no_import, json)
+        }
         Command::Logs { action } => {
             db.must_exist(Some("start OmniMem once first"))?;
             logs_cli::run(&db.path, action)

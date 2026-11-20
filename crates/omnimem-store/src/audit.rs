@@ -369,7 +369,7 @@ fn wanted(name: &str, full: bool) -> bool {
 // facts that moved, a suppression, a contradiction link's other side, a
 // resolution's choice, a project and the scrub count itself. Everything
 // else in a row that isn't in `KEPT` is a field only `full` records.
-const BOOKKEEPING: [&str; 16] = [
+const BOOKKEEPING: [&str; 17] = [
     "namespace",
     "trust_action",
     "other_fields",
@@ -386,6 +386,7 @@ const BOOKKEEPING: [&str; 16] = [
     "derived_facts",
     "scrubbed",
     "trust_offered",
+    "sessions",
 ];
 
 /// Empty what earlier rows said about `key`, keeping who, when, the action

@@ -1,0 +1,631 @@
+//! From signals to suggestions: the reinforcement gate, and what gets past it.
+//!
+//! One failure in one session is an accident. The same failure in several is
+//! something worth remembering, and that is the whole of the gate: a pattern
+//! is suggested once it has turned up in `DAYDREAM_MIN_SESSIONS` distinct
+//! sessions, counted over everything ever read, not the latest batch. A
+//! session the agent reported itself counts half, since the model chose what
+//! to say.
+//!
+//! Three kinds of thing get past it:
+//!
+//! - a failure that was put right becomes an **experience**: what failed, and
+//!   what was said once it worked
+//! - a failure nothing ever put right becomes a **dead end**, which feeds the
+//!   graveyard once it is accepted
+//! - corrections on one topic become a **preference**, in the person's own
+//!   words
+//!
+//! Each lands as a memory with `trust = candidate`, `provenance = concluded`
+//! and `origin = daydream`, written that way in one transaction. It is a
+//! suggestion: a person confirms or rejects it in the settings panel or with
+//! `omnimem trust`, and no MCP tool can. Until then a suggested dead end warns
+//! nobody and the guard doesn't act on it (`abandoned_entries`). A pattern is
+//! suggested once: rejecting the memory, or forgetting it, doesn't bring it
+//! back.
+//!
+//! All of this is deterministic. The same signals give the same suggestions,
+//! with the same words. A model is only ever asked to reword one that has
+//! already been made, from its scrubbed text, and only under `DAYDREAM_LLM`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use omnimem_scrub::{CleanText, RawText, Scrubber};
+use omnimem_store::{DaydreamSignal, Fields, Op, Origin, op};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::daydream::{self, RECOVERY, TOOL_ERROR, USER_CORRECTION};
+use crate::logs::{ImportOptions, LogImport};
+use crate::trust::CANDIDATE;
+use crate::validity::Validity;
+use crate::{Engine, Result};
+
+/// The `origin` of a memory daydream suggested.
+pub const ORIGIN: &str = "daydream";
+
+/// The kv hash of what has been suggested: a pattern's id to the memory it
+/// became. It is `meta:`, so it travels in a backup with the memories.
+const PROPOSED: &str = "meta:daydream:proposed";
+
+/// How alike two corrections have to be to be about the same thing.
+const SAME_TOPIC: f32 = 0.6;
+
+/// The separator `daydream::detect` puts between a command and its error.
+const ARROW: &str = " → ";
+
+/// One suggestion daydream made.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Suggestion {
+    /// The memory it became.
+    pub key: String,
+    /// `experience`, `dead_end` or `preference`.
+    pub kind: &'static str,
+    pub project: String,
+    /// How many sessions it was seen in.
+    pub sessions: usize,
+    /// The clients it was seen in. One means it is filed under that client.
+    pub clients: Vec<String>,
+}
+
+/// What a daydream did.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Daydream {
+    /// What was read first, when logs were read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<LogImport>,
+    /// Sessions the detectors ran over again from their digests.
+    pub sessions_daydreamed: usize,
+    pub signals: usize,
+    pub suggestions: Vec<Suggestion>,
+    /// Patterns past the gate that had been suggested before.
+    pub already_suggested: usize,
+    /// Patterns past the gate that a memory already says.
+    pub already_known: usize,
+    /// Patterns seen, and not yet in enough sessions.
+    pub waiting: usize,
+}
+
+/// Everything seen of one pattern.
+#[derive(Default)]
+struct Seen<'a> {
+    /// Each session once, with what it counts for.
+    sessions: BTreeMap<(&'a str, &'a str), f64>,
+    clients: BTreeSet<&'a str>,
+    models: BTreeSet<&'a str>,
+    signals: Vec<&'a DaydreamSignal>,
+}
+
+impl<'a> Seen<'a> {
+    fn add(&mut self, signal: &'a DaydreamSignal) {
+        let weight = if signal.origin == Origin::AgentReported {
+            0.5
+        } else {
+            1.0
+        };
+        // A subagent's log is part of the session that started it: the same
+        // piece of work mustn't count twice.
+        self.sessions
+            .insert((&signal.client, root_session(&signal.session_id)), weight);
+        self.clients.insert(&signal.client);
+        self.models.extend(signal.models.iter().map(String::as_str));
+        self.signals.push(signal);
+    }
+
+    fn weight(&self) -> f64 {
+        self.sessions.values().sum()
+    }
+}
+
+/// The session a session belongs to: itself, or for a subagent's log (Claude
+/// Code's are `<session>/agent-<id>`) the session that started it.
+fn root_session(id: &str) -> &str {
+    id.split_once("/agent-").map_or(id, |(root, _)| root)
+}
+
+/// The failure a signal is about: the last part of its key.
+fn failure_of(signal: &DaydreamSignal) -> &str {
+    signal.signal_key.rsplit(':').next().unwrap_or_default()
+}
+
+/// A count and its noun: `1 session`, `3 sessions`.
+fn counted(text: &mut CleanText, count: usize, one: &'static str, many: &'static str) {
+    text.push_number(count as u64);
+    text.push_static(if count == 1 { one } else { many });
+}
+
+/// `text` up to and after the arrow `daydream::detect` put in it, both clean
+/// since they are cut from clean text.
+fn split_arrow(text: &CleanText) -> (CleanText, CleanText) {
+    match text.as_str().find(ARROW) {
+        Some(at) => {
+            let before = text.as_str()[..at].chars().count();
+            let arrow = ARROW.chars().count();
+            (text.truncated(before), text.skip_chars(before + arrow))
+        }
+        None => (text.clone(), CleanText::default()),
+    }
+}
+
+impl Engine {
+    /// Run the detectors over every session that hasn't had them since it
+    /// was last read, from its stored digest. An import already does this
+    /// for what it reads; this is for sessions restored from a backup, or
+    /// released from quarantine, or marked to be done again.
+    pub fn daydream_sessions(&self) -> Result<(usize, usize)> {
+        let pending = self.store.transcript_sessions_to_daydream()?;
+        if pending.is_empty() {
+            return Ok((0, 0));
+        }
+        let gate = self.scrub_gate()?;
+        let words = daydream::Words::default();
+        let mut signals = 0;
+        for session in &pending {
+            let digests = self
+                .store
+                .transcript_session_digest(session.id)?
+                .map(|json| daydream::parse_digest(&json))
+                .unwrap_or_default();
+            signals += self
+                .store
+                .daydream_signals_put(session.id, &daydream::detect(&digests, &words, &gate))?;
+        }
+        Ok((pending.len(), signals))
+    }
+
+    /// The reinforcement gate: suggest every pattern that has now been seen
+    /// in enough sessions and hasn't been suggested before.
+    pub fn daydream_suggest(&self) -> Result<Daydream> {
+        let gate = self.scrub_gate()?;
+        let signals = self.store.daydream_signals()?;
+        let needed = f64::from(self.config.daydream_min_sessions.max(1));
+        let mut suggested = self.store.hash_get_all(PROPOSED)?.unwrap_or_default();
+        let mut out = Daydream::default();
+
+        // Failures, by project and by what failed. A failure that was put
+        // right anywhere in the project is an experience; one that never
+        // was is a dead end.
+        let mut recovered: BTreeMap<(&str, &str), Seen<'_>> = BTreeMap::new();
+        let mut failed: BTreeMap<(&str, &str), Seen<'_>> = BTreeMap::new();
+        let mut corrections: BTreeMap<&str, Vec<&DaydreamSignal>> = BTreeMap::new();
+        for signal in &signals {
+            let project = signal.project.as_str();
+            match signal.detector.as_str() {
+                RECOVERY => recovered
+                    .entry((project, failure_of(signal)))
+                    .or_default()
+                    .add(signal),
+                TOOL_ERROR => failed
+                    .entry((project, failure_of(signal)))
+                    .or_default()
+                    .add(signal),
+                USER_CORRECTION => corrections.entry(project).or_default().push(signal),
+                _ => {}
+            }
+        }
+        failed.retain(|pattern, _| !recovered.contains_key(pattern));
+
+        let patterns = recovered
+            .iter()
+            .map(|(pattern, seen)| ("experience", pattern, seen))
+            .chain(
+                failed
+                    .iter()
+                    .map(|(pattern, seen)| ("dead_end", pattern, seen)),
+            );
+        for (kind, (project, failure), seen) in patterns {
+            if seen.weight() < needed {
+                out.waiting += 1;
+                continue;
+            }
+            let id = format!("{kind}:{project}:{failure}");
+            if suggested.contains_key(&id) {
+                out.already_suggested += 1;
+                continue;
+            }
+            // The words come from the first session that still has them.
+            let Some((signal, excerpt)) = seen
+                .signals
+                .iter()
+                .map(|s| (*s, gate.scan(&s.excerpt).0))
+                .find(|(_, excerpt)| !excerpt.is_empty())
+            else {
+                continue;
+            };
+            let (what, how) = split_arrow(&excerpt);
+            let sessions = seen.sessions.len();
+            let mut content = CleanText::from_static("Seen in ");
+            counted(&mut content, sessions, " session", " sessions");
+            content.push_static(": `");
+            content.push(&what);
+            content.push_static("` failed");
+            if !how.is_empty() {
+                content.push_static(" with `");
+                content.push(&how);
+                content.push_static("`");
+            }
+            content.push_static(".");
+            let then = signal
+                .detail
+                .get("then")
+                .and_then(Value::as_str)
+                .map(|t| gate.scan(&RawText::from(t)).0);
+            let edits = signal
+                .detail
+                .get("edits")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            if kind == "experience" {
+                content.push_static(" It was put right");
+                if edits > 0 {
+                    content.push_static(" after ");
+                    counted(&mut content, edits, " edit", " edits");
+                }
+                content.push_static(", and then it passed.");
+                if let Some(then) = then.as_ref().filter(|t| !t.is_empty()) {
+                    content.push_static(" What was said once it worked: ");
+                    content.push(then);
+                }
+            } else {
+                content.push_static(" Nothing in those sessions put it right.");
+            }
+            let content = self.reworded(content, &gate);
+            let extra = self.origin_fields(seen, &id);
+            let experience = if kind == "experience" {
+                Experience {
+                    outcome: "succeeded",
+                    breakthrough: then.filter(|t| !t.is_empty()).map(CleanText::into_string),
+                    approach: None,
+                }
+            } else {
+                // What failed is the approach; why is the error it gave.
+                Experience {
+                    outcome: "abandoned",
+                    breakthrough: None,
+                    approach: Some((one_line(what.as_str()), one_line(how.as_str()))),
+                }
+            };
+            self.land(
+                kind,
+                "episodic",
+                project,
+                &content,
+                seen,
+                &[id],
+                extra,
+                Some(experience),
+                &mut suggested,
+                &mut out,
+            )?;
+        }
+
+        // Corrections, by what they are about. Two are about the same thing
+        // when their words are close enough; each joins the first topic it
+        // is close to, in the store's fixed order, so the topics come out
+        // the same every time.
+        for (project, said) in corrections {
+            let mut topics: Vec<(Vec<f32>, CleanText, Seen<'_>)> = Vec::new();
+            for signal in said {
+                let text = gate.scan(&signal.excerpt).0;
+                if text.is_empty() {
+                    continue;
+                }
+                let vector = self.embed(text.as_str())?;
+                match topics
+                    .iter_mut()
+                    .find(|(centre, _, _)| cosine(centre, &vector) >= SAME_TOPIC)
+                {
+                    Some((_, _, seen)) => seen.add(signal),
+                    None => {
+                        let mut seen = Seen::default();
+                        seen.add(signal);
+                        topics.push((vector, text, seen));
+                    }
+                }
+            }
+            for (_, text, seen) in &topics {
+                if seen.weight() < needed {
+                    out.waiting += 1;
+                    continue;
+                }
+                // Known by any of the corrections in it, so a topic that
+                // gains one isn't suggested again.
+                let ids: Vec<String> = seen
+                    .signals
+                    .iter()
+                    .map(|s| format!("preference:{project}:{}", failure_of(s)))
+                    .collect();
+                if let Some(key) = ids.iter().find_map(|id| suggested.get(id).cloned()) {
+                    // A correction that joined a topic already suggested is
+                    // noted under the same memory.
+                    out.already_suggested += 1;
+                    let newcomers: Fields = ids
+                        .iter()
+                        .filter(|id| !suggested.contains_key(*id))
+                        .map(|id| (id.clone(), key.clone()))
+                        .collect();
+                    if !newcomers.is_empty() {
+                        self.store.hash_set(PROPOSED, &newcomers)?;
+                        suggested.extend(newcomers);
+                    }
+                    continue;
+                }
+                let mut content = CleanText::from_static("Corrected in ");
+                counted(&mut content, seen.sessions.len(), " session", " sessions");
+                content.push_static(", in these words: ");
+                content.push(text);
+                let content = self.reworded(content, &gate);
+                let extra = self.origin_fields(seen, &ids[0]);
+                self.land(
+                    "preference",
+                    "preference",
+                    project,
+                    &content,
+                    seen,
+                    &ids,
+                    extra,
+                    None,
+                    &mut suggested,
+                    &mut out,
+                )?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The fields that say where a suggestion came from.
+    fn origin_fields(&self, seen: &Seen<'_>, id: &str) -> Fields {
+        let refs: Vec<Value> = seen
+            .signals
+            .iter()
+            .map(|s| json!({"client": s.client, "session": s.session_id, "turn": s.turn_index}))
+            .collect();
+        let mut fields = Fields::from([
+            ("trust".to_owned(), CANDIDATE.to_owned()),
+            ("origin".to_owned(), ORIGIN.to_owned()),
+            ("source_refs".to_owned(), Value::Array(refs).to_string()),
+            // What a forget follows back to the signals' excerpts.
+            (
+                "signal_key".to_owned(),
+                seen.signals
+                    .first()
+                    .map(|s| s.signal_key.clone())
+                    .unwrap_or_default(),
+            ),
+            ("daydream_id".to_owned(), id.to_owned()),
+        ]);
+        // Seen in one client, it is that client's; in several, the project's.
+        if seen.clients.len() == 1 {
+            fields.insert(
+                "origin_client".to_owned(),
+                seen.clients
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        if !seen.models.is_empty() {
+            fields.insert(
+                "origin_model".to_owned(),
+                seen.models.iter().copied().collect::<Vec<_>>().join(", "),
+            );
+        }
+        fields
+    }
+
+    /// Write a suggestion as a candidate memory, and note it was made.
+    #[allow(clippy::too_many_arguments)]
+    fn land(
+        &self,
+        kind: &'static str,
+        namespace: &str,
+        project: &str,
+        content: &CleanText,
+        seen: &Seen<'_>,
+        ids: &[String],
+        extra: Fields,
+        experience: Option<Experience>,
+        suggested: &mut Fields,
+        out: &mut Daydream,
+    ) -> Result<()> {
+        let clients: Vec<String> = seen.clients.iter().map(|c| (*c).to_owned()).collect();
+        let mut tags = vec!["daydream".to_owned(), kind.replace('_', "-")];
+        if let [only] = clients.as_slice() {
+            tags.push(format!("client:{only}"));
+        }
+        let _audit =
+            op(Op::new("daydream_suggest").detail(json!({"sessions": seen.sessions.len()})));
+        // Not "full": a suggestion isn't sent off for fact extraction. The
+        // only model that may read one is the rewording, when it is asked for.
+        let written = self.remember_with(
+            content.as_str(),
+            Some(project).filter(|p| !p.is_empty()),
+            Some(&tags),
+            namespace,
+            false,
+            Some("raw"),
+            None,
+            Some("concluded"),
+            &Validity::default(),
+            &extra,
+        )?;
+        let key = match written.get("existing_key").and_then(Value::as_str) {
+            // A memory already says this. The pattern is noted as dealt
+            // with, against that memory, and nothing new is suggested.
+            Some(existing) => {
+                out.already_known += 1;
+                existing.to_owned()
+            }
+            None => {
+                let key = written["key"].as_str().unwrap_or_default().to_owned();
+                out.suggestions.push(Suggestion {
+                    key: key.clone(),
+                    kind,
+                    project: project.to_owned(),
+                    sessions: seen.sessions.len(),
+                    clients,
+                });
+                if let Some(experience) = experience {
+                    let approaches = experience
+                        .approach
+                        .filter(|(name, _)| {
+                            name.chars().count() >= crate::lifecycle::MIN_TOPIC_CHARS
+                        })
+                        .map(|(name, reason)| {
+                            let reason = if reason.is_empty() {
+                                "it kept failing".to_owned()
+                            } else {
+                                reason
+                            };
+                            vec![Map::from_iter([
+                                ("name".to_owned(), Value::String(name)),
+                                ("type".to_owned(), Value::String("approach".to_owned())),
+                                ("reason".to_owned(), Value::String(reason)),
+                            ])]
+                        });
+                    let sessions = seen.sessions.len();
+                    self.record_experience(
+                        &key,
+                        if sessions >= 4 { 4 } else { 3 },
+                        experience.outcome,
+                        i64::try_from(sessions).unwrap_or(1),
+                        approaches,
+                        experience.breakthrough.as_deref(),
+                        None,
+                        None,
+                    )?;
+                }
+                self.invalidate_abandoned_cache();
+                key
+            }
+        };
+        let noted: Fields = ids.iter().map(|id| (id.clone(), key.clone())).collect();
+        self.store.hash_set(PROPOSED, &noted)?;
+        suggested.extend(noted);
+        Ok(())
+    }
+
+    /// A suggestion's words, put better by the model when `DAYDREAM_LLM` is
+    /// on and a model is configured. The model sees scrubbed text and
+    /// nothing else, and what it writes goes through the gate before it is
+    /// used. Anything short of a usable answer leaves the words as they were.
+    fn reworded(&self, content: CleanText, gate: &Scrubber) -> CleanText {
+        if !self.config.daydream_llm {
+            return content;
+        }
+        let Some(llm) = self.llm() else {
+            return content;
+        };
+        let prompt = format!(
+            "Rewrite this note so it reads as one or two plain sentences a developer would write to remember \
+             what happened. Keep every command, error message and placeholder such as [redacted:...] exactly \
+             as it is. Add nothing that isn't in it. Reply with the rewritten note only.\n\n{}",
+            content.as_str()
+        );
+        match llm.complete(&self.config.fact_extraction_model, &prompt, 400) {
+            Ok(reply) => {
+                let reply = gate.scan(&RawText::new(reply.trim().to_owned())).0;
+                let length = reply.as_str().chars().count();
+                if (20..=crate::tools::MAX_SHORT_TEXT).contains(&length) {
+                    reply
+                } else {
+                    content
+                }
+            }
+            Err(_) => content,
+        }
+    }
+
+    /// Daydream now: read what is new in every client's logs (when `read`
+    /// is set), run the detectors over any session still waiting for them,
+    /// and suggest what has now been seen often enough. A person asks for
+    /// this; nothing calls it on a timer.
+    pub fn daydream_now(&self, read: bool) -> Result<Daydream> {
+        let imported = if read {
+            Some(self.import_all_logs(&ImportOptions::new(Origin::Disk))?)
+        } else {
+            None
+        };
+        let (sessions_daydreamed, signals) = self.daydream_sessions()?;
+        let mut done = self.daydream_suggest()?;
+        done.signals = signals + imported.as_ref().map_or(0, |i| i.signals);
+        done.sessions_daydreamed = sessions_daydreamed;
+        done.imported = imported;
+        Ok(done)
+    }
+
+    /// How many suggestions are waiting for a person, for the dashboard.
+    pub fn daydream_waiting(&self) -> Result<usize> {
+        Ok(self
+            .unconfirmed_with(None, usize::MAX, &["origin"])?
+            .iter()
+            .filter(|(_, row)| row.get("origin").map(String::as_str) == Some(ORIGIN))
+            .count())
+    }
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let scale = norm(a) * norm(b);
+    if scale > 0.0 { dot / scale } else { 0.0 }
+}
+
+/// The experience a suggestion records, beside its words.
+struct Experience {
+    outcome: &'static str,
+    breakthrough: Option<String>,
+    /// A dead end's name and the reason it was one.
+    approach: Option<(String, String)>,
+}
+
+/// Text on one line and no longer than a name may be: an approach's name is
+/// matched against what an agent proposes, and can't hold a line break.
+fn one_line(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(crate::lifecycle::MAX_TOPIC_CHARS)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagents_session_is_its_parents() {
+        assert_eq!(root_session("dba0082e/agent-a1b2"), "dba0082e");
+        assert_eq!(root_session("dba0082e"), "dba0082e");
+    }
+
+    #[test]
+    fn an_approach_name_is_one_line() {
+        assert_eq!(
+            one_line("cargo test \\\n  -p x\t--release"),
+            "cargo test \\ -p x --release"
+        );
+        assert_eq!(one_line("a\u{7}b"), "ab");
+    }
+
+    #[test]
+    fn an_excerpt_splits_at_its_arrow() {
+        let gate = omnimem_scrub::Scrubber::builder().build().unwrap();
+        let text = gate
+            .scan(&RawText::from(
+                "cargo test → error[E0308]: mismatched types",
+            ))
+            .0;
+        let (what, how) = split_arrow(&text);
+        assert_eq!(
+            (what.as_str(), how.as_str()),
+            ("cargo test", "error[E0308]: mismatched types")
+        );
+        let plain = gate.scan(&RawText::from("just a command")).0;
+        assert_eq!(split_arrow(&plain).1.as_str(), "");
+    }
+}

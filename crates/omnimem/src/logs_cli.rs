@@ -52,6 +52,18 @@ pub(crate) enum LogsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Daydream now: read what is new in every client's logs, then suggest
+    /// what has turned up in enough sessions to be worth remembering. Each
+    /// suggestion is a candidate for you to confirm or reject (`omnimem
+    /// trust list`, or the settings panel); nothing is believed until you do.
+    Daydream {
+        /// Don't read any logs first: work from what has been read already.
+        #[arg(long)]
+        no_import: bool,
+        /// One JSON object instead of the summary.
+        #[arg(long)]
+        json: bool,
+    },
     /// Where each client keeps its sessions on this machine, and what has
     /// been read from them.
     Sources {
@@ -194,10 +206,54 @@ pub(crate) fn scan(path: &Path, client_name: Option<&str>, json: bool) -> Result
     Ok(())
 }
 
+/// Daydream now. It needs the embedding model: a suggestion is a memory,
+/// which has to be searchable, and corrections are grouped by what they say.
+pub(crate) fn daydream(engine: &omnimem_engine::Engine, no_import: bool, json: bool) -> Result<()> {
+    let done = engine
+        .daydream_now(!no_import)
+        .map_err(|e| anyhow!("{e}"))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&done)?);
+        return Ok(());
+    }
+    if let Some(imported) = &done.imported {
+        print_import(imported);
+        print_errors(&imported.errors);
+    }
+    if done.suggestions.is_empty() {
+        println!("nothing new to suggest");
+    }
+    for suggestion in &done.suggestions {
+        println!(
+            "suggested: {} for {}, seen in {} ({})  {}",
+            suggestion.kind.replace('_', " "),
+            if suggestion.project.is_empty() {
+                "no project"
+            } else {
+                &suggestion.project
+            },
+            plural(suggestion.sessions, "session", "sessions"),
+            suggestion.clients.join(", "),
+            suggestion.key,
+        );
+    }
+    if done.waiting > 0 {
+        println!(
+            "{} seen so far in too few sessions to suggest",
+            plural(done.waiting, "pattern", "patterns")
+        );
+    }
+    if !done.suggestions.is_empty() {
+        println!("They are candidates until you confirm them: omnimem trust list");
+    }
+    Ok(())
+}
+
 /// The other two, on the database.
 pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
     let engine = crate::hook::open_engine(db)?;
     match command {
+        LogsCommand::Daydream { .. } => unreachable!("handled with the embedding model loaded"),
         LogsCommand::Scan { .. } => unreachable!("handled before a database is looked for"),
         LogsCommand::Sources { json } => {
             let sources = engine.log_sources().map_err(|e| anyhow!("{e}"))?;

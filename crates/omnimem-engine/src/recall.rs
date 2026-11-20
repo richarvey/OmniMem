@@ -444,6 +444,7 @@ impl Engine {
                 "content",
                 "trust",
                 "enriched_from",
+                "origin",
             ],
         )?;
         let mut entries = Vec::new();
@@ -457,6 +458,14 @@ impl Engine {
             let effort = integer(row, "effort_score");
             let memory_trust = omnimem_store::trust_of(row).to_owned();
             if memory_trust == trust::REJECTED {
+                continue;
+            }
+            // What daydream suggested is nobody's decision yet: its dead
+            // ends warn, and the guard acts on them, only once a person has
+            // accepted it.
+            if memory_trust == trust::CANDIDATE
+                && text(row, "origin") == Some(crate::propose::ORIGIN)
+            {
                 continue;
             }
             let scope_project = text(row, "project")

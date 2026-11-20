@@ -4,9 +4,9 @@ Daydream is OmniMem learning from the sessions you actually had, not only from w
 
 The name is deliberate. Other memory tools "dream": they rewrite memory unattended, in the background, while you're away. OmniMem daydreams, which is different in three ways:
 
-- **It happens while you're there.** A log is read when you import it, when a client's hook says a session has ended (if you've asked for that), or when you ask for a daydream. Nothing runs on a timer.
+- **It happens while you're there.** A log is read when you import it, when a client's hook says a session has ended (if you've asked for that), or when you ask for a daydream (`omnimem logs daydream`). Nothing runs on a timer.
 - **Secrets come out first.** Every log goes through the scrub gate before it is stored, embedded, logged or shown to a model. The gate is a fixed set of rules with no model in it.
-- **Nothing is believed without you.** What daydream finds is only a suggestion until a person accepts it.
+- **Nothing is believed without you.** What daydream finds is only a suggestion until a person accepts it, and no agent can accept one.
 
 This page covers what 7.2 has so far. The parts still being built are listed at the end.
 
@@ -31,6 +31,7 @@ omnimem logs scan ~/.claude/projects      # a dry run: what the gate would take 
 omnimem logs import ~/.claude/projects    # read a file, or a folder of them
 omnimem logs import --client claude-code  # read that client's own folders
 omnimem logs import --all                 # every client OmniMem can read
+omnimem logs daydream                     # read what's new, then suggest what's worth remembering
 ```
 
 `scan` imports nothing and opens no database. It shows a count for each rule and never what it found, so it is safe to run over real logs and paste the result somewhere. It uses the built-in rules and your settings; rules added in the settings panel apply when a log is imported.
@@ -39,7 +40,7 @@ omnimem logs import --all                 # every client OmniMem can read
 
 Sessions are filed under the name of the folder they were run in. `--project <name>` (or `OMNIMEM_PROJECT`) files them under a name you choose.
 
-Add `--json` to any of the three for one JSON object.
+Add `--json` to any of them for one JSON object.
 
 ## After each session, if you want that
 
@@ -85,6 +86,36 @@ Seven detectors run over a session's digest. They are deterministic: the same se
 
 The phrases that count as a correction are a built-in English list. `DAYDREAM_CORRECTION_LEXICON` points at a file of your own, one phrase a line.
 
+## From signals to suggestions
+
+One failure in one session is an accident. The same failure in several is worth remembering. So a pattern is only suggested once it has turned up in `DAYDREAM_MIN_SESSIONS` distinct sessions (2 by default), counted over everything ever read and not just the latest batch. A subagent's log counts as part of the session that started it, and a session an agent reported itself counts half, since the model chose what to say.
+
+Three kinds of thing get suggested:
+
+| What was seen | What is suggested |
+|---|---|
+| A failure that was later put right | An **experience**: what failed, with its error, and what was said once it worked |
+| A failure nothing ever put right | A **dead end**, with the command as the approach and the error as the reason |
+| Corrections about the same thing | A **preference**, in your own words |
+
+A suggestion's words are put together by rule, so the same sessions always suggest the same thing in the same words. For example:
+
+> Seen in 2 sessions: `cargo test -p tide-parser` failed with `error[E0308]: mismatched types`. It was put right after 1 edit, and then it passed. What was said once it worked: The latitude was being kept as text; parsing it fixes the build.
+
+`DAYDREAM_LLM=on` lets the model you've configured rewrite a suggestion to read better. It is sent the suggestion's scrubbed text and nothing else, only once the suggestion has been made, and what it writes goes through the gate before it is used.
+
+### Accepting one
+
+A suggestion is a memory with `trust: candidate`, `provenance: concluded` and `origin: daydream`. It carries the client and model it was seen with and the sessions and turns it came from. Seen in one client, it is filed under that client (`client:claude-code`); seen in several, under the project.
+
+You confirm or reject it where you confirm anything OmniMem concluded: the settings panel, or `omnimem trust list`, `omnimem trust confirm <key>` and `omnimem trust reject <key>`. Until you do:
+
+- recall can return it, marked as a candidate and ranked a little lower, as it does an extracted fact
+- it isn't in the session briefing
+- **a suggested dead end warns nobody, and the guard doesn't act on it.** Only one you have accepted joins the graveyard
+
+A pattern is suggested once. Reject the memory, or forget it, and it isn't suggested again. Forgetting it also empties the excerpts it was made from.
+
 ## Which clients
 
 | Client | In 7.2 |
@@ -96,6 +127,5 @@ The phrases that count as a correction are a built-in English list. `DAYDREAM_CO
 
 ## Still to come in 7.2
 
-- Turning signals that recur across sessions into suggestions you can accept: an experience with its dead end and its fix, or a preference in your own words
 - The Logs page in the settings panel, with upload and an in-browser scan
 - Session logs in the tray menu

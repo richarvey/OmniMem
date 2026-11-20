@@ -153,6 +153,13 @@ pub struct EngineConfig {
     /// `DAYDREAM_SOURCES`: the clients whose logs are read, by id. `None`,
     /// the default, is every client an adapter finds.
     pub daydream_sources: Option<Vec<String>>,
+    /// `DAYDREAM_MIN_SESSIONS`: how many sessions a pattern has to turn up
+    /// in before it is suggested. A session the agent reported itself
+    /// counts half.
+    pub daydream_min_sessions: u32,
+    /// `DAYDREAM_LLM`: let the configured model reword a suggestion that has
+    /// already been made, from its scrubbed text. Off by default.
+    pub daydream_llm: bool,
     /// `DEPRIORITISED_WEIGHT`
     pub deprioritised_weight: f64,
     /// `TRUST_DISPUTED_WEIGHT`: how much a memory in a confirmed, unresolved
@@ -244,6 +251,8 @@ impl Default for EngineConfig {
             transcript_retention_days: None,
             daydream: DaydreamMode::Manual,
             daydream_sources: None,
+            daydream_min_sessions: 2,
+            daydream_llm: false,
             deprioritised_weight: 0.2,
             trust_disputed_weight: 0.8,
             trust_candidate_weight: 0.9,
@@ -487,6 +496,10 @@ impl EngineConfig {
             graveyard_scope: graveyard_scope(d.graveyard_scope),
             audit_log: audit_level_from_env(),
             audit_retention_days: number("AUDIT_RETENTION_DAYS", d.audit_retention_days),
+            daydream_min_sessions: number("DAYDREAM_MIN_SESSIONS", d.daydream_min_sessions).max(1),
+            daydream_llm: text("DAYDREAM_LLM").is_some_and(|v| {
+                matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")
+            }),
             transcript_retention_days: transcript_retention(),
             daydream: daydream_mode(d.daydream),
             daydream_sources: text("DAYDREAM_SOURCES").map(|raw| {

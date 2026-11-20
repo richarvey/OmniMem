@@ -34,6 +34,7 @@ mod llm;
 pub mod logs;
 mod maintenance;
 mod projects;
+pub mod propose;
 pub mod pyfmt;
 mod recall;
 pub mod release;

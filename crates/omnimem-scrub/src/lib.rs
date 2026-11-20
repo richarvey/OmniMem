@@ -214,6 +214,12 @@ impl CleanText {
         self.0.push_str(&more.0);
     }
 
+    /// Append a number, which is nobody's secret.
+    pub fn push_number(&mut self, number: u64) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{number}");
+    }
+
     /// Append text written in OmniMem's own source.
     pub fn push_static(&mut self, more: &'static str) {
         self.0.push_str(more);

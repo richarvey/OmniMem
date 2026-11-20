@@ -417,14 +417,26 @@ impl Engine {
             // nothing from the session is ever logged.
             let _audit = omnimem_store::enter(omnimem_store::Actor::Hook, "");
             match self.import_queued_log(&payload) {
-                Ok(done) => info!(
-                    client = payload["client"].as_str().unwrap_or("?"),
-                    sessions = done.sessions_new + done.sessions_updated + done.sessions_appended,
-                    turns = done.turns,
-                    signals = done.signals,
-                    errors = done.errors.len(),
-                    "read a session log from the queue"
-                ),
+                Ok(done) => {
+                    info!(
+                        client = payload["client"].as_str().unwrap_or("?"),
+                        sessions =
+                            done.sessions_new + done.sessions_updated + done.sessions_appended,
+                        turns = done.turns,
+                        signals = done.signals,
+                        errors = done.errors.len(),
+                        "read a session log from the queue"
+                    );
+                    // With DAYDREAM=hooks a session's end is also when what
+                    // it added up to is suggested.
+                    match self.daydream_suggest() {
+                        Ok(found) if !found.suggestions.is_empty() => {
+                            info!(suggestions = found.suggestions.len(), "daydream suggested");
+                        }
+                        Ok(_) => {}
+                        Err(e) => warn!(error = %e, "daydream could not suggest"),
+                    }
+                }
                 Err(e) => warn!(error = %e, "could not read a queued session log"),
             }
         } else if let Err(e) = self.enrich(&payload) {

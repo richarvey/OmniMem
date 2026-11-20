@@ -478,6 +478,38 @@ impl Engine {
         provenance: Option<&str>,
         validity: &Validity,
     ) -> Result<Value> {
+        self.remember_with(
+            content,
+            project,
+            tags,
+            namespace,
+            force,
+            mode,
+            licence,
+            provenance,
+            validity,
+            &Fields::new(),
+        )
+    }
+
+    /// `remember_valid` with fields of the caller's own written in the same
+    /// transaction as the memory. Daydream uses it so a suggestion is a
+    /// `candidate` from the moment it exists, never accepted for an instant.
+    /// No MCP tool reaches this.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remember_with(
+        &self,
+        content: &str,
+        project: Option<&str>,
+        tags: Option<&[String]>,
+        namespace: &str,
+        force: bool,
+        mode: Option<&str>,
+        licence: Option<&str>,
+        provenance: Option<&str>,
+        validity: &Validity,
+        extra: &Fields,
+    ) -> Result<Value> {
         let validity_fields = crate::validity::validity_fields(
             crate::validity::instant_arg("valid_from", validity.valid_from.as_deref())?,
             crate::validity::instant_arg("valid_to", validity.valid_to.as_deref())?,
@@ -542,6 +574,7 @@ impl Engine {
                 fields.insert("project_name".to_owned(), p.to_owned());
             }
         }
+        fields.extend(extra.clone());
         self.store.upsert(&key, &fields, Some(&vector))?;
         info!(%key, namespace, "stored memory");
 

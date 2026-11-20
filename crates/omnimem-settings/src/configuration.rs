@@ -490,6 +490,27 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Leave empty for every client OmniMem finds. Or name the ones to read, separated by commas: claude-code, codex, cursor, copilot, kiro, vibe, opencode.",
             ),
             setting(
+                "DAYDREAM_MIN_SESSIONS",
+                "Sessions before something is suggested",
+                Kind::Integer,
+                "2",
+                "How many sessions a failure or a correction has to turn up in before OmniMem suggests remembering it. One failure in one session is an accident. A session an agent reported itself counts half.",
+            ),
+            setting(
+                "DAYDREAM_LLM",
+                "Let the model reword suggestions",
+                Kind::Flag,
+                "off",
+                "A suggestion's words are put together by rule, the same every time. Switch this on and the model you've configured rewrites each one to read better. It is only ever sent text the scrub gate has been through, and only a suggestion that has already been made.",
+            ),
+            setting(
+                "DAYDREAM_CORRECTION_LEXICON",
+                "Phrases that mark a correction",
+                Kind::Text,
+                "",
+                "The path of a file with one phrase a line. A reply that starts with one of them is taken as you putting the agent right. Leave empty for the built-in English list (no, that's wrong, not what I asked, undo and so on).",
+            ),
+            setting(
                 "SCRUB_RULES_FILE",
                 "Extra scrub rules",
                 Kind::Text,
