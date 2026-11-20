@@ -134,7 +134,7 @@ pub enum Error {
 /// fn needs_serialize<T: serde::Serialize>(_: &T) {}
 /// needs_serialize(&omnimem_scrub::RawText::from("x"));
 /// ```
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(transparent)]
 pub struct RawText(String);
 
@@ -615,6 +615,23 @@ impl Scrubber {
         let mut session = self.session();
         let clean = session.scan(raw);
         (clean, session.finish())
+    }
+
+    /// A short keyed hash of some raw text: equal for equal text, and no use
+    /// for getting the text back without this gate's key. It lets "the same
+    /// file content again" be noticed without the content being kept.
+    pub fn keyed_hash(&self, raw: &RawText) -> String {
+        use std::fmt::Write as _;
+        let mut hasher = Sha256::new();
+        hasher.update(self.key);
+        hasher.update(b"omnimem-scrub keyed hash\0");
+        hasher.update(raw.0.as_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(16);
+        for byte in &digest[..8] {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
     }
 
     fn rule_id(&self, rule: Option<usize>) -> &str {

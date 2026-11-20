@@ -6,6 +6,9 @@ Format: [version] - date - description
 
 Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. This section grows as the line does; the plan is `docs/daydream-spec.md`.
 
+### Added
+- **`omnimem-transcripts`, and the Claude Code adapter.** A new crate reads each client's session logs into one model: a session (client, version, models, project, times) of turns (role, text, tool calls with what they were asked, how they ended, the exit code and a class for why they failed). The Claude Code adapter is the first, built from session files Claude Code 2.1.290 to 2.1.326 wrote: it reads `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`), takes a subagent's log as a session of its own, joins the several events of one assistant message into one turn, and leaves out what the client added itself (injected context, a compaction's summary, repeated requests). A log still being written is read only as far as a point it can be carried on from, so reading it in two goes gives the same turns as reading it in one, and a half-written last line costs that line only. Nothing reads these sessions into the store yet: that is the import commands, which come next
+
 ### Changed
 - **The store moves to schema version 7**, which adds the tables daydream keeps: where session logs are and how far each was read, one row per session with the gate's findings, the signals found in them, and a person's own scrub rules and registered secrets. No memory changes. 7.1 and older refuse a store a 7.2 build has opened, so **back up before upgrading** if you might go back
 - **By default no session text is stored.** `TRANSCRIPT_RETENTION` is `none` on every kind of install: OmniMem keeps an index of what it read and what it found, never the conversation. `scrubbed:<days>` keeps each session's scrubbed turns for that long, and they are dropped when the time is up (at start and in the maintenance pass)

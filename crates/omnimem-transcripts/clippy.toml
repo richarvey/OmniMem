@@ -1,0 +1,17 @@
+# Raw transcript text exists only inside this crate and omnimem-scrub,
+# so neither may print or log at all: there is then no line of code that
+# could put an unscanned secret in a log. lib.rs denies the lint.
+disallowed-macros = [
+    { path = "std::print", reason = "raw transcript text must never be printed" },
+    { path = "std::println", reason = "raw transcript text must never be printed" },
+    { path = "std::eprint", reason = "raw transcript text must never be printed" },
+    { path = "std::eprintln", reason = "raw transcript text must never be printed" },
+    { path = "std::dbg", reason = "raw transcript text must never be printed" },
+    { path = "tracing::trace", reason = "raw transcript text must never be logged" },
+    { path = "tracing::debug", reason = "raw transcript text must never be logged" },
+    { path = "tracing::info", reason = "raw transcript text must never be logged" },
+    { path = "tracing::warn", reason = "raw transcript text must never be logged" },
+    { path = "tracing::error", reason = "raw transcript text must never be logged" },
+    { path = "tracing::event", reason = "raw transcript text must never be logged" },
+    { path = "tracing::span", reason = "raw transcript text must never be logged" },
+]

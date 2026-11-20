@@ -18,10 +18,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 omnimem-scrub = { path = "../crates/omnimem-scrub" }
+omnimem-transcripts = { path = "../crates/omnimem-transcripts" }
 
 [[bin]]
 name = "scrub"
 path = "fuzz_targets/scrub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "claude_code"
+path = "fuzz_targets/claude_code.rs"
 test = false
 doc = false
 bench = false

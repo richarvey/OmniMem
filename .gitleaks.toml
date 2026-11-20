@@ -12,4 +12,5 @@ regexes = [
 paths = [
   '''^crates/omnimem-scrub/tests/''',
   '''^crates/omnimem-scrub-wasm/tests/''',
+  '''^crates/omnimem-transcripts/tests/fixtures/''',
 ]

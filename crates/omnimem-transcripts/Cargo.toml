@@ -1,0 +1,21 @@
+[package]
+name = "omnimem-transcripts"
+description = "Session logs from AI clients, read into one model and handed to the scrub gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+omnimem-scrub.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+omnimem-scrub = { workspace = true, features = ["os-random"] }
