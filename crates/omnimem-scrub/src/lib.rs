@@ -818,13 +818,66 @@ pub struct ScanSession<'a> {
     report: Report,
 }
 
+/// `text` without what can't be seen and gets between a rule and a secret:
+/// terminal colour and cursor sequences, and zero-width characters. A token
+/// printed in colour has `ESC [ 0 m` hard against its first letter, which
+/// is a letter where the rule expects the token to start; a zero-width
+/// space inside a token cuts it in two for every rule. Neither is part of
+/// what was said, so they are taken out before anything is matched, and the
+/// text that goes on is without them.
+fn without_invisibles(text: &str) -> std::borrow::Cow<'_, str> {
+    const ZERO_WIDTH: [char; 5] = ['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'];
+    if !text.contains(['\u{1b}', '\u{9b}']) && !text.contains(ZERO_WIDTH) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // CSI: ESC [ (or the single character), parameters, a final byte.
+            '\u{1b}' if chars.peek() == Some(&'[') => {
+                chars.next();
+                skip_csi(&mut chars);
+            }
+            '\u{9b}' => skip_csi(&mut chars),
+            // OSC: ESC ] ... ended by BEL or ESC \ (a window title, a link).
+            '\u{1b}' if chars.peek() == Some(&']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                }
+            }
+            // A lone escape, or one before a single character.
+            '\u{1b}' => {}
+            c if ZERO_WIDTH.contains(&c) => {}
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The rest of a control sequence: its parameters and intermediates, up to
+/// and including its final byte.
+fn skip_csi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(next) = chars.next_if(|c| ('\u{20}'..='\u{3f}').contains(c)) {
+        let _ = next;
+    }
+    chars.next_if(|c| ('\u{40}'..='\u{7e}').contains(c));
+}
+
 impl ScanSession<'_> {
     /// Scan one segment (a turn, a tool output) and hand back what may go on.
     pub fn scan(&mut self, raw: &RawText) -> CleanText {
         let scrubber = self.scrubber;
         let segment = self.report.segments;
         self.report.segments += 1;
-        let mut text = std::borrow::Cow::Borrowed(raw.0.as_str());
+        let mut text = without_invisibles(raw.0.as_str());
         for _ in 0..MAX_PASSES {
             let hits = scrubber.find(&text);
             if hits.is_empty() {
@@ -1118,6 +1171,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn colour_codes_and_zero_width_characters_hide_nothing() {
+        let key = concat!("ghp_", "Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L");
+        // Printed in colour: the reset's `m` is hard against the token.
+        let coloured = format!("\u{1b}[1;32mtoken:\u{1b}[0m \u{1b}[33m{key}\u{1b}[0m done");
+        let out = clean(&coloured);
+        assert!(!out.contains(key), "{out}");
+        assert!(out.starts_with("token: [redacted:github-token#"), "{out}");
+        assert!(!out.contains('\u{1b}'));
+        // Cut in two by a zero-width space, or a joiner, or a BOM.
+        for hidden in ['\u{200b}', '\u{200d}', '\u{feff}', '\u{2060}'] {
+            let split = format!("key {}{hidden}{}", &key[..12], &key[12..]);
+            let out = clean(&split);
+            assert!(!out.contains(&key[12..]), "{out}");
+            assert!(out.contains("[redacted:github-token#"), "{out}");
+        }
+        // A window title and a hyperlink go the same way, and text with
+        // none of this in it is not touched.
+        assert_eq!(clean("\u{1b}]0;my title\u{7}plain"), "plain");
+        assert_eq!(
+            clean("\u{1b}]8;;https://example.org\u{1b}\\link\u{1b}]8;;\u{1b}\\"),
+            "link"
+        );
+        assert_eq!(
+            clean("nothing to see: café, 日本語, a\tb"),
+            "nothing to see: café, 日本語, a\tb"
+        );
+        // Scanning what came out changes nothing.
+        let once = clean(&coloured);
+        assert_eq!(clean(&once), once);
     }
 
     #[test]

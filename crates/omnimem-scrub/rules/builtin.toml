@@ -151,7 +151,7 @@ keywords = ["eyj"]
 [[rules]]
 id = "url-password"
 description = "A password in a URL's userinfo (postgres://user:pass@host)"
-regex = '''\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s:/@'"]+:([^\s@/'"]+)@'''
+regex = '''\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s:/@'"]*:([^\s@/'"]+)@'''
 keywords = ["://"]
 
 [[rules]]
@@ -175,7 +175,7 @@ keywords = ["cookie"]
 [[rules]]
 id = "env-secret"
 description = "A .env-style assignment whose name says it holds a secret"
-regex = '''(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*(?i:secret|token|password|passwd|passphrase|api_?key|private_?key|access_?key|credential|_pwd|pwd_)[A-Za-z0-9_]*=["']?([^\s"'#]+)'''
+regex = '''(?m)(?:^[ \t]*(?:export[ \t]+)?|[ \t](?:-e|--env)[ \t]+)(?:[A-Za-z0-9_]*(?i:secret|token|password|passwd|passphrase|api_?key|private_?key|access_?key|app_key|master_key|encryption_key|signing_key|credential|_pwd|pwd_)[A-Za-z0-9_]*|[A-Za-z0-9_]*(?i:_pass))=["']?([^\s"'#]+)'''
 keywords = ["secret", "token", "pass", "pwd", "key", "credential"]
 # A dump of five or more of them in one output is a .env file: drop it whole.
 blockAt = 5
@@ -192,8 +192,18 @@ regexes = ['''(?i)_(?:file|path|dir)=''']
 [[rules]]
 id = "password-flag"
 description = "A password or token given as a command-line flag"
-regex = '''(?i)(?:^|\s)--?(?:password|passwd|pass|token|api-key|apikey|secret|auth-token|access-token)(?:=|\s+)["']?([^\s"'\-][^\s"']*)'''
+regex = '''(?i)(?:^|\s)--?(?:[a-z0-9]+-){0,3}(?:password|passwd|pass|token|api-key|apikey|secret|auth-token|access-token)(?:=|\s+)["']?([^\s"'\-][^\s"']*)'''
 keywords = ["pass", "token", "key", "secret"]
+
+[rules.allowlist]
+description = "A reference to a variable, not a value"
+regexes = ['''^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>|\$\(.*)$''']
+
+[[rules]]
+id = "basic-auth-flag"
+description = "The password of curl's or wget's -u user:password"
+regex = '''\b(?:curl|wget|http|https)\b[^\n]*?\s(?:-u|--user)[ \t]+["']?[^\s:"']+:([^\s"']+)'''
+keywords = ["curl", "wget", "http"]
 
 [rules.allowlist]
 description = "A reference to a variable, not a value"
@@ -210,7 +220,7 @@ keywords = ["mysql", "mariadb", "sshpass"]
 [[rules]]
 id = "password-quoted"
 description = "A quoted value given to a password key, whatever it looks like"
-regex = '''(?i)(?:[A-Za-z0-9_\-]*(?:password|passwd|passphrase)|[A-Za-z0-9_\-]+[_\-]pwd)\b["']?\s*(?:[:=]|=>|:=)\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})')'''
+regex = '''(?i)(?:[A-Za-z0-9_\-]*(?:password|passwd|passphrase)|[A-Za-z0-9_\-]+[_\-]pwd)\b(?:\\?["'])?\s*(?:[:=]|=>|:=)\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|\\"([^"\\\n]{4,})\\")'''
 keywords = ["pass", "pwd"]
 
 [[rules]]
@@ -226,7 +236,7 @@ regexes = ['''^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|[A-Za-z_]+(?:(?:\.|::|->)[A-Za-
 [[rules]]
 id = "generic-secret"
 description = "A random-looking value next to secret, token, api_key and similar"
-regex = '''(?i)[A-Za-z0-9_\-]*(?:api[_\-]?key|apikey|secret|token|auth[_\-]?key|access[_\-]?key|client[_\-]?secret|private[_\-]?key|credentials?|authorization|session[_\-]?id)s?\b["']?\s*(?:[:=]|=>|:=)\s*["'`]?([A-Za-z0-9_\-+/=.~]{10,})(?:["'`\s,;]|$)'''
+regex = '''(?i)[A-Za-z0-9_\-]*(?:api[_\-]?key|apikey|secret[_\-]?key(?:[_\-]?base)?|secret|token|auth[_\-]?key|access[_\-]?key|encryption[_\-]?key|signing[_\-]?key|master[_\-]?key|client[_\-]?secret|private[_\-]?key|credentials?|authorization|session[_\-]?id)s?\b(?:\\?["'])?\s*(?:[:=]|=>|:=)\s*(?:\\?["'`])?([A-Za-z0-9_\-+/=.~]{10,})(?:[\\"'`\s,;]|$)'''
 keywords = ["key", "secret", "token", "credential", "authorization", "session"]
 entropy = 3.5
 
