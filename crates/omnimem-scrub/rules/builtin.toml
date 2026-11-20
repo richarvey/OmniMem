@@ -1,0 +1,231 @@
+# OmniMem's built-in scrub rules, in gitleaks' rule format.
+#
+# Anything gitleaks reads here means what it means to gitleaks: `regex`,
+# `secretGroup`, `entropy`, `keywords` and the allowlists. Two keys are
+# OmniMem's own, and gitleaks ignores them:
+#
+#   blockAt = N   N hits of this rule in one turn or tool output drop the whole
+#                 segment rather than redacting the values (1 = any hit)
+#   tags          "pii:<class>" marks a personal-data rule (rules/pii.toml),
+#                 only loaded when SCRUB_PII names its class
+#
+# Only the secret is redacted, never the whole match, so "password=" stays in
+# the text and a detector can still read "the login failed".
+#
+# Rule ids are lowercase kebab-case: they appear in placeholders such as
+# [redacted:aws-access-key#3f2a], in findings reports and on the Logs page.
+
+title = "OmniMem built-in scrub rules"
+
+# ── Layer 1: known formats ──────────────────────────────────────────────────
+
+[[rules]]
+id = "anthropic-api-key"
+description = "Anthropic API or admin key"
+regex = '''\b(sk-ant-[a-z0-9]{2,12}-[A-Za-z0-9_\-]{16,})'''
+keywords = ["sk-ant-"]
+
+[[rules]]
+id = "openai-api-key"
+description = "OpenAI project, service account or admin key"
+regex = '''\b(sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_\-]{16,})'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "openai-legacy-key"
+description = "OpenAI user key in the older formats"
+regex = '''\b(sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{48})\b'''
+keywords = ["sk-"]
+
+[[rules]]
+id = "generic-sk-key"
+description = "A provider key in the common sk-/pk-/rk- shape"
+regex = '''(?i)\b((?:sk|pk|rk)-[A-Za-z0-9_\-]{16,})'''
+keywords = ["sk-", "pk-", "rk-"]
+
+[[rules]]
+id = "aws-access-key"
+description = "AWS access key id"
+regex = '''\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b'''
+keywords = ["a3t", "akia", "asia", "abia", "acca"]
+
+[[rules]]
+id = "aws-secret-key"
+description = "AWS secret access key assigned to a variable or setting"
+regex = '''(?i)\baws_?(?:secret)?_?(?:access)?_?key(?:_id)?\b["']?\s*(?:[:=]|=>)\s*["']?([A-Za-z0-9/+=]{40})\b'''
+keywords = ["aws"]
+
+[[rules]]
+id = "github-token"
+description = "GitHub personal, OAuth, app or refresh token"
+regex = '''\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,})'''
+keywords = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+
+[[rules]]
+id = "github-fine-grained-token"
+description = "GitHub fine-grained personal access token"
+regex = '''\b(github_pat_[A-Za-z0-9_]{40,})'''
+keywords = ["github_pat_"]
+
+[[rules]]
+id = "gitlab-token"
+description = "GitLab personal, deploy, runner or pipeline token"
+regex = '''\b((?:glpat|gldt|glrt|glptt|glcbt|gloas|glsoat|glffct)-[A-Za-z0-9_\-]{20,})'''
+keywords = ["glpat-", "gldt-", "glrt-", "glptt-", "glcbt-", "gloas-", "glsoat-", "glffct-"]
+
+[[rules]]
+id = "slack-token"
+description = "Slack bot, user, app or refresh token"
+regex = '''\b(xox[abposre]-[A-Za-z0-9\-]{10,})'''
+keywords = ["xox"]
+
+[[rules]]
+id = "slack-webhook"
+description = "Slack incoming webhook URL"
+regex = '''(?i)hooks\.slack\.com/(?:services|workflows|triggers)/([A-Za-z0-9+/]{20,})'''
+keywords = ["hooks.slack.com"]
+
+[[rules]]
+id = "stripe-key"
+description = "Stripe secret or restricted key"
+regex = '''\b((?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,})'''
+keywords = ["sk_live_", "rk_live_", "sk_test_", "rk_test_"]
+
+[[rules]]
+id = "google-api-key"
+description = "Google API key"
+regex = '''\b(AIza[0-9A-Za-z_\-]{35})'''
+keywords = ["aiza"]
+
+[[rules]]
+id = "tailscale-key"
+description = "Tailscale auth, API or OAuth key"
+regex = '''\b(tskey-[A-Za-z0-9\-]{16,})'''
+keywords = ["tskey-"]
+
+[[rules]]
+id = "cloudflare-token"
+description = "Cloudflare API token or global key next to its name"
+regex = '''(?i)\b(?:cloudflare|cf)[\w.\-]{0,20}(?:token|key)\b["']?\s*(?:[:=]|=>)\s*["']?([A-Za-z0-9_\-]{37,45})\b'''
+keywords = ["cloudflare", "cf_", "cf-"]
+
+[[rules]]
+id = "cloudflare-origin-ca-key"
+description = "Cloudflare origin CA key"
+regex = '''\b(v1\.0-[a-f0-9]{24}-[a-f0-9]{146})\b'''
+keywords = ["v1.0-"]
+
+[[rules]]
+id = "huggingface-token"
+description = "Hugging Face access token"
+regex = '''\b(hf_[A-Za-z0-9]{30,})\b'''
+keywords = ["hf_"]
+
+[[rules]]
+id = "npm-token"
+description = "npm access token"
+regex = '''\b(npm_[A-Za-z0-9]{36})\b'''
+keywords = ["npm_"]
+
+[[rules]]
+id = "pypi-token"
+description = "PyPI upload token"
+regex = '''\b(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_\-]{50,})'''
+keywords = ["pypi-ageichlwas5vcmc"]
+
+[[rules]]
+id = "private-key"
+description = "A private key block (PEM, OpenSSH, PGP)"
+regex = '''-----BEGIN[ A-Z0-9_\-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[ A-Z0-9_\-]{0,100}PRIVATE KEY(?: BLOCK)?-----|\z)'''
+keywords = ["private key"]
+blockAt = 1
+
+[[rules]]
+id = "jwt"
+description = "JSON Web Token"
+regex = '''\b(eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})'''
+keywords = ["eyj"]
+
+# ── Layer 2: credentials in structure ───────────────────────────────────────
+
+[[rules]]
+id = "url-password"
+description = "A password in a URL's userinfo (postgres://user:pass@host)"
+regex = '''\b[A-Za-z][A-Za-z0-9+.\-]{1,20}://[^\s:/@'"]+:([^\s@/'"]+)@'''
+keywords = ["://"]
+
+[[rules]]
+id = "authorization-header"
+description = "The credentials of an Authorization or Proxy-Authorization header"
+regex = '''(?i)\b(?:proxy-)?authorization\b["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|bot|negotiate|apikey)\s+([A-Za-z0-9._~+/=\-]{8,})'''
+keywords = ["authorization"]
+
+[[rules]]
+id = "bearer-token"
+description = "A bearer token anywhere in the text"
+regex = '''(?i)\bbearer\s+([A-Za-z0-9._~+/=\-]{12,})'''
+keywords = ["bearer"]
+
+[[rules]]
+id = "cookie-header"
+description = "The name=value pairs of a Cookie or Set-Cookie header"
+regex = '''(?i)\b(?:set-)?cookie\s*:\s*([^\s=;:]+=[^\r\n]+)'''
+keywords = ["cookie"]
+
+[[rules]]
+id = "env-secret"
+description = "A .env-style assignment whose name says it holds a secret"
+regex = '''(?m)^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*(?i:secret|token|password|passwd|passphrase|api_?key|private_?key|access_?key|credential|_pwd|pwd_)[A-Za-z0-9_]*=["']?([^\s"'#]+)'''
+keywords = ["secret", "token", "pass", "pwd", "key", "credential"]
+# A dump of five or more of them in one output is a .env file: drop it whole.
+blockAt = 5
+
+[rules.allowlist]
+description = "Switches, small numbers and references to another variable"
+regexes = ['''^(?i:true|false|yes|no|on|off|null|none|nil|\d{1,5}|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>)$''']
+
+[[rules]]
+id = "password-flag"
+description = "A password or token given as a command-line flag"
+regex = '''(?i)(?:^|\s)--?(?:password|passwd|pass|token|api-key|apikey|secret|auth-token|access-token)(?:=|\s+)["']?([^\s"'\-][^\s"']*)'''
+keywords = ["pass", "token", "key", "secret"]
+
+[rules.allowlist]
+description = "A reference to a variable, not a value"
+regexes = ['''^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|<[^>]*>|\$\(.*)$''']
+
+[[rules]]
+id = "password-short-flag"
+description = "mysql's -pPASSWORD and sshpass -p PASSWORD"
+regex = '''\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?\s-p([^\s"'\-][^\s"']*)|\bsshpass\b[^\n]*?\s-p\s*["']?([^\s"']+)'''
+keywords = ["mysql", "mariadb", "sshpass"]
+
+# ── Layer 3: keyword plus entropy ───────────────────────────────────────────
+
+[[rules]]
+id = "password-quoted"
+description = "A quoted value given to a password key, whatever it looks like"
+regex = '''(?i)(?:[A-Za-z0-9_\-]*(?:password|passwd|passphrase)|[A-Za-z0-9_\-]+[_\-]pwd)\b["']?\s*(?:[:=]|=>|:=)\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})')'''
+keywords = ["pass", "pwd"]
+
+[[rules]]
+id = "password-assignment"
+description = "An unquoted value given to a password key"
+regex = '''(?i)(?:[A-Za-z0-9_\-]*(?:password|passwd|passphrase)|[A-Za-z0-9_\-]+[_\-]pwd)\b\s*(?:[:=]|=>|:=)\s*([^\s"'`,;(){}\[\]<>|&]{4,})(?:[\s,;|&]|$)'''
+keywords = ["pass", "pwd"]
+
+[rules.allowlist]
+description = "Code that names where a password comes from, and type names"
+regexes = ['''^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|[A-Za-z_]+(?:(?:\.|::|->)[A-Za-z_]+)+|(?i:null|none|nil|true|false|undefined|string|str|&str|bool|boolean|required|optional|secret|hidden|redacted)|\*+|[xX]+)$''']
+
+[[rules]]
+id = "generic-secret"
+description = "A random-looking value next to secret, token, api_key and similar"
+regex = '''(?i)[A-Za-z0-9_\-]*(?:api[_\-]?key|apikey|secret|token|auth[_\-]?key|access[_\-]?key|client[_\-]?secret|private[_\-]?key|credentials?|authorization|session[_\-]?id)s?\b["']?\s*(?:[:=]|=>|:=)\s*["'`]?([A-Za-z0-9_\-+/=.~]{10,})(?:["'`\s,;]|$)'''
+keywords = ["key", "secret", "token", "credential", "authorization", "session"]
+entropy = 3.5
+
+[rules.allowlist]
+description = "Placeholders, obvious examples and dotted names (code saying where the value comes from)"
+stopwords = ["example", "placeholder", "changeme", "your_", "your-", "xxxxxxxx"]
+regexes = ['''^[A-Za-z_]+(?:\.[A-Za-z_]+)+$''']

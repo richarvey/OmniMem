@@ -1,0 +1,5 @@
+{
+  "key": "0707070707070707070707070707070707070707070707070707070707070707",
+  "pii": "email,phone,ip,tailnet",
+  "rules": "[[rules]]\nid = \"house-token\"\nregex = '''\\bomm_[a-z0-9]{12}\\b'''\n"
+}

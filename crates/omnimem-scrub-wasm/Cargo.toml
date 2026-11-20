@@ -1,0 +1,20 @@
+[package]
+name = "omnimem-scrub-wasm"
+description = "The scrub gate as a WebAssembly module, so the settings panel can scan a log in the browser before it is uploaded"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib is the .wasm; rlib lets the workspace's native tests drive the same
+# functions.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+omnimem-scrub.workspace = true
+serde.workspace = true
+serde_json.workspace = true

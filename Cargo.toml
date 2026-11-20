@@ -12,6 +12,8 @@ default-members = [
     "crates/omnimem-llm",
     "crates/omnimem-mcp",
     "crates/omnimem-rss",
+    "crates/omnimem-scrub",
+    "crates/omnimem-scrub-wasm",
     "crates/omnimem-settings",
     "crates/omnimem-store",
 ]
@@ -34,6 +36,8 @@ omnimem-app = { path = "crates/omnimem-app" }
 omnimem-desktop = { path = "crates/omnimem-desktop" }
 omnimem-llm = { path = "crates/omnimem-llm" }
 omnimem-rss = { path = "crates/omnimem-rss" }
+omnimem-scrub = { path = "crates/omnimem-scrub", default-features = false }
+omnimem-scrub-wasm = { path = "crates/omnimem-scrub-wasm" }
 omnimem-settings = { path = "crates/omnimem-settings" }
 
 # Storage: SQLite compiled in, so the binary needs no system library.
@@ -52,6 +56,8 @@ rmcp = { version = "3.9", features = ["transport-streamable-http-server", "elici
 axum = "0.8"
 tokio-util = "0.7"
 toml_edit = "0.25"
+# The scrub gate reads gitleaks-format rule files.
+toml = "1.2"
 # OAuth: tokens from the OS random source, PKCE's base64url, redirect URLs.
 getrandom = "0.4"
 base64 = "0.23"
@@ -85,6 +91,10 @@ ulid = "3.0"
 
 # Skills: unified diffs for proposals, zip bundles for transfer (deflate only).
 similar = "3.2"
+
+# Property tests (the scrub gate).
+proptest = "1"
+
 # Query expansion cache keys, derived as 6.x derived them.
 sha1 = "0.11"
 

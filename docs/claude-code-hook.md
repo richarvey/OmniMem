@@ -172,10 +172,16 @@ What it will not do:
   once (a `/clear` then an exit), and a duplicate doubles that session's weight
   in every later recall. A marker key makes it write once.
 * **It will not store credentials.** A transcript is exactly where secrets
-  surface: a command that printed a token, a config dump, a pasted key. Known
-  credential shapes are redacted before anything is written, because recall
-  would otherwise put a live secret back into a later session's context. The
-  redaction is deliberately blunt, and a false positive costs one redacted line.
+  surface: a command that printed a token, a config dump, a pasted key. The
+  record goes through the scrub gate before anything is written, because recall
+  would otherwise put a live secret back into a later session's context. From
+  7.2 that is the full rule pack (provider tokens, passwords in URLs, headers,
+  `.env` lines and flags, random-looking values beside a secret's name) plus
+  OmniMem's own token and API key wherever they appear, and a secret becomes a
+  placeholder such as `[redacted:github-token#3f2a]`. If the gate can't load
+  (a `SCRUB_RULES_FILE` that doesn't parse), the hook records nothing rather
+  than recording through fewer rules. See
+  [Session logs](configuration.md#session-logs).
 
 What it cannot promise: Claude Code does not guarantee SessionEnd fires on a
 crash, a `SIGKILL`, or a closed terminal, and does not promise the transcript is

@@ -1,0 +1,7 @@
+cafÃ© token: ghp_Zq8LkP0vXa9TbNq8Zr2LkP0vXa9TbNq8Zr2L âœ“
+bad utf8 ÿþ password: hunter2correcthorse
+omm_abc123def456 from ric@example.org on 192.168.1.20
+ðŸ”‘ = sk_live_Zq8LkP0vXa9TbNq8Zr2LkP0v
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBg
+-----END PRIVATE KEY-----

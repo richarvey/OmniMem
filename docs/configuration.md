@@ -101,6 +101,18 @@ Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memorie
 | `PROJECT_DOMAIN_CACHE_TTL_SECONDS` | `60` | How long `recall(domain_filter=...)` caches which projects hold which domains. Project writes clear it. `0` rescans every time |
 | `BACKUP_DIR` | `backups/` beside the database | Where `dump_to_file()` and the Backups page write, and where restores are read from |
 
+## Session logs
+
+A session log is where credentials turn up: a command that printed a token, a pasted `.env`, a URL with a password in it. So everything OmniMem reads from one goes through the scrub gate first, before it is stored, embedded, logged or sent to a model. The gate is a fixed set of rules with no model in it, so the same text always comes out the same way. From 7.2 it is what cleans the record a finished Claude Code session leaves (the SessionEnd hook), and it is the gate daydream's session logs will pass through.
+
+A secret is replaced by a placeholder that names the rule which found it, such as `[redacted:github-token#3f2a]`. The four characters after the `#` are a keyed hash, so the same secret reads as the same placeholder throughout a session, and the value can't be worked back from it. The values of OmniMem's own secrets (`MCP_AUTH_TOKEN`, `OAUTH_ADMIN_PASSWORD`, `ANTHROPIC_API_KEY`, `HF_TOKEN`) are taken out wherever they appear, whatever they look like.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `SCRUB_RULES_FILE` | unset | The path of a rule file in [gitleaks' format](https://github.com/gitleaks/gitleaks#configuration), read as well as the built-in rules. An existing `gitleaks.toml` works as it is: `regex`, `secretGroup`, `entropy`, `keywords` and the allowlists mean what they mean to gitleaks. A rule with a built-in rule's id replaces it. Rules that match on a file path alone are skipped, since a session log has no paths, and a `gitleaks:allow` comment is ignored, since text in a log mustn't be able to switch the gate off. If the file can't be read, or a rule in it doesn't compile, nothing from a session is recorded until it is fixed |
+| `SCRUB_PII` | `off` | Personal data to take out as well: any of `email`, `phone`, `ip` (private, link-local and Tailscale addresses) and `tailnet` (`*.ts.net` host names), separated by commas |
+| `SCRUB_QUARANTINE_BLOCKS` | `3` | A private key, or five or more secret-looking `KEY=value` lines in one output (a `.env` file printed whole), drops the turn or tool output it is in rather than redacting inside it. A session with this many dropped segments is held for a person to look at. `0` never holds one |
+
 ## RSS
 
 | Variable | Default | Description |

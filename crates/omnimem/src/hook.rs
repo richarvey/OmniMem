@@ -429,26 +429,25 @@ fn added_lines(patch: &str) -> String {
 /// the worst place for one, because recall will helpfully put it back into a
 /// later session's context.
 ///
-/// Deliberately blunt. A false positive costs a redacted line in a session log;
-/// a false negative puts a live credential in the store forever.
-fn redact(text: &str) -> String {
-    static PATTERNS: &[&str] = [
-        r"(?i)\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}",
-        r"\bgh[pousr]_[A-Za-z0-9]{16,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}",
-        r"(?i)\b(api[_-]?key|secret|password|passwd|token|authorization)\b\s*[:=]\s*\S+",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-    ]
-    .as_slice();
-    let mut out = text.to_owned();
-    for pattern in PATTERNS {
-        if let Ok(re) = regex::Regex::new(pattern) {
-            out = re.replace_all(&out, "[redacted]").into_owned();
+/// The scrub gate (`omnimem-scrub`) does the work: the full built-in rule
+/// pack, `SCRUB_RULES_FILE` and `SCRUB_PII` when they are set, and OmniMem's
+/// own secrets (`MCP_AUTH_TOKEN`, the API key) matched by fingerprint. A rule
+/// file that won't load fails closed: the record is not written at all,
+/// rather than written through a smaller gate.
+fn redact(text: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static GATE: OnceLock<Option<omnimem_scrub::Scrubber>> = OnceLock::new();
+    let gate = GATE.get_or_init(|| {
+        match omnimem_scrub::Scrubber::from_settings(&|name| omnimem_core::env::var(name)) {
+            Ok(gate) => Some(gate),
+            Err(e) => {
+                eprintln!("omnimem hook: the scrub gate didn't load, so nothing is recorded: {e}");
+                None
+            }
         }
-    }
-    out
+    });
+    let (clean, _) = gate.as_ref()?.scan(&omnimem_scrub::RawText::from(text));
+    Some(clean.into_string())
 }
 
 /// What a session did, read back from its transcript.
@@ -549,7 +548,7 @@ fn session_record(work: &SessionWork) -> Option<String> {
         files.sort();
         text.push_str(&format!("\n\nFiles changed: {}", files.join(", ")));
     }
-    let text = redact(&text);
+    let text = redact(&text)?;
     let text: String = text.chars().take(MAX_RECORD_CHARS).collect();
     Some(text)
 }
@@ -906,26 +905,60 @@ mod tests {
         // A transcript is where secrets surface. Recall would put anything
         // stored here back into a later session's context, so these must not
         // survive the trip.
-        for (case, secret) in [
-            "export ANTHROPIC_API_KEY=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA",
-            "token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            "Authorization: Bearer abcdef0123456789abcdef",
-            "aws_access_key_id = AKIAIOSFODNN7EXAMPLE",
-            "password: hunter2correcthorse",
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dBjftJeZ4CVP",
+        for (case, (line, secret)) in [
+            (
+                "export ANTHROPIC_API_KEY=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA",
+                "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            (
+                "token: ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            (
+                "Authorization: Bearer abcdef0123456789abcdef",
+                "abcdef0123456789abcdef",
+            ),
+            (
+                "aws_access_key_id = AKIAIOSFODNN7EXAMPLE",
+                "AKIAIOSFODNN7EXAMPLE",
+            ),
+            (
+                "DATABASE_URL=postgres://omnimem:hunter2-correct-horse@db.internal/app",
+                "hunter2-correct-horse",
+            ),
+            (
+                "stripe listen --api-key sk_live_AAAAAAAAAAAAAAAAAAAAAAAA",
+                "sk_live_AAAAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            ("password: hunter2correcthorse", "hunter2correcthorse"),
+            (
+                // In pieces, so the repository's own secret scan passes it.
+                concat!(
+                    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+                    ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+                    ".dBjftJeZ4CVP"
+                ),
+                "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            ),
         ]
         .into_iter()
         .enumerate()
         {
             // The message names the case, never the text: a failure here means
             // the secret came through, so printing it would log it.
+            let clean = redact(line).expect("the built-in gate loads");
+            assert!(!clean.contains(secret), "case {case} not redacted");
             assert!(
-                redact(secret).contains("[redacted]"),
-                "case {case} not redacted"
+                clean.contains("[redacted:"),
+                "case {case} has no placeholder"
             );
         }
         let ordinary = "Implemented make_limiter with pellham and the suite passed.";
-        assert_eq!(redact(ordinary), ordinary, "ordinary prose must survive");
+        assert_eq!(
+            redact(ordinary).as_deref(),
+            Some(ordinary),
+            "ordinary prose must survive"
+        );
     }
 
     #[test]

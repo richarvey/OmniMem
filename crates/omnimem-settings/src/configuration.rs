@@ -473,6 +473,32 @@ const GROUPS: &[(&str, &[Setting])] = &[
         ],
     ),
     (
+        "Session logs",
+        &[
+            setting(
+                "SCRUB_RULES_FILE",
+                "Extra scrub rules",
+                Kind::Text,
+                "",
+                "The path of a rule file in gitleaks' format, read as well as the built-in rules that take secrets out of session logs before anything is stored. A rule with a built-in rule's id replaces it. If the file can't be read or a rule in it doesn't compile, nothing from a session is recorded until it is fixed.",
+            ),
+            setting(
+                "SCRUB_PII",
+                "Also scrub personal data",
+                Kind::Text,
+                "off",
+                "Off, or any of email, phone, ip and tailnet, separated by commas. Each one named is taken out of session logs as secrets are: email addresses, phone numbers, private and Tailscale IP addresses, and tailnet host names.",
+            ),
+            setting(
+                "SCRUB_QUARANTINE_BLOCKS",
+                "Hold a session after (dropped segments)",
+                Kind::Integer,
+                "3",
+                "A private key, or a .env file printed whole, drops the turn or tool output it is in. A session with this many dropped segments is held for you to look at rather than learned from. 0 never holds one.",
+            ),
+        ],
+    ),
+    (
         "RSS",
         &[
             setting(

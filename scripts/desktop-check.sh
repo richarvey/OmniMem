@@ -33,6 +33,7 @@ case "${1:-}" in
     cargo fmt --all --check
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked
+    scripts/scrub-wasm.sh --check
 '"$checks"
         ;;
     *)

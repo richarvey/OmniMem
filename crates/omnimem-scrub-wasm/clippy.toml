@@ -1,0 +1,8 @@
+# As omnimem-scrub: raw transcript text passes through here, so nothing prints.
+disallowed-macros = [
+    { path = "std::print", reason = "raw transcript text must never be printed" },
+    { path = "std::println", reason = "raw transcript text must never be printed" },
+    { path = "std::eprint", reason = "raw transcript text must never be printed" },
+    { path = "std::eprintln", reason = "raw transcript text must never be printed" },
+    { path = "std::dbg", reason = "raw transcript text must never be printed" },
+]

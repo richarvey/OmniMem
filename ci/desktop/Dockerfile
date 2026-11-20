@@ -18,6 +18,10 @@ RUN apt-get update \
         dbus-x11 \
         at-spi2-core \
         rpm \
+        nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-RUN rustup component add clippy rustfmt
+# The wasm32 target and Node build the scrub gate for the browser and check it
+# against the native build (scripts/scrub-wasm.sh --check).
+RUN rustup component add clippy rustfmt \
+    && rustup target add wasm32-unknown-unknown

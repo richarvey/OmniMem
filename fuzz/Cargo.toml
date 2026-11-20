@@ -1,0 +1,30 @@
+# cargo-fuzz targets. Not a workspace member: it needs a nightly toolchain and
+# libFuzzer, which nothing else here does.
+#
+#   cargo +nightly fuzz run scrub -- -max_total_time=3600
+#
+# scripts/fuzz.sh runs every target for a given time.
+[package]
+name = "omnimem-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+omnimem-scrub = { path = "../crates/omnimem-scrub" }
+
+[[bin]]
+name = "scrub"
+path = "fuzz_targets/scrub.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

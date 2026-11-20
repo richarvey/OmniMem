@@ -1,0 +1,30 @@
+# Personal data, off by default. SCRUB_PII names the classes to load:
+# email, phone, ip, tailnet. Each rule's "pii:<class>" tag says which it is.
+
+title = "OmniMem personal-data scrub rules"
+
+[[rules]]
+id = "pii-email"
+description = "An email address"
+regex = '''\b([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b'''
+keywords = ["@"]
+tags = ["pii:email"]
+
+[[rules]]
+id = "pii-phone"
+description = "A phone number, international or in a common national layout"
+regex = '''(?:^|[^\w+])(\+[1-9]\d{0,2}[ .\-]?(?:\(\d{1,5}\)[ .\-]?)?\d{2,5}(?:[ .\-]?\d{2,5}){1,3}|\(?0\d{2,5}\)?[ .\-]?\d{3,4}[ .\-]?\d{3,4})\b'''
+tags = ["pii:phone"]
+
+[[rules]]
+id = "pii-private-ip"
+description = "A private, link-local or carrier-grade NAT (Tailscale) IPv4 address"
+regex = '''\b((?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2}))\b'''
+tags = ["pii:ip"]
+
+[[rules]]
+id = "pii-tailnet-host"
+description = "A Tailscale MagicDNS hostname"
+regex = '''\b((?:[a-z0-9\-]+\.)+ts\.net)\b'''
+keywords = ["ts.net"]
+tags = ["pii:tailnet"]

@@ -4,7 +4,18 @@ Format: [version] - date - description
 
 ## [7.2.0] - unreleased
 
-The next feature line, branched from 7.1.7-dev.
+Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. This section grows as the line does; the plan is `docs/daydream-spec.md`.
+
+### Security
+- **The scrub gate.** Everything OmniMem reads from a session log now goes through one deterministic scanner, the new `omnimem-scrub` crate, before it is stored, embedded, logged or sent to a model. It has no model in it and makes no network call, so the same text always comes out the same way, and it fails closed: a rule file that doesn't load stops the record being written, it doesn't fall back to fewer rules. It replaces the seven patterns the Claude Code SessionEnd hook used, so the record a finished session leaves gets the full rule pack today:
+  - 31 built-in rules in three layers: known token formats (Anthropic, OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Tailscale, Cloudflare, Hugging Face, npm, PyPI, private keys, JWTs), credentials in structure (passwords in URLs, `Authorization` and `Cookie` headers, `.env` lines, command-line flags) and a random-looking value beside a name such as `secret` or `api_key`
+  - OmniMem's own secrets (`MCP_AUTH_TOKEN`, `OAUTH_ADMIN_PASSWORD`, `ANTHROPIC_API_KEY`, `HF_TOKEN`) are taken out wherever they appear, matched by a salted hash so the gate never holds the values
+  - a secret becomes a placeholder naming the rule that found it, `[redacted:github-token#3f2a]`, where the old hook wrote `[redacted]`. The suffix is a keyed hash, so one secret reads as the same placeholder all through a session and the value can't be recovered from it. Only the secret goes: `password: [redacted:…]` keeps the word, where the old patterns took the whole phrase
+  - a private key, or a `.env` file printed whole, drops the turn or tool output it is in, and a session with `SCRUB_QUARANTINE_BLOCKS` (3) dropped segments is held for a person
+  - rules are in gitleaks' format, and `SCRUB_RULES_FILE` reads your own as well: gitleaks' default configuration loads unchanged (221 of its 222 rules; the other matches on a file path, which a session log doesn't have) and its own 381 literal test cases come out as gitleaks says they should. A `gitleaks:allow` comment is deliberately ignored, since text in a log mustn't be able to switch the gate off
+  - `SCRUB_PII` takes out email addresses, phone numbers, private IP addresses and tailnet host names too, each only when named. Off by default
+  - the types carry the rule: transcript text starts as `RawText`, which can't be printed, logged or serialised, and the only way to the `CleanText` everything else accepts is a scan. The crates that handle raw text may not print or log at all (a clippy lint)
+  - it is tested by properties over arbitrary input (nothing a rule matches survives, a second scan changes nothing, the output is bounded), a corpus of ordinary developer text that must stay readable, and a fuzz target; and it builds for WebAssembly with output byte-identical to the native build, checked in CI, for the settings panel to scan a log in the browser before it is uploaded
 
 ## [7.1.7] - unreleased
 
