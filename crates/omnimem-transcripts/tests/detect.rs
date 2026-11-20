@@ -109,6 +109,8 @@ fn all() -> Vec<Fixture> {
             "cursor",
             "projects/home-dev-projects-ledger/agent-transcripts/earlier-session.txt",
         ),
+        built(Client::Kiro, "kiro", "amazon-q/data.sql", "data.sqlite3"),
+        file(Client::Kiro, "kiro", "saved-conversation.json"),
     ]
 }
 

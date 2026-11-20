@@ -69,5 +69,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "kiro"
+path = "fuzz_targets/kiro.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = 1

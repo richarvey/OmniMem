@@ -21,6 +21,7 @@ mod codex;
 mod copilot;
 mod cursor;
 mod jsonl;
+mod kiro;
 mod model;
 mod report;
 mod opencode;
@@ -36,6 +37,7 @@ pub use claude_code::ClaudeCode;
 pub use codex::Codex;
 pub use copilot::Copilot;
 pub use cursor::Cursor;
+pub use kiro::Kiro;
 pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
@@ -55,7 +57,15 @@ pub mod fuzzing {
 
 /// Every adapter there is, in the order they are asked about a file.
 pub fn adapters() -> Vec<&'static dyn Adapter> {
-    vec![&ClaudeCode, &Codex, &OpenCode, &Vibe, &Copilot, &Cursor]
+    vec![
+        &ClaudeCode,
+        &Codex,
+        &OpenCode,
+        &Vibe,
+        &Copilot,
+        &Cursor,
+        &Kiro,
+    ]
 }
 
 /// The adapter for a client, when it has one that reads files.
