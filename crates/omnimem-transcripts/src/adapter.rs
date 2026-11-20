@@ -63,6 +63,8 @@ pub enum ParseError {
     Unsupported(String),
     #[error("the file is too large to read ({0} bytes)")]
     TooLarge(u64),
+    #[error("the file couldn't be opened or read")]
+    Unreadable,
 }
 
 /// How sure an adapter is that a file is its own, out of 100.
@@ -94,6 +96,39 @@ pub trait Adapter: Sync {
 
     /// The session files under one of its roots, in a fixed order.
     fn files(&self, root: &Path) -> Vec<PathBuf>;
+
+    /// Read the sessions at `path`, one of the paths [`Adapter::files`]
+    /// gave. This reads the file and hands its bytes to [`Adapter::parse`]:
+    /// an adapter whose sessions are a folder of files or a database, which
+    /// no single file's bytes hold, reads them its own way instead. `env` is
+    /// for one whose files point at others by a setting.
+    fn parse_path(&self, path: &Path, env: &Env) -> Result<Parsed, ParseError> {
+        let _ = env;
+        let bytes = read_file(path)?;
+        self.parse(&Input::whole(&path.to_string_lossy(), &bytes))
+    }
+}
+
+/// The most of one file an adapter reads into memory.
+pub(crate) const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
+/// A file's bytes, refused when there are more than [`MAX_FILE_BYTES`].
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, ParseError> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|_| ParseError::Unreadable)?;
+    let size = file.metadata().map_err(|_| ParseError::Unreadable)?.len();
+    if size > MAX_FILE_BYTES {
+        return Err(ParseError::TooLarge(size));
+    }
+    let mut bytes = Vec::new();
+    // The size was checked a moment ago and the file may have grown since.
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ParseError::Unreadable)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(ParseError::TooLarge(bytes.len() as u64));
+    }
+    Ok(bytes)
 }
 
 /// What discovery needs to know about the machine: the home folder and the

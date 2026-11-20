@@ -133,6 +133,9 @@ minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Session logs: Codex compresses a rollout once it is a week old.
+zstd = { version = "0.13", default-features = false }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

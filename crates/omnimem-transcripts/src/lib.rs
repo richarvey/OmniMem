@@ -17,6 +17,7 @@
 mod adapter;
 mod classify;
 mod claude_code;
+mod codex;
 mod jsonl;
 mod model;
 mod report;
@@ -26,6 +27,7 @@ mod text;
 pub use adapter::{Adapter, Confidence, Env, Input, ParseError, Parsed, files_under, sha256_hex};
 pub use classify::{GUARD_MARKERS, error_class};
 pub use claude_code::ClaudeCode;
+pub use codex::Codex;
 pub use model::{
     Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn, Role, Session,
     SourceRef, ToolCall, ToolKind, ToolStatus, Turn,
@@ -35,7 +37,7 @@ pub use scrub::{INPUT_SUMMARY_CHARS, OUTPUT_EXCERPT_CHARS, scrub};
 
 /// Every adapter there is, in the order they are asked about a file.
 pub fn adapters() -> Vec<&'static dyn Adapter> {
-    vec![&ClaudeCode]
+    vec![&ClaudeCode, &Codex]
 }
 
 /// The adapter for a client, when it has one that reads files.

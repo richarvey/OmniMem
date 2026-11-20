@@ -1,6 +1,30 @@
 //! Small helpers for the raw strings an adapter handles before it wraps them.
 
+use omnimem_scrub::RawText;
 use serde_json::Value;
+
+/// What a tool's input summary may run to before the gate sees it.
+const INPUT_CHARS: usize = 4_000;
+/// A tool's output is kept as its start and its end.
+const OUTPUT_HEAD_CHARS: usize = 6_000;
+const OUTPUT_TAIL_CHARS: usize = 2_000;
+/// A pasted file can be megabytes; a turn's words are in its first part.
+const TEXT_CHARS: usize = 400_000;
+
+/// A tool call's input, cut to the length every adapter keeps.
+pub(crate) fn input_text(text: &str) -> RawText {
+    RawText::new(clip_middle(text, INPUT_CHARS, 0))
+}
+
+/// A tool call's output: its start and its end.
+pub(crate) fn output_text(text: &str) -> RawText {
+    RawText::new(clip_middle(text, OUTPUT_HEAD_CHARS, OUTPUT_TAIL_CHARS))
+}
+
+/// A turn's words.
+pub(crate) fn turn_text(text: &str) -> RawText {
+    RawText::new(clip_middle(text, TEXT_CHARS, 0))
+}
 
 /// `text` cut to its first `head` characters and, when `tail` is above 0,
 /// its last `tail` too, with a marker where the middle went.
@@ -41,6 +65,11 @@ pub(crate) fn folder_name(path: &str) -> String {
 pub(crate) fn parse_rfc3339(text: &str) -> Option<f64> {
     let time = chrono::DateTime::parse_from_rfc3339(text.trim()).ok()?;
     Some(time.timestamp_millis() as f64 / 1000.0)
+}
+
+/// A file's own name, from either kind of path.
+pub(crate) fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 #[cfg(test)]
