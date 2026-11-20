@@ -235,7 +235,7 @@ fn log_env() -> Env {
 /// passes on as `HOST_XDG_*` when it has them, and which are otherwise
 /// where they always are under the home folder.
 pub fn outside_the_sandbox(env: Env) -> Env {
-    if !env.var("FLATPAK_ID").is_some_and(|id| !id.is_empty()) {
+    if env.var("FLATPAK_ID").is_none_or(str::is_empty) {
         return env;
     }
     let mut env = env;
