@@ -46,6 +46,9 @@
     }
     var packed = bytes ? fn(ptr, bytes.length) : fn();
     if (bytes && bytes.length) wasm.omm_free(ptr, bytes.length);
+    // As unsigned: a pointer in the top half of the address space would
+    // otherwise come out negative.
+    packed = BigInt.asUintN(64, packed);
     var at = Number(packed >> 32n);
     var len = Number(packed & 0xffffffffn);
     var text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, at, len));

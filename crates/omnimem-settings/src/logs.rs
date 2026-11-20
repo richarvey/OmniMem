@@ -51,6 +51,8 @@ const MAX_SECRET_BYTES: usize = omnimem_scrub::MAX_KNOWN_LEN;
 /// of every piece of text read.
 const MAX_SECRETS: usize = 64;
 const MAX_SAMPLE_CHARS: usize = 20_000;
+/// How many rule files and allowlist entries may be kept between them.
+const MAX_RULE_ENTRIES: usize = 200;
 const HISTORY_PAGE: usize = 50;
 
 const TABS: [&str; 4] = ["sources", "upload", "rules", "history"];
@@ -601,6 +603,14 @@ pub(crate) async fn rules(
     let id = get("id").parse::<i64>().ok();
     let result = blocking(move || {
         let store = engine.store();
+        // Every entry is compiled each time the gate is built, which is
+        // each time anything is read.
+        if action.starts_with("add_") && store.scrub_rules()?.len() >= MAX_RULE_ENTRIES {
+            return Ok(Err(
+                "That is as many rule files and allowlist entries as can be kept. Remove one first"
+                    .to_owned(),
+            ));
+        }
         Ok(match (action.as_str(), id) {
             ("add_rules", _) => {
                 if body.is_empty()

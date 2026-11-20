@@ -9,7 +9,7 @@
       <span class="badge ns-{{ i.namespace }}">{{ i.namespace }}</span>
       {% if i.state != 'active' %}<span class="badge {{ i.state }}">{{ i.state }}</span>{% endif %}
       {% if i.project %}<span class="review-project">{{ i.project }}</span>{% endif %}
-      {% if i.daydream %}<span class="badge badge-weak" title="Suggested by daydream from your session logs">daydream, from {{ i.daydream.sessions }} session{{ '' if i.daydream.sessions == 1 else 's' }}{% if i.daydream.client %} in {{ i.daydream.client }}{% endif %}</span>{% endif %}
+      {% if i.daydream %}<span class="badge badge-weak" title="Suggested by daydream from your session logs">daydream, from {{ i.daydream.sessions }} session{{ '' if i.daydream.sessions == 1 else 's' }}{% if i.daydream.client %} in {{ i.daydream.client }}{% endif %}</span>{% if i.daydream.reported == 'all' %} <span class="badge badge-weak" title="Every session behind this was reported by an agent itself. OmniMem couldn't check it against a log, and an agent can be told what to say.">reported by an agent, not read from a log</span>{% elif i.daydream.reported == 'some' %} <span class="badge badge-weak" title="Some of the sessions behind this were reported by an agent itself">partly reported by an agent</span>{% endif %}{% endif %}
     </div>
     <a href="{{ admin }}/memory/{{ i.key|urlsegment }}?back={{ here|urlquote }}" class="review-content">{{ i.content|plain }}</a>
   </div>

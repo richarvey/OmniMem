@@ -72,7 +72,7 @@ Either way the panel's **Sources** tab says how long Claude Code keeps sessions 
 
 ### In the Flatpak
 
-The Flatpak can read the folders where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, the Kiro CLI, Open Design and VS Code keep their sessions, and nothing else of yours: each is read-only, and none of them is your home folder. That is enough for **Daydream now** and **Read now**.
+The Flatpak can read where Claude Code, Codex, Cursor, Mistral Vibe, OpenCode, the Kiro CLI, Open Design and VS Code keep their sessions, and nothing else of yours. Each is read-only, and each is the sessions and not the client's whole folder: `~/.claude/projects` and not `~/.claude`, where Claude Code also keeps your login; OpenCode's database and not the `auth.json` beside it. The build checks this in the sandbox itself: it plants a credentials file beside made-up sessions and fails if the app can read it. That is enough for **Daydream now** and **Read now**.
 
 It isn't enough for **Read after each session**, which the Flatpak's menu doesn't offer: a client running outside the sandbox can't start the OmniMem inside it, so no hook can report in. Nor can it change Claude Code's settings, so there is no offer to keep sessions longer. If your client keeps its sessions somewhere else (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`), the sandbox can't see them: upload them on the panel's Session logs page, or give the app access yourself with `flatpak override --user --filesystem=/that/folder:ro com.squarecows.OmniMem`.
 
@@ -103,6 +103,12 @@ A session log is where credentials turn up: a command that printed a token, a pa
 A secret becomes a placeholder that names the rule which found it: `[redacted:github-token#3f2a]`. The same secret reads as the same placeholder all through a session, so "the key that failed" still makes sense, and the value can't be worked back from it. A private key, or a `.env` file printed whole, drops the turn it is in. A session with several of those is held for you to look at before anything is learned from it.
 
 The rules are in [gitleaks' format](https://github.com/gitleaks/gitleaks#configuration), so `SCRUB_RULES_FILE` can point at a `gitleaks.toml` you already have. If the gate can't be built (a rule file that doesn't parse), nothing is read: it never falls back to fewer rules.
+
+**Your rules add, they never take away.** A rule of yours with the same id as a built-in one runs beside it, not in its place, and a rule file's own allowlist applies to that file's rules only. gitleaks' own config has a `private-key` rule and a global allowlist, and dropping it in leaves OmniMem's rules exactly as they were. To let a value past a built-in rule, add an allowlist entry on the Scrub rules tab, where it is listed for what it is.
+
+**What a registered secret's fingerprint protects, and what it doesn't.** The value is never stored, so the store and a backup don't hand it over. But the fingerprint is one salted hash with the salt kept beside it, so whoever holds your store or a backup can test guesses against it. A long random token is safe from that; a password you chose is only as safe as it is hard to guess. Register up to 64, of 8 to 512 characters.
+
+**Rules from a backup come back switched off.** Restoring a backup brings your rule files and allowlist entries with it, but not in force: they decide what counts as a secret, a restore can be asked for by an agent, and an allowlist that matches everything would switch every rule off. Look them over on the Scrub rules tab and switch on the ones that are yours. Each is checked as it is switched on.
 
 The settings are in [the configuration reference](configuration.md#session-logs).
 
@@ -146,7 +152,8 @@ A suggestion is a memory with `trust: candidate`, `provenance: concluded` and `o
 
 You confirm or reject it where you confirm anything OmniMem concluded: the settings panel, or `omnimem trust list`, `omnimem trust confirm <key>` and `omnimem trust reject <key>`. Until you do:
 
-- recall can return it, marked as a candidate and ranked a little lower, as it does an extracted fact
+- recall can return it, ranked a little lower as it does an extracted fact, and saying what it is: the hit carries `trust: candidate` and a `caveat`, "Suggested by daydream from session logs, and not yet confirmed by a person. A lead to check, not something established." An agent handed one knows not to build on it
+- one that rests only on sessions an agent reported itself says so, in the caveat and on the **Unconfirmed** page ("reported by an agent, not read from a log"). An agent can be told what to report, by a web page it read as easily as by you, so look harder at those before confirming
 - it isn't in the session briefing
 - **a suggested dead end warns nobody, and the guard doesn't act on it.** Only one you have accepted joins the graveyard
 

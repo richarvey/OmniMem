@@ -9,7 +9,7 @@ Open Design is open source, and this fixture is built from its source
 None of it came from a real session. It was built by a script from those
 types, and nothing here has been compared with a file a real install wrote.
 
-- `data/app.sql` makes `app.sqlite`, the daemon's store. The chat tables are
+- `store/app.sql` makes `app.sqlite`, the daemon's store. The chat tables are
   as `migrate()` leaves them, with the columns its later `ALTER TABLE`s add.
   `app_settings` is there with a made-up value so a test can show that no
   table but the chat ones is read. The database is kept as SQL so it can be

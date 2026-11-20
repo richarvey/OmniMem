@@ -28,23 +28,46 @@ finish-args:
   # app through `flatpak run`.
   - --filesystem=xdg-config/autostart:create
   # Daydream reads the session logs your AI clients keep, when you ask it
-  # to: each client's own folder, read-only, and nothing wider. Never the
-  # home folder. A folder that isn't there is simply not mounted. The xdg
-  # ones also appear under the app's own data and config folders, which is
-  # where the adapters look for them inside the sandbox.
-  - --filesystem=~/.claude:ro
-  - --filesystem=~/.codex:ro
-  - --filesystem=~/.cursor:ro
-  - --filesystem=~/.vibe:ro
-  - --filesystem=xdg-data/opencode:ro
-  # The Kiro CLI's database, under either name it has had.
-  - --filesystem=xdg-data/amazon-q:ro
-  - --filesystem=xdg-data/kiro-cli:ro
-  # GitHub Copilot's chats, which VS Code keeps.
-  - --filesystem=xdg-config/Code:ro
-  - '--filesystem=xdg-config/Code - Insiders:ro'
-  # Open Design's own store of its conversations.
-  - '--filesystem=xdg-config/Open Design:ro'
+  # to. Read-only, and only where the sessions are: not a client's whole
+  # folder, which is also where it keeps its credentials
+  # (~/.claude/.credentials.json, ~/.codex/auth.json, OpenCode's auth.json),
+  # and never the home folder. A path that isn't there is simply not
+  # mounted. The xdg ones also appear under the app's own data and config
+  # folders, which is where the adapters look for them inside the sandbox.
+  # A database is named with the two files SQLite keeps beside it while its
+  # owner is running.
+  #
+  # Claude Code: its sessions, and the one setting that says how long it
+  # keeps them.
+  - --filesystem=~/.claude/projects:ro
+  - --filesystem=~/.claude/settings.json:ro
+  - --filesystem=~/.codex/sessions:ro
+  - --filesystem=~/.codex/archived_sessions:ro
+  - --filesystem=~/.cursor/projects:ro
+  # Mistral Vibe: its sessions, and the setting that can move them.
+  - --filesystem=~/.vibe/logs:ro
+  - --filesystem=~/.vibe/config.toml:ro
+  # OpenCode: its database, or the JSON files older versions kept.
+  - --filesystem=xdg-data/opencode/opencode.db:ro
+  - --filesystem=xdg-data/opencode/opencode.db-wal:ro
+  - --filesystem=xdg-data/opencode/opencode.db-shm:ro
+  - --filesystem=xdg-data/opencode/storage:ro
+  # The Kiro CLI's database, under either name its folder has had.
+  - --filesystem=xdg-data/amazon-q/data.sqlite3:ro
+  - --filesystem=xdg-data/amazon-q/data.sqlite3-wal:ro
+  - --filesystem=xdg-data/amazon-q/data.sqlite3-shm:ro
+  - --filesystem=xdg-data/kiro-cli/data.sqlite3:ro
+  - --filesystem=xdg-data/kiro-cli/data.sqlite3-wal:ro
+  - --filesystem=xdg-data/kiro-cli/data.sqlite3-shm:ro
+  # GitHub Copilot's chats, which VS Code keeps for each workspace.
+  - --filesystem=xdg-config/Code/User/workspaceStorage:ro
+  - --filesystem=xdg-config/Code/User/globalStorage/emptyWindowChatSessions:ro
+  - '--filesystem=xdg-config/Code - Insiders/User/workspaceStorage:ro'
+  - '--filesystem=xdg-config/Code - Insiders/User/globalStorage/emptyWindowChatSessions:ro'
+  # Open Design's store of its conversations.
+  - '--filesystem=xdg-config/Open Design/namespaces/default/data/app.sqlite:ro'
+  - '--filesystem=xdg-config/Open Design/namespaces/default/data/app.sqlite-wal:ro'
+  - '--filesystem=xdg-config/Open Design/namespaces/default/data/app.sqlite-shm:ro'
 modules:
   - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
 

@@ -145,7 +145,13 @@ pub(crate) async fn list(
                         .iter()
                         .map(|r| format!("{}:{}", r["client"].as_str().unwrap_or(""), r["session"].as_str().unwrap_or("")))
                         .collect();
-                    json!({"sessions": sessions.len(), "client": get("origin_client")})
+                    // `reported`: `all` when every session behind it is an
+                    // agent's own account, which nothing checked against a log.
+                    json!({
+                        "sessions": sessions.len(),
+                        "client": get("origin_client"),
+                        "reported": get("origin_reported"),
+                    })
                 }),
             });
             let from = get("enriched_from");

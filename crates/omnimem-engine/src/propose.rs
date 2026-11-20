@@ -404,6 +404,21 @@ impl Engine {
             ),
             ("daydream_id".to_owned(), id.to_owned()),
         ]);
+        // How much of it is an agent's own account of a session, which an
+        // agent can make up: `all` or `some`, and nothing when none is.
+        let reported = seen
+            .sessions
+            .values()
+            .filter(|weight| **weight < 1.0)
+            .count();
+        if reported > 0 {
+            let how = if reported == seen.sessions.len() {
+                "all"
+            } else {
+                "some"
+            };
+            fields.insert("origin_reported".to_owned(), how.to_owned());
+        }
         // Seen in one client, it is that client's; in several, the project's.
         if seen.clients.len() == 1 {
             fields.insert(
@@ -592,6 +607,30 @@ pub(crate) fn unaccepted_suggestion(row: &Fields) -> bool {
         && (trust == CANDIDATE
             || (trust == DISPUTED && row.get("trust_prior").map(String::as_str) == Some(CANDIDATE)))
 }
+
+/// What a recall says beside something daydream suggested that nobody has
+/// accepted, so an agent that is handed it knows what it is: a lead and not
+/// a memory. `None` for anything else, an accepted suggestion included.
+pub(crate) fn caveat(row: &Fields) -> Option<&'static str> {
+    if !unaccepted_suggestion(row) {
+        return None;
+    }
+    Some(match row.get("origin_reported").map(String::as_str) {
+        Some("all") => CAVEAT_REPORTED,
+        _ => CAVEAT,
+    })
+}
+
+/// The caveat on a suggestion drawn from logs OmniMem read itself.
+pub const CAVEAT: &str = concat!(
+    "Suggested by daydream from session logs, and not yet confirmed by a person. ",
+    "A lead to check, not something established."
+);
+/// And on one resting only on sessions an agent reported.
+pub const CAVEAT_REPORTED: &str = concat!(
+    "Suggested by daydream from sessions an agent reported itself, which OmniMem could not ",
+    "check against a log, and not yet confirmed by a person. Verify it before acting on it."
+);
 
 /// One suggestion couldn't be written. It is counted and the rest go on: a
 /// pattern that fails every time must not stand in front of every other.

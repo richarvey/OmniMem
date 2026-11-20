@@ -26,7 +26,7 @@ fn db(test: &str) -> PathBuf {
     database(
         &format!("open-design-{test}/data"),
         "app.sqlite",
-        &fixtures("open-design").join("data/app.sql"),
+        &fixtures("open-design").join("store/app.sql"),
     )
 }
 
@@ -157,7 +157,7 @@ fn nothing_planted_comes_out_the_other_side() {
         assert!(whole.contains("[redacted:"), "{what}");
     }
     // The fixture does hold them.
-    let sql = std::fs::read_to_string(fixtures("open-design").join("data/app.sql")).unwrap();
+    let sql = std::fs::read_to_string(fixtures("open-design").join("store/app.sql")).unwrap();
     for secret in PLANTED {
         assert!(sql.contains(secret));
     }

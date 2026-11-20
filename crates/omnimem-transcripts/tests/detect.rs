@@ -114,7 +114,7 @@ fn all() -> Vec<Fixture> {
         built(
             Client::OpenDesign,
             "open-design",
-            "data/app.sql",
+            "store/app.sql",
             "app.sqlite",
         ),
         file(Client::OpenDesign, "open-design", "transcript.jsonl"),

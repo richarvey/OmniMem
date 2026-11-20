@@ -357,6 +357,26 @@ pub fn router(
 /// [`router`] with the settings panel's routes beside `/mcp`. They sit
 /// behind the Host and Origin guard but not the MCP authentication: the panel
 /// signs people in itself, and an MCP token must never open it.
+/// The most one request to `/mcp` may carry. A tool call is JSON, and the
+/// largest a tool takes (a document, a session's turns) is a few megabytes;
+/// without a limit a caller decides how much is held in memory.
+const MCP_BODY_LIMIT: usize = 32 * 1024 * 1024;
+
+async fn limit_body(request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    match axum::body::to_bytes(body, MCP_BODY_LIMIT).await {
+        Ok(bytes) => {
+            next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+                .await
+        }
+        Err(_) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the request is larger than OmniMem takes",
+        )
+            .into_response(),
+    }
+}
+
 pub fn router_with(
     engine: Arc<Engine>,
     config: &ServerConfig,
@@ -390,7 +410,11 @@ pub fn router_with(
         http_config,
     );
 
-    let mut app = Router::new().nest_service("/mcp", service);
+    // Under the auth layer added next, so only a caller who is let in can
+    // have a body read at all.
+    let mut app = Router::new()
+        .nest_service("/mcp", service)
+        .layer(middleware::from_fn(limit_body));
     if config.auth_token.is_some() || oauth.is_some() {
         app = app.layer(middleware::from_fn_with_state(
             McpAuth {

@@ -102,39 +102,60 @@ docker run --rm --privileged \
                 flatpak run --command=omnimem \"\$app\" desktop --smoke-test
 
             # Daydream finds session logs from inside the sandbox, through
-            # the read-only folders the manifest asks for: a made-up Claude
-            # Code session under the home folder, and a made-up OpenCode
-            # store under the data folder, which the sandbox sees under its
-            # own. Then one is read through the scrub gate. The folders belong
-            # to this test and are taken away again whatever happens.
+            # the read-only paths the manifest asks for, and nothing beside
+            # them. Made-up ones are planted where four clients keep theirs:
+            # a folder under the home folder (Claude Code), a file under it
+            # (its settings), a folder under the data folder (OpenCode) and
+            # a file under that (the Kiro CLI database), the last two seen
+            # by the sandbox under its own data folder. Each planted folder
+            # holds a marker, so one left by a run that was killed is known
+            # as this test and cleared, and anything else is left alone.
             fixtures=crates/omnimem-transcripts/tests/fixtures
-            planted=\"\$HOME/.claude \$HOME/.local/share/opencode\"
+            marker=.omnimem-flatpak-test
+            planted=\"\$HOME/.claude \$HOME/.local/share/opencode \$HOME/.local/share/amazon-q\"
             for folder in \$planted; do
-                if [ -e \"\$folder\" ]; then
+                if [ -e \"\$folder\" ] && [ ! -e \"\$folder/\$marker\" ]; then
                     echo \"\$folder is already there, and this test will not use it\" >&2
                     exit 1
                 fi
+                rm -rf \"\$folder\"
             done
             trap \"rm -rf \$planted\" EXIT
-            mkdir -p \"\$HOME/.claude\" \"\$HOME/.local/share\"
+            mkdir -p \$planted
+            for folder in \$planted; do touch \"\$folder/\$marker\"; done
             cp -r \"\$fixtures/claude-code/projects\" \"\$HOME/.claude/projects\"
-            cp -r \"\$fixtures/opencode/legacy-json\" \"\$HOME/.local/share/opencode\"
+            printf \"{\\042cleanupPeriodDays\\042: 77}\\n\" >\"\$HOME/.claude/settings.json\"
+            echo secret >\"\$HOME/.claude/.credentials.json\"
+            cp -r \"\$fixtures/opencode/legacy-json/storage\" \"\$HOME/.local/share/opencode/storage\"
+            echo secret >\"\$HOME/.local/share/opencode/auth.json\"
+            echo not-a-database >\"\$HOME/.local/share/amazon-q/data.sqlite3\"
             # (grep reads to the end here, not -q: under pipefail a grep that
             # stops at its first match can fail the command feeding it.)
             sources=\$(flatpak run --command=omnimem \"\$app\" logs sources)
-            echo \"\$sources\" | grep -A1 \"^claude-code\" | grep \"\.claude/projects  ([1-9][0-9]* logs\\?)\" >/dev/null \
-                || { echo \"the sandbox did not find the Claude Code sessions:\"; echo \"\$sources\"; exit 1; } >&2
-            echo \"\$sources\" | grep -A1 \"^opencode\" | grep \"opencode  ([1-9][0-9]* logs\\?)\" >/dev/null \
-                || { echo \"the sandbox did not find the OpenCode store:\"; echo \"\$sources\"; exit 1; } >&2
+            found() {
+                echo \"\$sources\" | grep -A2 \"^\$1\" | grep \"\$2  ([1-9][0-9]* logs\\?)\" >/dev/null \\
+                    || { echo \"the sandbox did not find \$1 sessions:\"; echo \"\$sources\"; exit 1; } >&2
+            }
+            found claude-code \"\\.claude/projects\"
+            found opencode \"opencode\"
+            found kiro \"amazon-q\"
+            flatpak run --command=omnimem \"\$app\" logs sources --json | grep \"keeps_days.: 77\" >/dev/null \\
+                || { echo \"the sandbox could not read the Claude Code settings\" >&2; exit 1; }
             scanned=\$(flatpak run --command=omnimem \"\$app\" logs scan --client claude-code \"\$HOME/.claude/projects\")
-            echo \"\$scanned\" | grep \"[1-9][0-9]* sessions\\?\" >/dev/null \
+            echo \"\$scanned\" | grep \"[1-9][0-9]* sessions\\?\" >/dev/null \\
                 || { echo \"the sandbox could not read a session it found:\"; echo \"\$scanned\"; exit 1; } >&2
-            # And it can only read them: nothing can be written there.
-            if flatpak run --command=sh \"\$app\" -c \"touch \$HOME/.claude/written 2>/dev/null\"; then
-                echo \"the sandbox can write to a client folder it should only read\" >&2
+            # It can only read them, and it cannot see what sits beside
+            # them: a client keeps its credentials in the same folder.
+            probe=\$(flatpak run --command=sh \"\$app\" -c \"
+                touch \$HOME/.claude/projects/written 2>/dev/null && echo wrote-projects
+                cat \$HOME/.claude/.credentials.json 2>/dev/null && echo read-claude-credentials
+                cat \$HOME/.local/share/opencode/auth.json \$HOME/.var/app/\$app/data/opencode/auth.json 2>/dev/null && echo read-opencode-credentials
+                echo probed\")
+            if [ \"\$probe\" != probed ] || [ -e \"\$HOME/.claude/projects/written\" ]; then
+                echo \"the sandbox reaches more than the session logs: \$probe\" >&2
                 exit 1
             fi
-            echo \"Flatpak: session logs found and read inside the sandbox, read-only\"
+            echo \"Flatpak: session logs found and read inside the sandbox, read-only, and nothing beside them\"
         "
     '
 

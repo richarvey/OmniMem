@@ -283,6 +283,9 @@ pub struct RecallResult {
     /// Memories this one superseded that the same query matched, folded in
     /// rather than listed as hits of their own (#24): key and content.
     pub replaces: Vec<Value>,
+    /// What to bear in mind about this hit: set for something daydream
+    /// suggested that no person has accepted.
+    pub caveat: Option<&'static str>,
     /// When it became true, where that isn't when it was recorded (#28).
     pub valid_from: Option<f64>,
     /// When it stopped being true, if it has.
@@ -666,6 +669,7 @@ impl Engine {
                 trust: trust::ACCEPTED.to_owned(),
                 trust_weight: 1.0,
                 replaces: Vec::new(),
+                caveat: None,
                 valid_from: None,
                 valid_to: None,
                 retired_at: None,
@@ -1055,6 +1059,7 @@ impl Engine {
                     trust,
                     trust_weight,
                     replaces: Vec::new(),
+                    caveat: crate::propose::caveat(doc),
                     valid_from: omnimem_store::time_of(doc, crate::validity::VALID_FROM),
                     valid_to: omnimem_store::valid_to_of(doc),
                     retired_at: omnimem_store::retired_at_of(doc),

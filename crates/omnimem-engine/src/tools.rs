@@ -348,6 +348,9 @@ fn recall_entry(r: &RecallResult) -> Value {
     if r.result_type != "abandoned_warning" {
         e.insert("trust".into(), r.trust.as_str().into());
     }
+    if let Some(caveat) = r.caveat {
+        e.insert("caveat".into(), caveat.into());
+    }
     if !r.replaces.is_empty() {
         e.insert("replaces".into(), r.replaces.clone().into());
     }
@@ -1013,6 +1016,9 @@ impl Engine {
             if r.result_type != "abandoned_warning" {
                 e.insert("trust".into(), r.trust.as_str().into());
             }
+            if let Some(caveat) = r.caveat {
+                e.insert("caveat".into(), caveat.into());
+            }
             if !r.replaces.is_empty() {
                 let keys: Vec<Value> = r.replaces.iter().map(|x| x["key"].clone()).collect();
                 e.insert("replaces".into(), keys.into());
@@ -1075,6 +1081,9 @@ impl Engine {
             // By key is how to look at a rejected or superseded memory
             // (#24), so it says what it is.
             e.insert("trust".into(), omnimem_store::trust_of(&data).into());
+            if let Some(caveat) = crate::propose::caveat(&data) {
+                e.insert("caveat".into(), caveat.into());
+            }
             if let Some(winner) = data.get("superseded_by").filter(|w| !w.is_empty()) {
                 e.insert("superseded_by".into(), winner.as_str().into());
             }

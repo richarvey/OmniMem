@@ -245,7 +245,7 @@ fn nothing_planted_in_any_fixture_is_anywhere_omnimem_writes_or_sends() {
                 &dir,
                 "open-design",
                 "app.sqlite",
-                &f.join("open-design/data/app.sql"),
+                &f.join("open-design/store/app.sql"),
             ),
         ),
         (Client::OpenDesign, f.join("open-design/transcript.jsonl")),

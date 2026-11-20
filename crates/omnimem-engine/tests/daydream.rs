@@ -353,6 +353,60 @@ fn what_an_agent_reported_itself_counts_half() {
 }
 
 #[test]
+fn an_unconfirmed_suggestion_is_recalled_with_a_caveat_until_a_person_accepts_it() {
+    let hit = |e: &Engine, key: &str| -> Value {
+        let found = e
+            .recall("flyctl deploy staging registry", 10, None, None, None, None)
+            .unwrap();
+        let hits = found.as_array().cloned().unwrap_or_default();
+        hits.into_iter()
+            .find(|h| h["key"] == key)
+            .unwrap_or_else(|| panic!("the suggestion wasn't recalled: {found}"))
+    };
+    // From logs OmniMem read itself: recalled, as a candidate, and saying
+    // what it is.
+    let e = engine();
+    read(&e, "a.jsonl", &stuck("s1"), Origin::Disk);
+    read(&e, "b.jsonl", &stuck("s2"), Origin::Disk);
+    let key = e.daydream_suggest().unwrap().suggestions[0].key.clone();
+    let found = hit(&e, &key);
+    assert_eq!(found["trust"], "candidate");
+    assert_eq!(found["caveat"], omnimem_engine::propose::CAVEAT);
+    assert!(!memory(&e, &key).contains_key("origin_reported"));
+    let detail = e.recall_detail(std::slice::from_ref(&key)).unwrap();
+    assert!(
+        detail.to_string().contains("not yet confirmed by a person"),
+        "{detail}"
+    );
+    // Accepted, it is a memory like any other.
+    e.set_trust(&key, TrustAction::Confirm, None).unwrap();
+    let found = hit(&e, &key);
+    assert_eq!(found["trust"], "accepted");
+    assert!(found.get("caveat").is_none());
+
+    // Resting only on what an agent reported, it says that too: an agent
+    // can be told what to report.
+    let e = engine();
+    for id in ["r1", "r2", "r3", "r4"] {
+        read(&e, id, &stuck(id), Origin::AgentReported);
+    }
+    let key = e.daydream_suggest().unwrap().suggestions[0].key.clone();
+    assert_eq!(memory(&e, &key)["origin_reported"], "all");
+    assert_eq!(
+        hit(&e, &key)["caveat"],
+        omnimem_engine::propose::CAVEAT_REPORTED
+    );
+    // Some of each: the plain caveat, and the field says some.
+    let e = engine();
+    read(&e, "r1", &stuck("r1"), Origin::AgentReported);
+    read(&e, "r2", &stuck("r2"), Origin::AgentReported);
+    read(&e, "d1", &stuck("d1"), Origin::Disk);
+    let key = e.daydream_suggest().unwrap().suggestions[0].key.clone();
+    assert_eq!(memory(&e, &key)["origin_reported"], "some");
+    assert_eq!(hit(&e, &key)["caveat"], omnimem_engine::propose::CAVEAT);
+}
+
+#[test]
 fn a_folder_with_a_name_no_project_could_have_is_still_suggested_from() {
     // A folder can be called anything, and a memory's project can't. The
     // suggestion is filed under the nearest name that can be, and the

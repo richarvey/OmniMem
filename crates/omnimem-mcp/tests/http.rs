@@ -163,6 +163,22 @@ fn session(base: &str, token: Option<&str>) -> Session {
 }
 
 #[tokio::test]
+async fn a_request_larger_than_the_limit_is_refused_and_the_server_carries_on() {
+    let (base, shutdown) = start(None).await;
+    let mut s = session(&base, None);
+    s.initialise().await;
+    // 33 MiB of JSON: a caller doesn't get to decide how much is held.
+    let huge = json!({"jsonrpc": "2.0", "id": 99, "method": "tools/call",
+        "params": {"name": "remember", "arguments": {"content": "x".repeat(33 * 1024 * 1024)}}});
+    let (status, _) = s.post(huge).await;
+    assert_eq!(status, reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    // And an ordinary one after it is answered as usual.
+    let tools = s.rpc("tools/list", json!({})).await;
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 50);
+    shutdown.cancel();
+}
+
+#[tokio::test]
 async fn a_session_remembers_and_recalls() {
     let (base, shutdown) = start(None).await;
     let mut s = session(&base, None);
