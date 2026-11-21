@@ -203,6 +203,8 @@ pub enum ErrorClass {
     Network,
     /// The tool was called with input it refused.
     InvalidInput,
+    /// The call reported how a CI run ended, and it had failed.
+    CiFailure,
     /// It failed and nothing more specific fits.
     Other,
 }
@@ -222,6 +224,7 @@ impl ErrorClass {
             Self::ServerError => "http_5xx",
             Self::Network => "network",
             Self::InvalidInput => "invalid_input",
+            Self::CiFailure => "ci_failure",
             Self::Other => "other",
         }
     }
@@ -316,8 +319,26 @@ pub struct ToolCall {
     pub exit_code: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_class: Option<ErrorClass>,
+    /// The client recorded this call as having worked, and its own output
+    /// says it didn't (`outcome.rs`): `status` is then `Error`, and this
+    /// says where that came from.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// What the call said of a CI run, when it reported one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci: Option<CiOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileChange>,
+}
+
+/// How a CI run stood when a call asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiOutcome {
+    Passed,
+    Failed,
+    /// Still under way, or ended neither way (cancelled, skipped).
+    Pending,
 }
 
 /// A turn, scrubbed.

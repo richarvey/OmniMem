@@ -71,6 +71,16 @@ pub(crate) enum LogsCommand {
         #[arg(long)]
         json: bool,
     },
+    /// What daydream has noticed in the sessions read so far, as counts:
+    /// which detector, why the call failed, and whether the client's log
+    /// recorded the failure or it was read from the call's own output (a
+    /// test whose exit status a pipe hid, a CI run that failed). Counts
+    /// only: nothing from a session is printed.
+    Signals {
+        /// One JSON object instead of the table.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn client(name: Option<&str>) -> Result<Option<Client>> {
@@ -255,6 +265,48 @@ pub(crate) fn sources_without_a_store(json: bool) -> Result<()> {
     print_sources(omnimem_engine::logs::discover_log_sources(), json)
 }
 
+fn print_noticed(noticed: &omnimem_engine::propose::Noticed, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(noticed)?);
+        return Ok(());
+    }
+    println!(
+        "{} read, {} with something noticed in them. {} made, {} waiting for you.",
+        plural(noticed.sessions, "session", "sessions"),
+        noticed.sessions_with_signals,
+        plural(noticed.suggested, "suggestion", "suggestions"),
+        noticed.waiting,
+    );
+    if noticed.rows.is_empty() {
+        return Ok(());
+    }
+    println!();
+    println!(
+        "{:<16} {:<18} {:<12} {:>8} {:>9}",
+        "noticed", "why it failed", "known from", "signals", "sessions"
+    );
+    for row in &noticed.rows {
+        println!(
+            "{:<16} {:<18} {:<12} {:>8} {:>9}",
+            row.detector,
+            if row.error_class.is_empty() {
+                "-"
+            } else {
+                &row.error_class
+            },
+            // The client's log recorded it, or its own output gave it away.
+            if row.read_from == "output" {
+                "its output"
+            } else {
+                "the log"
+            },
+            row.signals,
+            row.sessions,
+        );
+    }
+    Ok(())
+}
+
 fn print_sources(sources: Vec<omnimem_engine::logs::LogSource>, json: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(&sources)?);
@@ -303,6 +355,10 @@ pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
         LogsCommand::Sources { json } => {
             print_sources(engine.log_sources().map_err(|e| anyhow!("{e}"))?, json)
         }
+        LogsCommand::Signals { json } => print_noticed(
+            &engine.daydream_noticed().map_err(|e| anyhow!("{e}"))?,
+            json,
+        ),
         LogsCommand::Import {
             path,
             client: client_name,

@@ -21,7 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use omnimem_scrub::{CleanText, RawText, Scrubber};
 use omnimem_store::{Detail, NewSignal};
-use omnimem_transcripts::{ErrorClass, Role, Session, ToolKind, ToolStatus};
+pub use omnimem_transcripts::Goal;
+use omnimem_transcripts::{CiOutcome, ErrorClass, Role, Session, ToolKind, ToolStatus, goal_of};
 use serde::{Deserialize, Serialize};
 
 /// The detectors, by the name a signal carries.
@@ -92,16 +93,6 @@ const THANKS: &[&str] = &[
     "spot on",
 ];
 
-/// What a shell command is for, when it is one of the things that either
-/// passes or doesn't.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Goal {
-    Test,
-    Build,
-    Lint,
-}
-
 /// A tool call, with no words in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallDigest {
@@ -137,6 +128,11 @@ pub struct CallDigest {
     /// A shell command that puts files back (`git checkout --`, `git restore`...).
     #[serde(rename = "rv", default, skip_serializing_if = "std::ops::Not::not")]
     pub restores: bool,
+    /// The client had it down as having worked: the failure was read from
+    /// the call's own output (a check whose exit status was hidden, or a
+    /// report of a failed CI run).
+    #[serde(rename = "q", default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 impl CallDigest {
@@ -344,75 +340,6 @@ fn command_head(command: &str) -> String {
     head.chars().take(60).collect()
 }
 
-/// What a shell command is for, from its words.
-fn goal_of(command: &str) -> Option<Goal> {
-    let lower = command.to_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
-    if has(&[
-        "cargo test",
-        "cargo nextest",
-        "pytest",
-        "npm test",
-        "npm run test",
-        "pnpm test",
-        "yarn test",
-        "bun test",
-        "go test",
-        "jest",
-        "vitest",
-        "rspec",
-        "phpunit",
-        "mvn test",
-        "gradle test",
-        "ctest",
-        "make test",
-        "make check",
-        "dotnet test",
-        "deno test",
-        "unittest",
-        "tox",
-    ]) {
-        Some(Goal::Test)
-    } else if has(&[
-        "clippy",
-        "eslint",
-        "ruff",
-        "flake8",
-        "mypy",
-        "cargo fmt",
-        "prettier",
-        "rubocop",
-        "golangci-lint",
-        "shellcheck",
-        "tsc --noemit",
-        "pylint",
-    ]) {
-        Some(Goal::Lint)
-    } else if has(&[
-        "cargo build",
-        "cargo check",
-        "npm run build",
-        "pnpm build",
-        "yarn build",
-        "go build",
-        "mvn package",
-        "mvn compile",
-        "gradle build",
-        "make",
-        "tsc",
-        "cmake --build",
-        "dotnet build",
-        "docker build",
-        "flatpak-builder",
-        "webpack",
-        "vite build",
-    ]) {
-        Some(Goal::Build)
-    } else {
-        None
-    }
-}
-
 /// A shell command that puts files back to what version control has.
 fn restores_files(command: &str) -> bool {
     let lower = command.to_lowercase();
@@ -466,6 +393,28 @@ fn error_line(output: &str) -> String {
     line.chars().take(160).collect()
 }
 
+/// What failed in a CI run, from an excerpt that starts where the output
+/// says so: the failed job's name in a JSON answer, a check's name in gh's
+/// table, else the line. Empty when a JSON answer has no name within reach,
+/// which leaves the failure known by the tool that reported it.
+fn ci_line(excerpt: &str) -> String {
+    let line = if excerpt.trim_start().starts_with(['{', '[']) {
+        // The first `"name"` whose value is a string, in the failed object.
+        excerpt
+            .match_indices("\"name\"")
+            .find_map(|(at, key)| {
+                let rest = excerpt[at + key.len()..].trim_start().strip_prefix(':')?;
+                let value = rest.trim_start().strip_prefix('"')?;
+                value.split_once('"').map(|(name, _)| name)
+            })
+            .unwrap_or_default()
+    } else {
+        let first = excerpt.lines().next().unwrap_or_default();
+        first.split('\t').next().unwrap_or_default().trim()
+    };
+    line.chars().take(160).collect()
+}
+
 /// Boil a session's turns down to digests, and keep the words a signal may
 /// quote. `lexicon` decides what counts as a correction.
 pub fn digest(session: &Session, gate: &Scrubber, lexicon: &Lexicon) -> (Vec<TurnDigest>, Words) {
@@ -509,28 +458,50 @@ pub fn digest(session: &Session, gate: &Scrubber, lexicon: &Lexicon) -> (Vec<Tur
         for (position, call) in turn.tool_calls.iter().enumerate() {
             let input = call.input_summary.as_str();
             let shell = call.kind == ToolKind::Shell;
-            let failed = call.status == ToolStatus::Error || call.exit_code.is_some_and(|c| c != 0);
+            // A run still under way hasn't failed and hasn't passed, however
+            // the asking went (`gh pr checks` exits 8 for one): the call is
+            // kept as one whose outcome isn't known.
+            let pending = call.ci == Some(CiOutcome::Pending);
+            let guarded = call.error_class == Some(ErrorClass::OmnimemGuard);
+            let run_failed = call.error_class == Some(ErrorClass::CiFailure);
+            let failed = !pending
+                && (call.status == ToolStatus::Error || call.exit_code.is_some_and(|c| c != 0));
+            let error_class = call.error_class.filter(|_| !pending || guarded);
             let head = if shell {
                 command_head(input)
             } else {
                 call.name.as_str().chars().take(60).collect()
             };
-            let line = if failed || call.error_class == Some(ErrorClass::OmnimemGuard) {
+            let line = if run_failed {
+                ci_line(call.output_excerpt.as_str())
+            } else if failed || guarded {
                 error_line(call.output_excerpt.as_str())
             } else {
                 String::new()
             };
-            let failure = (failed || call.error_class.is_some())
-                .then(|| hash(gate, &normalise(&format!("{head}\n{line}"))));
+            let failure = (failed || error_class.is_some()).then(|| {
+                // A failed run is known by who reported it and what failed
+                // in it, never by its number.
+                let about = if run_failed { "ci\n" } else { "" };
+                hash(gate, &normalise(&format!("{head}\n{about}{line}")))
+            });
             if failure.is_some() {
                 let mut what = CleanText::default();
-                what.push(&call.input_summary.truncated(120));
+                // What reported a run is the tool; its input is a number.
+                if run_failed && !shell {
+                    what.push(&call.name.truncated(120));
+                } else {
+                    what.push(&call.input_summary.truncated(120));
+                }
                 let mut how = CleanText::default();
                 // The line, as it stands in the scrubbed output.
                 how.push(&call.output_excerpt);
-                words
-                    .calls
-                    .insert((turn.index, position), (what, clean_line(&how, &line)));
+                let how = if run_failed && line.is_empty() {
+                    CleanText::default()
+                } else {
+                    clean_line(&how, &line)
+                };
+                words.calls.insert((turn.index, position), (what, how));
             } else if call.changes_file()
                 && let Some(file) = &call.file
             {
@@ -543,15 +514,28 @@ pub fn digest(session: &Session, gate: &Scrubber, lexicon: &Lexicon) -> (Vec<Tur
                 name: call.name.as_str().chars().take(80).collect(),
                 kind: call.kind.as_str().to_owned(),
                 input: hash(gate, &normalise(input)),
-                status: call.status.as_str().to_owned(),
-                exit_code: call.exit_code,
-                error_class: call.error_class.map(|c| c.as_str().to_owned()),
+                status: if pending {
+                    ToolStatus::Unknown
+                } else {
+                    call.status
+                }
+                .as_str()
+                .to_owned(),
+                exit_code: call.exit_code.filter(|_| !pending),
+                error_class: error_class.map(|c| c.as_str().to_owned()),
                 failure,
-                goal: shell.then(|| goal_of(input)).flatten(),
+                // A report of a run that ended is a check like any other: a
+                // later one that passed is what put a failed one right.
+                goal: match call.ci {
+                    Some(CiOutcome::Passed | CiOutcome::Failed) => Some(Goal::Ci),
+                    Some(CiOutcome::Pending) => None,
+                    None => shell.then(|| goal_of(input)).flatten(),
+                },
                 path: call.file.as_ref().map(|f| hash(gate, f.path.as_str())),
                 before: call.file.as_ref().and_then(|f| f.before.clone()),
                 after: call.file.as_ref().and_then(|f| f.after.clone()),
                 restores: shell && restores_files(input),
+                quiet: call.quiet && failed,
             });
         }
         if matches!(turn.role, Role::User | Role::Assistant) {
@@ -607,15 +591,24 @@ fn signal(detector: &'static str, turn: u32, call: Option<&CallDigest>, key: Str
         signal_key: key,
         excerpt: CleanText::default(),
         detail: call
-            .and_then(|c| c.exit_code)
-            .map(|code| BTreeMap::from([("exit_code", Detail::Number(code))]))
+            .map(|c| {
+                let mut detail = BTreeMap::new();
+                if let Some(code) = c.exit_code {
+                    detail.insert("exit_code", Detail::Number(code));
+                }
+                // Read from the output, the client having recorded a pass.
+                if c.quiet {
+                    detail.insert("quiet", Detail::Number(1));
+                }
+                detail
+            })
             .unwrap_or_default(),
     }
 }
 
 /// The class names a signal may carry, as the statics they are.
 fn class_name(class: Option<&str>) -> &'static str {
-    const NAMES: [&str; 13] = [
+    const NAMES: [&str; 14] = [
         "omnimem_guard",
         "declined",
         "interrupted",
@@ -628,6 +621,7 @@ fn class_name(class: Option<&str>) -> &'static str {
         "http_5xx",
         "network",
         "invalid_input",
+        "ci_failure",
         "other",
     ];
     class
@@ -702,6 +696,10 @@ pub fn detect(digests: &[TurnDigest], words: &Words, gate: &Scrubber) -> Vec<New
             .push((turn, call));
     }
     for ((_, input), uses) in &by_input {
+        // Asking again how a run went isn't trying again.
+        if uses.iter().any(|(_, call)| call.goal == Some(Goal::Ci)) {
+            continue;
+        }
         for window in uses.windows(RETRY_COUNT) {
             let (first, last) = (window[0].0, window[RETRY_COUNT - 1].0);
             let failures = window.iter().filter(|(_, c)| c.failed()).count();

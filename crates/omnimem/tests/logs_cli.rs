@@ -297,6 +297,30 @@ fn a_clients_own_folder_is_found_and_read() {
         (Some(1), Some(1))
     );
 
+    // What was noticed in it, as counts and nothing else.
+    let noticed = scratch.run(&["logs", "signals", "--json"], &[]);
+    assert!(noticed.status.success(), "{}", text(&noticed));
+    let counts: Value = serde_json::from_slice(&noticed.stdout).unwrap();
+    assert_eq!(counts["sessions"].as_u64(), Some(1));
+    let rows = counts["rows"].as_array().unwrap();
+    assert!(!rows.is_empty(), "{counts}");
+    for row in rows {
+        assert!(row["detector"].is_string() && row["signals"].as_u64() >= Some(1));
+        assert!(matches!(row["read_from"].as_str(), Some("log" | "output")));
+    }
+    let table = text(&scratch.run(&["logs", "signals"], &[]));
+    assert!(
+        table.starts_with("1 session read, 1 with something noticed in them."),
+        "{table}"
+    );
+    assert!(
+        table.contains("known from") && table.contains("the log"),
+        "{table}"
+    );
+    for secret in PLANTED {
+        assert!(!table.contains(secret) && !text(&noticed).contains(secret));
+    }
+
     let all = scratch.run(&["logs", "import", "--all", "--json"], &[]);
     let report: Value = serde_json::from_slice(&all.stdout).unwrap();
     assert_eq!(

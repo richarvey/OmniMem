@@ -32,6 +32,7 @@ omnimem logs import ~/.claude/projects    # read a file, or a folder of them
 omnimem logs import --client claude-code  # read that client's own folders
 omnimem logs import --all                 # every client OmniMem can read
 omnimem logs daydream                     # read what's new, then suggest what's worth remembering
+omnimem logs signals                      # what has been noticed so far, as counts
 ```
 
 `scan` imports nothing and opens no database. It shows a count for each rule and never what it found, so it is safe to run over real logs and paste the result somewhere. It uses the built-in rules and your settings; rules added in the settings panel apply when a log is imported.
@@ -118,7 +119,7 @@ Seven detectors run over a session's digest. They are deterministic: the same se
 
 | Signal | What it means |
 |---|---|
-| `tool_error` | A tool call failed: a non-zero exit code, a compile error, a failing test, a 4xx or 5xx, permission denied |
+| `tool_error` | A tool call failed: a non-zero exit code, a compile error, a failing test, a 4xx or 5xx, permission denied. Also a failure the client's log has down as a success ([below](#failures-the-log-doesnt-record)) |
 | `retry_loop` | The same call, near enough, three or more times within eight turns, and mostly failing |
 | `user_correction` | You replied by putting the agent right ("no, that's wrong", "not what I asked", "undo") |
 | `revert` | A file put back the way it was, by an edit or by `git restore` and friends |
@@ -127,6 +128,30 @@ Seven detectors run over a session's digest. They are deterministic: the same se
 | `guard_hit` | OmniMem's own dead-end guard stopped a call. Evidence the graveyard is working |
 
 The phrases that count as a correction are a built-in English list. `DAYDREAM_CORRECTION_LEXICON` points at a file of your own, one phrase a line.
+
+### Failures the log doesn't record
+
+A client's log says a call worked when the call ended well. That isn't always the same as the work going well, and two cases matter enough that OmniMem reads the call's own output for them.
+
+**A check whose exit status was hidden.** Agents run `cargo test 2>&1 | tail -3` all the time. The shell reports how `tail` ended, so the log has a pass while the output says `test result: FAILED`. The same goes for `make; echo done` and anything else that follows the real command. For a command OmniMem recognises as a test, a build or a lint run, an unmistakable failure marker in its output makes it a failure whatever the exit code: `error: could not compile` and `error[E0…]` from Rust, `test result: FAILED`, pytest's and jest's tallies with a count of failures, Go's `--- FAIL`, `npm error`, make's `*** [… ] Error`, TypeScript's `error TS…`, eslint's and ruff's error counts. Only for those commands: `grep -rn "could not compile" docs/` is a search that found something, and stays one.
+
+**A CI run that failed.** Asking how a run went works even when the answer is "it failed". A call that reports one run's outcome is read for that outcome: `gh run view`, `gh run watch`, `gh pr checks` and `glab ci status` in a shell, and tools that report a run, its jobs or a pipeline through an MCP server (Forgejo's, GitHub's, GitLab's). A failed run is a failure with the class `ci_failure`. One still under way is neither a failure nor a success, and a later report of a run that passed is what counts as putting a failed one right, whatever its run number. A tool that lists a branch's past runs is history and isn't read this way, nor are a run's logs.
+
+Either way the signal is marked as read from the output, and a suggestion built only from hidden failures says so, since "your agent couldn't see this fail" is worth knowing in itself.
+
+Both rules are new in 7.2 and judged on fixtures, not yet on a week of real sessions. `omnimem logs signals` shows what they are finding, as counts and nothing else:
+
+```
+212 sessions read, 61 with something noticed in them. 4 suggestions made, 3 waiting for you.
+
+noticed          why it failed      known from    signals  sessions
+recovery         compile_error      the log            31        19
+recovery         ci_failure         its output          6         4
+tool_error       test_failure       its output         22        11
+tool_error       test_failure       the log            58        27
+```
+
+"Its output" is these two rules; "the log" is what the client recorded. They apply to sessions read from now on: a session already read keeps the outcome it was given then.
 
 ## From signals to suggestions
 
@@ -138,6 +163,7 @@ Three kinds of thing get suggested:
 |---|---|
 | A failure that was later put right | An **experience**: what failed, with its error, and what was said once it worked |
 | A failure nothing ever put right | A **dead end**, with the command as the approach and the error as the reason |
+| A CI run that failed and nothing put right | A note that it keeps failing, and where. Not a dead end: nothing was tried and given up, and the tool that reported the run mustn't warn anyone off using it |
 | Corrections about the same thing | A **preference**, in your own words |
 
 A suggestion's words are put together by rule, so the same sessions always suggest the same thing in the same words. For example:

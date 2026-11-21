@@ -94,6 +94,32 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// What the detectors have found, counted (`Engine::daydream_noticed`).
+#[derive(Debug, Default, Serialize)]
+pub struct Noticed {
+    /// Sessions read, held ones included.
+    pub sessions: usize,
+    pub sessions_with_signals: usize,
+    /// Patterns suggested so far, whatever became of the suggestion.
+    pub suggested: usize,
+    /// Suggestions no person has confirmed or rejected yet.
+    pub waiting: usize,
+    pub rows: Vec<NoticedRow>,
+}
+
+/// One kind of signal: how many, and in how many sessions.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct NoticedRow {
+    pub detector: String,
+    /// Why the call failed; empty for a signal that isn't about a call.
+    pub error_class: String,
+    /// `log` when the client recorded the failure, `output` when the client
+    /// had the call down as having worked and its output said otherwise.
+    pub read_from: &'static str,
+    pub signals: usize,
+    pub sessions: usize,
+}
+
 /// Everything seen of one pattern.
 #[derive(Default)]
 struct Seen<'a> {
@@ -242,17 +268,38 @@ impl Engine {
             };
             let (what, how) = split_arrow(&excerpt);
             let sessions = seen.sessions.len();
+            // A run that failed isn't the failure of the call that said so.
+            let run = signal.error_class == "ci_failure";
             let mut content = CleanText::from_static("Seen in ");
             counted(&mut content, sessions, " session", " sessions");
-            content.push_static(": `");
-            content.push(&what);
-            content.push_static("` failed");
-            if !how.is_empty() {
-                content.push_static(" with `");
-                content.push(&how);
-                content.push_static("`");
+            if run {
+                content.push_static(": CI failed");
+                if !how.is_empty() {
+                    content.push_static(" at `");
+                    content.push(&how);
+                    content.push_static("`");
+                }
+                content.push_static(", as `");
+                content.push(&what);
+                content.push_static("` reported.");
+            } else {
+                content.push_static(": `");
+                content.push(&what);
+                content.push_static("` failed");
+                if !how.is_empty() {
+                    content.push_static(" with `");
+                    content.push(&how);
+                    content.push_static("`");
+                }
+                content.push_static(".");
+                // Worth knowing in itself: the agent couldn't have seen it
+                // fail from how the command ended.
+                if seen.signals.iter().all(|s| s.detail.get("quiet").is_some()) {
+                    content.push_static(
+                        " The log has it down as having worked each time: the command's exit status was hidden, and the failure was read from what it printed.",
+                    );
+                }
             }
-            content.push_static(".");
             let then = signal
                 .detail
                 .get("then")
@@ -280,28 +327,36 @@ impl Engine {
             let content = self.reworded(content, &gate);
             let extra = self.origin_fields(seen, &id);
             let experience = if kind == "experience" {
-                Experience {
+                Some(Experience {
                     outcome: "succeeded",
                     breakthrough: then.filter(|t| !t.is_empty()).map(CleanText::into_string),
                     approach: None,
-                }
+                })
+            } else if run {
+                // Nothing was tried and given up: the tool that reported the
+                // run is no dead end, and mustn't warn as one.
+                None
             } else {
                 // What failed is the approach; why is the error it gave.
-                Experience {
+                Some(Experience {
                     outcome: "abandoned",
                     breakthrough: None,
                     approach: Some((one_line(what.as_str()), one_line(how.as_str()))),
-                }
+                })
             };
             self.land(
-                kind,
+                if run && kind == "dead_end" {
+                    "ci_failure"
+                } else {
+                    kind
+                },
                 "episodic",
                 project,
                 &content,
                 seen,
                 &[id],
                 extra,
-                Some(experience),
+                experience,
                 &mut suggested,
                 &mut out,
             )
@@ -583,6 +638,48 @@ impl Engine {
         done.sessions_daydreamed = sessions_daydreamed;
         done.imported = imported;
         Ok(done)
+    }
+
+    /// What the detectors have found so far, as counts: which detector, why
+    /// the call failed, and whether the client's log recorded the failure or
+    /// it was read from the call's own output. For seeing what a rule is
+    /// worth over real sessions. Nothing here comes from a session's words,
+    /// and held sessions aren't counted.
+    pub fn daydream_noticed(&self) -> Result<Noticed> {
+        let signals = self.store.daydream_signals()?;
+        // A session, by its client and its id.
+        type Sessions<'a> = BTreeSet<(&'a str, &'a str)>;
+        let mut rows: BTreeMap<(&str, &str, bool), (usize, Sessions<'_>)> = BTreeMap::new();
+        let mut with_signals: Sessions<'_> = BTreeSet::new();
+        for signal in &signals {
+            let session = (signal.client.as_str(), signal.session_id.as_str());
+            with_signals.insert(session);
+            let quiet = signal.detail.get("quiet").is_some();
+            let row = rows
+                .entry((signal.detector.as_str(), signal.error_class.as_str(), quiet))
+                .or_default();
+            row.0 += 1;
+            row.1.insert(session);
+        }
+        Ok(Noticed {
+            sessions: self.store.transcript_session_count()?,
+            sessions_with_signals: with_signals.len(),
+            suggested: self
+                .store
+                .hash_get_all(PROPOSED)?
+                .map_or(0, |all| all.len()),
+            waiting: self.daydream_waiting()?,
+            rows: rows
+                .into_iter()
+                .map(|((detector, class, quiet), (count, sessions))| NoticedRow {
+                    detector: detector.to_owned(),
+                    error_class: class.to_owned(),
+                    read_from: if quiet { "output" } else { "log" },
+                    signals: count,
+                    sessions: sessions.len(),
+                })
+                .collect(),
+        })
     }
 
     /// How many suggestions are waiting for a person, for the dashboard.

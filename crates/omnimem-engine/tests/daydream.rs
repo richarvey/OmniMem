@@ -74,6 +74,8 @@ enum Step<'a> {
     /// A shell command, what it printed and the code it exited with.
     Runs(&'a str, &'a str, i64),
     Edits(&'a str, &'a str, &'a str),
+    /// A tool that isn't the shell, what it was asked and what it answered.
+    Calls(&'a str, Value, &'a str),
 }
 
 /// A session as Claude Code writes one, a line an event.
@@ -113,6 +115,17 @@ fn session(id: &str, project: &str, steps: &[Step<'_>]) -> Vec<u8> {
                 push(
                     "user",
                     json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": text, "is_error": *code != 0}]}),
+                );
+            }
+            Step::Calls(tool, input, answer) => {
+                push(
+                    "assistant",
+                    json!({"id": format!("msg_{id}_{n}"), "role": "assistant", "model": "claude-opus-5-5",
+                           "content": [{"type": "tool_use", "id": call, "name": tool, "input": input}]}),
+                );
+                push(
+                    "user",
+                    json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": answer}]}]}),
                 );
             }
             Step::Edits(path, old, new) => {
@@ -860,4 +873,281 @@ fn daydream_now_does_the_three_steps_and_a_person_asked_for_it() {
         serde_json::to_value(&done).unwrap()["suggestions"][0]["kind"],
         "experience"
     );
+}
+
+/// What every signal in the store is, in the store's own order: detector,
+/// error class, and whether the failure was read from the output.
+fn signals(e: &Engine) -> Vec<(String, String, bool)> {
+    e.store()
+        .daydream_signals()
+        .unwrap()
+        .into_iter()
+        .map(|s| {
+            let quiet = s.detail.get("quiet").is_some();
+            (s.detector, s.error_class, quiet)
+        })
+        .collect()
+}
+
+#[test]
+fn a_failure_the_commands_exit_status_hid_is_seen_all_the_same() {
+    // `cargo test | tail` ends as `tail` ended: the log says it worked.
+    let piped = |id: &str| {
+        session(
+            id,
+            "tide-tables",
+            &[
+                Step::Says("Make the parser read the station file."),
+                Step::Runs(
+                    "cargo test -p tide-parser 2>&1 | tail -3",
+                    "test station::reads_latitude ... FAILED\n\ntest result: FAILED. 13 passed; 1 failed; 0 ignored",
+                    0,
+                ),
+                Step::Edits(
+                    "/home/dev/tide-tables/src/station.rs",
+                    "parts[1]",
+                    "parts[1].parse()?",
+                ),
+                Step::Runs(
+                    "cargo test -p tide-parser 2>&1 | tail -3",
+                    "test result: ok. 14 passed; 0 failed; 0 ignored",
+                    0,
+                ),
+                Step::Answers("The latitude was being kept as text."),
+            ],
+        )
+    };
+    let e = engine();
+    read(&e, "a.jsonl", &piped("s1"), Origin::Disk);
+    assert_eq!(
+        signals(&e),
+        [
+            ("recovery".to_owned(), "test_failure".to_owned(), true),
+            ("tool_error".to_owned(), "test_failure".to_owned(), true),
+        ]
+    );
+    read(&e, "b.jsonl", &piped("s2"), Origin::Disk);
+    let done = e.daydream_suggest().unwrap();
+    assert_eq!(done.suggestions.len(), 1);
+    assert_eq!(done.suggestions[0].kind, "experience");
+    assert_eq!(
+        memory(&e, &done.suggestions[0].key)["content"],
+        "Seen in 2 sessions: `cargo test -p tide-parser 2>&1 | tail -3` failed with `test station::reads_latitude ... \
+         FAILED`. The log has it down as having worked each time: the command's exit status was hidden, and \
+         the failure was read from what it printed. It was put right after 1 edit, and then it passed. What was said \
+         once it worked: The latitude was being kept as text."
+    );
+
+    // And a hidden failure no longer passes for the fix of an open one.
+    let e = engine();
+    let still_failing = session(
+        "s3",
+        "tide-tables",
+        &[
+            Step::Says("Make the parser read the station file."),
+            Step::Runs(
+                "cargo test -p tide-parser",
+                "test result: FAILED. 13 passed; 1 failed",
+                101,
+            ),
+            Step::Edits(
+                "/home/dev/tide-tables/src/station.rs",
+                "parts[1]",
+                "parts[2]",
+            ),
+            Step::Runs(
+                "cargo test -p tide-parser 2>&1 | tail -1",
+                "test result: FAILED. 13 passed; 1 failed",
+                0,
+            ),
+            Step::Answers("Still failing."),
+            Step::Says("Leave it for today."),
+            Step::Answers("Stopping here."),
+            Step::Says("Thanks."),
+        ],
+    );
+    read(&e, "c.jsonl", &still_failing, Origin::Disk);
+    let found = signals(&e);
+    assert!(
+        found.iter().all(|(detector, _, _)| detector != "recovery"),
+        "{found:?}"
+    );
+    assert_eq!(
+        found.iter().filter(|(d, _, _)| d == "tool_error").count(),
+        2
+    );
+
+    // A search that finds the words isn't a failure of anything.
+    let e = engine();
+    let searching = session(
+        "s4",
+        "tide-tables",
+        &[
+            Step::Says("Where do we report a failed build?"),
+            Step::Runs(
+                "grep -rn 'could not compile' docs/",
+                "docs/faq.md:4:error: could not compile `x`",
+                0,
+            ),
+            Step::Runs(
+                "cargo test 2>&1 | tail -1",
+                "test result: ok. 14 passed; 0 failed",
+                0,
+            ),
+        ],
+    );
+    read(&e, "d.jsonl", &searching, Origin::Disk);
+    assert!(signals(&e).is_empty());
+}
+
+/// What Forgejo's MCP server answers when asked for a run's jobs.
+fn jobs(run: u32, arm64: &str, macos: &str) -> String {
+    json!([
+        {"id": run * 10, "run_id": run, "attempt": 1, "handle": format!("86ce5a8d-{run}"), "name": "Linux amd64", "runs_on": ["linux", "amd64"], "status": "success"},
+        {"id": run * 10 + 1, "run_id": run, "attempt": 1, "handle": format!("e9dea8e4-{run}"), "name": "Linux arm64", "runs_on": ["linux", "arm64"], "status": arm64},
+        {"id": run * 10 + 2, "run_id": run, "attempt": 1, "handle": format!("31502bdc-{run}"), "name": "macOS arm64", "runs_on": ["macos"], "status": macos},
+    ])
+    .to_string()
+}
+
+const ASKS: &str = "mcp__forgejo__list_action_run_jobs";
+
+#[test]
+fn a_ci_run_that_failed_is_a_failure_though_asking_about_it_worked() {
+    // Pushed, failed in CI, fixed, pushed again, passed: each run has its
+    // own number, and the tool that reported them worked every time.
+    let pushed = |id: &str, run: u32| {
+        session(
+            id,
+            "tide-tables",
+            &[
+                Step::Says("Push it and see that CI is happy."),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run}),
+                    &jobs(run, "running", "running"),
+                ),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run}),
+                    &jobs(run, "failure", "running"),
+                ),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run}),
+                    &jobs(run, "failure", "success"),
+                ),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run}),
+                    &jobs(run, "failure", "success"),
+                ),
+                Step::Edits(
+                    "/home/dev/tide-tables/tests/station.rs",
+                    "scratch(\"a\")",
+                    "scratch(\"b\")",
+                ),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run + 1}),
+                    &jobs(run + 1, "running", "queued"),
+                ),
+                Step::Calls(
+                    ASKS,
+                    json!({"owner": "dev", "repo": "tide-tables", "run_id": run + 1}),
+                    &jobs(run + 1, "success", "success"),
+                ),
+                Step::Answers(
+                    "Two tests shared a scratch folder, which only the arm64 runner minded.",
+                ),
+            ],
+        )
+    };
+    let e = engine();
+    read(&e, "a.jsonl", &pushed("s1", 75370), Origin::Disk);
+    let found = signals(&e);
+    // The run that was still going is neither a failure nor the fix, and
+    // asking three times how a failed run went is not a retry loop.
+    assert_eq!(
+        found,
+        [
+            ("recovery".to_owned(), "ci_failure".to_owned(), true),
+            ("tool_error".to_owned(), "ci_failure".to_owned(), true),
+            ("tool_error".to_owned(), "ci_failure".to_owned(), true),
+            ("tool_error".to_owned(), "ci_failure".to_owned(), true),
+        ]
+    );
+    assert_eq!(e.daydream_suggest().unwrap().waiting, 1);
+    // And counted, for seeing what the rule is worth over real sessions.
+    let noticed = e.daydream_noticed().unwrap();
+    assert_eq!((noticed.sessions, noticed.sessions_with_signals), (1, 1));
+    let rows: Vec<_> = noticed
+        .rows
+        .iter()
+        .map(|r| {
+            (
+                r.detector.as_str(),
+                r.error_class.as_str(),
+                r.read_from,
+                r.signals,
+                r.sessions,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("recovery", "ci_failure", "output", 1, 1),
+            ("tool_error", "ci_failure", "output", 3, 1),
+        ]
+    );
+
+    // Another day, another run number: the same pattern.
+    read(&e, "b.jsonl", &pushed("s2", 75391), Origin::Disk);
+    let done = e.daydream_suggest().unwrap();
+    assert_eq!(done.suggestions.len(), 1, "{:?}", done.suggestions.len());
+    assert_eq!(done.suggestions[0].kind, "experience");
+    let row = memory(&e, &done.suggestions[0].key);
+    assert_eq!(
+        row["content"],
+        "Seen in 2 sessions: CI failed at `Linux arm64`, as `mcp__forgejo__list_action_run_jobs` reported. It was put \
+         right after 1 edit, and then it passed. What was said once it worked: Two tests shared a scratch folder, which \
+         only the arm64 runner minded."
+    );
+
+    // Never put right, it is still worth saying, and it is no dead end: the
+    // tool that reported the run mustn't warn anyone off using it.
+    let e = engine();
+    let left = |id: &str, run: u32| {
+        session(
+            id,
+            "tide-tables",
+            &[
+                Step::Says("Is CI happy?"),
+                Step::Calls(
+                    ASKS,
+                    json!({"run_id": run}),
+                    &jobs(run, "failure", "success"),
+                ),
+                Step::Answers("The arm64 job failed."),
+            ],
+        )
+    };
+    read(&e, "a.jsonl", &left("s1", 75370), Origin::Disk);
+    read(&e, "b.jsonl", &left("s2", 75391), Origin::Disk);
+    let done = e.daydream_suggest().unwrap();
+    assert_eq!(done.suggestions.len(), 1);
+    assert_eq!(done.suggestions[0].kind, "ci_failure");
+    let row = memory(&e, &done.suggestions[0].key);
+    assert_eq!(
+        row["content"],
+        "Seen in 2 sessions: CI failed at `Linux arm64`, as `mcp__forgejo__list_action_run_jobs` reported. Nothing in \
+         those sessions put it right."
+    );
+    assert!(
+        !row.contains_key("outcome") && !row.contains_key("abandoned_approaches"),
+        "{row:?}"
+    );
+    let tags: Vec<String> = serde_json::from_str(&row["tags"]).unwrap();
+    assert_eq!(tags, ["daydream", "ci-failure", "client:claude-code"]);
 }

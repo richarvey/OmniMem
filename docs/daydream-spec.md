@@ -149,7 +149,7 @@ Detection is deterministic, like the skill compiler, so the same sessions always
 
 | Detector | Fires on | Works for |
 | --- | --- | --- |
-| `tool_error` | A tool result marked as an error, a non-zero exit code, or a known error class (compile error, test failure, 4xx/5xx, permission denied) | Disk clients with tool results; Cursor only partly (inputs, no outputs) |
+| `tool_error` | A tool result marked as an error, a non-zero exit code, or a known error class (compile error, test failure, 4xx/5xx, permission denied). Also two failures the client records as a success, read from the call's scrubbed output in `omnimem-transcripts/src/outcome.rs`: a test, build or lint command whose exit status the rest of its command line hid, and a call that reports a failed CI run (class `ci_failure`) | Disk clients with tool results; Cursor only partly (inputs, no outputs) |
 | `retry_loop` | The same tool with near-identical input 3 or more times within 8 turns | All tool-using clients |
 | `user_correction` | A user turn right after an assistant turn that matches the correction lexicon ("no,", "that's wrong", "not what I asked", "undo", "revert", "stop") | Every client, including chat-only ones. The lexicon is configurable |
 | `revert` | A file edited, then restored (`git checkout`/`restore`, or an edit back to the earlier content) | Disk clients |
