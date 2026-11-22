@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-09-15",
+      "dateModified": "2026-11-11",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -156,7 +156,8 @@ url = &quot;http://127.0.0.1:8765/mcp&quot;</code></pre>
 url = &quot;http://127.0.0.1:8765/mcp&quot;
 bearer_token_env_var = &quot;OMNIMEM_TOKEN&quot;</code></pre>
 <p>Then set the token in your shell: <code>export OMNIMEM_TOKEN=your-token-here</code></p>
-<p>Note that <code>bearer_token_env_var</code> takes the <strong>name</strong> of the variable, not the token itself. I've tripped over that one.</p>
+<p>Note that <code>bearer_token_env_var</code> takes the <strong>name</strong> of the variable, not the token itself. I've tripped over that one. If you'd rather keep the token in the file, <code>http_headers = { Authorization = "Bearer your-token-here" }</code> does the same.</p>
+<p>On the desktop, the tray or menu bar menu can do this for you: <strong>Add to Codex</strong> appears once Codex is installed (its <code>codex</code> command, its <code>~/.codex</code> folder, or on a Mac the Codex app), writes the entry above into <code>~/.codex/config.toml</code> with your access token as an <code>http_headers</code> line if one is set, and keeps a copy of the file as it was beside it, as <code>config.toml.omnimem-backup</code>. It switches an <code>omnimem</code> entry that points somewhere else (a 6.x supergateway bridge, say) to this server, and leaves the rest of the file alone, comments included. Restart Codex afterwards.</p>
 <h2 id="config-file-locations">Config file locations</h2>
 <div class="omm-table"><table>
 <thead>
@@ -179,6 +180,46 @@ bearer_token_env_var = &quot;OMNIMEM_TOKEN&quot;</code></pre>
 </tr>
 </tbody>
 </table></div>
+<h2 id="hooks-stopping-known-dead-ends">Hooks: stopping known dead ends</h2>
+<p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked straight into a failure the project had already recorded. What worked was putting the memory in the way of the action. Codex's hooks speak the same protocol as Claude Code's, so OmniMem's are exactly the <a href="https://code.squarecows.com/ric/omnimem/src/branch/main/docs/claude-code-hook.md">Claude Code hooks</a>, <code>omnimem hook</code>:</p>
+<ul>
+<li><strong>The guard</strong>, on <code>PreToolUse</code>, runs before Codex's shell (<code>Bash</code>) and its file edits (<code>apply_patch</code>). If what the call would put in place matches an approach this project abandoned, it denies the call, and Codex hands the model the reason: what was tried, why it failed and what worked instead. Reads are never matched, a shell command is only checked when it changes something, and the lines a patch takes out aren't read, so removing a dead end is never blocked</li>
+<li><strong>The briefing</strong>, on <code>SessionStart</code>, hands a new conversation the project's briefing: where the work stands and what's been tried and abandoned. It runs at startup, after <code>/clear</code> and after a compaction, not for a resumed session, which already has it</li>
+</ul>
+<p>Both fail open: if OmniMem's database can't be read, or anything else goes wrong, the call goes ahead.</p>
+<h3 id="installing-the-hooks">Installing the hooks</h3>
+<p>From the tray or menu bar menu, choose <strong>Add hooks to Codex</strong>. Or from a terminal:</p>
+<pre class="bash"><code>omnimem install-hooks --codex            # every project: ~/.codex/hooks.json
+omnimem install-hooks --codex --project  # this project only: .codex/hooks.json</code></pre>
+<p><code>--dry-run</code> says what it would do. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the hooks at another database.</p>
+<p><strong>Then trust them.</strong> Codex doesn't run a hook nobody has reviewed: the next time it starts it lists the new hooks and asks, and <code>/hooks</code> shows them any time. OmniMem deliberately doesn't do that step for you. The hooks are skipped until you've said yes, and again if their command ever changes (reinstalling OmniMem somewhere else, say), so after an <strong>Update hooks in Codex</strong> you'll be asked once more.</p>
+<p>What lands in <code>hooks.json</code> looks like this:</p>
+<pre class="json"><code>{
+  &quot;hooks&quot;: {
+    &quot;SessionStart&quot;: [
+      {
+        &quot;matcher&quot;: &quot;^(startup|clear|compact)$&quot;,
+        &quot;hooks&quot;: [{ &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;/usr/bin/omnimem hook session-start&quot;, &quot;timeout&quot;: 15 }]
+      }
+    ],
+    &quot;PreToolUse&quot;: [
+      {
+        &quot;matcher&quot;: &quot;^(Bash|apply_patch)$&quot;,
+        &quot;hooks&quot;: [{ &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;/usr/bin/omnimem hook&quot;, &quot;timeout&quot;: 15 }]
+      }
+    ]
+  }
+}</code></pre>
+<p>The hooks run OmniMem by its full path. If you move or reinstall it, install them again: the menu says <strong>Update hooks in Codex</strong> when the hooks on disk aren't the ones it would write. Any other hooks in the file are kept; an <code>omnimem hook</code> command you added by hand counts as OmniMem's and is replaced.</p>
+<p>If you keep your hooks inline in <code>config.toml</code> (<code>[[hooks.PreToolUse]]</code>) instead, Codex reads both and warns that one folder has two formats. Either move yours into <code>hooks.json</code> or copy the two entries above into your <code>config.toml</code> and skip the installer.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>The project is named after the folder Codex was started in, or <code>OMNIMEM_PROJECT</code> when that's set, the same as the Claude Code hooks</li>
+<li>The hooks read OmniMem's database directly, so they need OmniMem on the same machine as Codex</li>
+<li>Claude Code's third hook, recording what a session did when it ends, isn't installed: Codex gives <code>SessionEnd</code> at most three seconds, which isn't long enough to load the embedding model, and its transcript isn't in the form OmniMem reads</li>
+<li>Codex's hosted tools (web search) and MCP tools aren't checked, only what it runs and edits locally</li>
+<li>Not available in the Flatpak, whose sandbox can't reach <code>~/.codex</code></li>
+</ul>
 <h2 id="known-quirks">Known quirks</h2>
 <ul>
 <li><strong>The section name matters</strong>: it must be <code>[mcp_servers]</code> with an underscore. <code>[mcp-servers]</code> or <code>[mcpservers]</code> and Codex quietly ignores the whole block.</li>
@@ -198,7 +239,7 @@ bearer_token_env_var = &quot;OMNIMEM_TOKEN&quot;</code></pre>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-09-15">15 September 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/codex.md">This guide on Forgejo</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-11">11 November 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/codex.md">This guide on Forgejo</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

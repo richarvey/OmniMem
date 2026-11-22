@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-09-15",
+      "dateModified": "2026-11-12",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -171,6 +171,7 @@
 }</code></pre>
 <p>Set <code>OMNIMEM_TOKEN</code> in your shell environment (<code>.zshrc</code>, <code>.bashrc</code>) so Kiro can expand it. The IDE uses <code>${VAR_NAME}</code> syntax.</p>
 <p>Coming from 6.x, change <code>"type": "sse"</code> to <code>"type": "http"</code> and <code>/sse</code> to <code>/mcp</code>.</p>
+<p>On the desktop, the tray or menu bar menu can do this for you: <strong>Add to Kiro</strong> appears once Kiro is installed (its <code>~/.kiro</code> folder, its CLI, or on a Mac the Kiro app), writes the entry above into <code>~/.kiro/settings/mcp.json</code>, with your access token in the <code>Authorization</code> header if one is set (and the file then readable by you alone), and keeps a copy of the file as it was beside it, as <code>mcp.json.omnimem-backup</code>. It switches an <code>omnimem</code> entry that points somewhere else (a 6.x server, say) to this one and leaves every other server alone. Once Kiro reaches this OmniMem the item drops out of the menu. Kiro picks up changes to the file as you save it, so there's nothing to restart.</p>
 <h2 id="global-vs-project-config">Global vs project config</h2>
 <div class="omm-table"><table>
 <thead>
@@ -216,6 +217,48 @@
 <p>Can you call the OmniMem health tool?</p>
 </blockquote>
 <p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
+<h2 id="hooks-stopping-known-dead-ends">Hooks: stopping known dead ends</h2>
+<p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked straight into a failure the project had already recorded. What worked was putting the memory in the way of the action, which is what Kiro's hooks are for. OmniMem's are two command hooks running <code>omnimem hook --agent kiro</code>:</p>
+<ul>
+<li><strong>The guard</strong>, on <code>PreToolUse</code>, sees each tool call before it runs. If a shell command or a file write would put in place an approach this project abandoned, it exits with code 2, which blocks the call, and Kiro hands the model the reason: what was tried, why it failed and what worked instead. Reads are never matched, a shell command is only checked when it changes something, and the text a replacement takes out isn't read, so removing a dead end is never blocked</li>
+<li><strong>The briefing</strong>, on <code>SessionStart</code>, prints the project's briefing, which Kiro adds to the new session's context: where the work stands and what's been tried and abandoned</li>
+</ul>
+<p>Both fail open: if OmniMem's database can't be read, or anything else goes wrong, the call goes ahead.</p>
+<h3 id="installing-the-hooks">Installing the hooks</h3>
+<p>From the tray or menu bar menu, choose <strong>Add hooks to Kiro</strong>. Or from a terminal:</p>
+<pre class="bash"><code>omnimem install-hooks --kiro            # Kiro&#39;s CLI, every project: ~/.kiro/hooks/omnimem.json
+omnimem install-hooks --kiro --project  # this project, IDE and CLI: .kiro/hooks/omnimem.json</code></pre>
+<p>Kiro's CLI reads hooks from <code>~/.kiro/hooks</code>, but the IDE reads them from the workspace's <code>.kiro/hooks</code>, so for the IDE run the <code>--project</code> form in each project you want guarded. <code>--dry-run</code> says what it would do. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the hooks at another database.</p>
+<p>The hooks are a file of their own, <code>omnimem.json</code>, so your other hooks are never touched:</p>
+<pre class="json"><code>{
+  &quot;version&quot;: &quot;v1&quot;,
+  &quot;hooks&quot;: [
+    {
+      &quot;name&quot;: &quot;omnimem-briefing&quot;,
+      &quot;trigger&quot;: &quot;SessionStart&quot;,
+      &quot;action&quot;: { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;/usr/bin/omnimem hook session-start --agent kiro&quot; },
+      &quot;timeout&quot;: 15,
+      &quot;enabled&quot;: true
+    },
+    {
+      &quot;name&quot;: &quot;omnimem-guard&quot;,
+      &quot;trigger&quot;: &quot;PreToolUse&quot;,
+      &quot;action&quot;: { &quot;type&quot;: &quot;command&quot;, &quot;command&quot;: &quot;/usr/bin/omnimem hook pre-tool-use --agent kiro&quot; },
+      &quot;timeout&quot;: 15,
+      &quot;enabled&quot;: true
+    }
+  ]
+}</code></pre>
+<p>(the installed file also carries a <code>description</code> for each). The guard has no matcher, so Kiro asks it about every tool call. That's on purpose: Kiro's IDE and CLI name their tools differently (<code>execute_bash</code> and <code>fs_write</code> in the CLI, <code>executeBash</code>, <code>fsWrite</code> and <code>strReplace</code> in the IDE), and OmniMem lets anything it doesn't guard straight through without opening its database, so a read costs no more than starting the program.</p>
+<p>The hooks run OmniMem by its full path. If you move or reinstall it, install them again: the menu says <strong>Update hooks in Kiro</strong> when the file on disk isn't the one it would write.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>The project is named after the folder Kiro is working in, or <code>OMNIMEM_PROJECT</code> when that's set, the same as the Claude Code hooks</li>
+<li>The hooks read OmniMem's database directly, so they need OmniMem on the same machine as Kiro</li>
+<li>Claude Code's third hook, recording what a session did when it ends, isn't installed: Kiro's transcript isn't in the form OmniMem reads</li>
+<li>MCP tools and Kiro's web tools aren't checked, only what it runs and writes locally</li>
+<li>Not available in the Flatpak, whose sandbox can't reach <code>~/.kiro</code></li>
+</ul>
 <h2 id="known-quirks">Known quirks</h2>
 <ul>
 <li><strong>Silent failures</strong>: if OmniMem can't be reached, Kiro can fail to load every MCP server without saying anything. If your tools suddenly disappear, check OmniMem is running first.</li>
@@ -229,7 +272,7 @@
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-09-15">15 September 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/kiro.md">This guide on Forgejo</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-12">12 November 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/kiro.md">This guide on Forgejo</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

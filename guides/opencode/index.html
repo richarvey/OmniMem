@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-11-09",
+      "dateModified": "2026-11-11",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -179,6 +179,7 @@
 }</code></pre>
 <p>Set <code>OMNIMEM_TOKEN</code> in your shell. OpenCode uses <code>{env:VAR_NAME}</code>, single braces and no dollar.</p>
 <p>Coming from 6.x, change <code>/sse</code> to <code>/mcp</code>.</p>
+<p>On the desktop, the tray or menu bar menu can do this for you: <strong>Add to OpenCode</strong> appears once OpenCode is installed, writes the entry above (with your access token, if one is set) into OpenCode's config file and keeps a copy of the file as it was beside it, as <code>opencode.json.omnimem-backup</code>. Restart OpenCode afterwards.</p>
 <h2 id="config-file-locations">Config file locations</h2>
 <p>OpenCode merges config from all of these, later ones winning on conflicts:</p>
 <div class="omm-table"><table>
@@ -214,6 +215,28 @@
 <li>"Remember this decision in OmniMem"</li>
 <li>"Check whether we've tried this approach before"</li>
 </ul>
+<h2 id="hooks-stopping-known-dead-ends">Hooks: stopping known dead ends</h2>
+<p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked into a failure the project had already recorded. What worked was putting the memory in the way of the action. In Claude Code that's <a href="https://code.squarecows.com/ric/omnimem/src/branch/main/docs/claude-code-hook.md">hooks</a>; in OpenCode it's a plugin, which runs the same <code>omnimem hook</code> command:</p>
+<ul>
+<li><strong>Before a tool call that changes something</strong> (<code>shell</code>, <code>edit</code>, <code>write</code> and <code>patch</code>, or in OpenCode 1.x <code>bash</code> and <code>apply_patch</code>), it checks what the call would put in place against what this project tried and abandoned. A match stops the call, and the model is told what was tried, why it was dropped and what worked instead. Reads are never stopped, and neither is a shell command that only looks</li>
+<li><strong>At the start of each session</strong>, it adds what OmniMem knows about the project to the system prompt: where the work stands, what was abandoned, and any contradictions waiting to be settled. It's fetched once per session</li>
+</ul>
+<p>If OmniMem can't be run, or has nothing to say, the plugin stays out of the way and the work carries on.</p>
+<p>The same file works with OpenCode 2.x and with 1.x from 1.18.29, which load plugins through different APIs.</p>
+<h3 id="installing-the-plugin">Installing the plugin</h3>
+<p>From the tray or menu bar menu, choose <strong>Add hooks to OpenCode</strong>. Or from a terminal:</p>
+<pre class="bash"><code>omnimem install-hooks --opencode            # every project: ~/.config/opencode/plugins/omnimem.js
+omnimem install-hooks --opencode --project  # this project only: .opencode/plugins/omnimem.js</code></pre>
+<p><code>--dry-run</code> says what it would do. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the plugin at another database. Restart OpenCode to load it.</p>
+<p>The plugin runs OmniMem by its full path, since OpenCode's desktop app doesn't get your shell's <code>PATH</code>. If you move or reinstall OmniMem somewhere else, install the plugin again: the menu says <strong>Update hooks in OpenCode</strong> when the plugin on disk isn't the one it would write. A file called <code>omnimem.js</code> that OmniMem didn't write is never overwritten.</p>
+<h3 id="limits">Limits</h3>
+<ul>
+<li>The project is named after the folder OpenCode was started in, or <code>OMNIMEM_PROJECT</code> when that's set, the same as the Claude Code hooks</li>
+<li>The hooks read OmniMem's database directly, so they need OmniMem on the same machine as OpenCode</li>
+<li>OpenCode doesn't run plugin hooks for tool calls made by a subagent started with the <code>task</code> tool (<a href="https://github.com/anomalyco/opencode/issues/5894">anomalyco/opencode#5894</a>), so those calls aren't checked</li>
+<li>Claude Code's third hook, recording what a session did when it ends, isn't in the plugin yet: OpenCode has no event for a session ending</li>
+<li>Not available in the Flatpak, whose sandbox can't reach OpenCode's config folder</li>
+</ul>
 <h2 id="verifying-the-connection">Verifying the connection</h2>
 <p>Start an OpenCode session and ask:</p>
 <blockquote>
@@ -235,7 +258,7 @@
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-09">9 November 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/opencode.md">This guide on Forgejo</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-11">11 November 2026</time></span><a href="/guides/">All guides</a><a href="https://code.squarecows.com/ric/omnimem/src/branch/main/guides/opencode.md">This guide on Forgejo</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">
