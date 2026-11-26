@@ -674,28 +674,49 @@ fn admin_link(db: &Path) -> Result<()> {
 }
 
 /// Where a browser reaches this server: the first address `MCP_PUBLIC_URL`
-/// or `OAUTH_BASE_URL` lists, or this machine's port.
+/// or `OAUTH_BASE_URL` lists, the name it fetches its certificate for, or
+/// this machine's port.
 fn server_address() -> String {
-    ["MCP_PUBLIC_URL", "OAUTH_BASE_URL"]
+    let var = |name: &str| omnimem_core::env::var(name);
+    address_from(
+        [var("MCP_PUBLIC_URL"), var("OAUTH_BASE_URL")],
+        var(omnimem_core::env::ACME_DOMAIN),
+        var("MCP_PORT"),
+        omnimem_core::env::serves_tls(),
+    )
+}
+
+fn address_from(
+    public: [Option<String>; 2],
+    acme: Option<String>,
+    port: Option<String>,
+    tls: bool,
+) -> String {
+    let listed = public
         .iter()
-        .filter_map(|name| omnimem_core::env::var(name))
-        .flat_map(|urls| {
-            urls.split(',')
-                .map(|u| u.trim().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .find(|url| url.starts_with("http://") || url.starts_with("https://"))
-        .unwrap_or_else(|| {
-            let port = omnimem_core::env::var("MCP_PORT")
-                .and_then(|p| p.trim().parse::<u16>().ok())
-                .unwrap_or(8765);
-            let scheme = if omnimem_core::env::serves_tls() {
-                "https"
-            } else {
-                "http"
-            };
-            format!("{scheme}://127.0.0.1:{port}")
-        })
+        .flatten()
+        .flat_map(|urls| urls.split(','))
+        .map(str::trim)
+        .find(|url| url.starts_with("http://") || url.starts_with("https://"));
+    if let Some(url) = listed {
+        return url.to_owned();
+    }
+    // The certificate authority reached this server on port 443 of the
+    // name, whatever port it listens on behind a forward, so a browser can.
+    let name = acme.as_deref().and_then(|names| {
+        names
+            .split(',')
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+    });
+    if let Some(name) = name {
+        return format!("https://{}", name.to_ascii_lowercase());
+    }
+    let port = port
+        .and_then(|p| p.trim().parse::<u16>().ok())
+        .unwrap_or(8765);
+    let scheme = if tls { "https" } else { "http" };
+    format!("{scheme}://127.0.0.1:{port}")
 }
 
 /// One RSS cycle by hand, or a dry run of what one would ingest.
@@ -1100,4 +1121,46 @@ fn embed(text: &str) -> Result<()> {
     let head: Vec<String> = vector.iter().take(8).map(|x| format!("{x:.6}")).collect();
     println!("dimension {}: [{}, ...]", vector.len(), head.join(", "));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::address_from;
+
+    #[test]
+    fn the_admin_link_goes_where_a_browser_can_reach_the_server() {
+        let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            address_from([None, None], None, None, false),
+            "http://127.0.0.1:8765"
+        );
+        assert_eq!(
+            address_from([None, None], None, some("9000"), true),
+            "https://127.0.0.1:9000"
+        );
+        // The name the certificate is for, on the port the authority
+        // reached it by, not the one behind a forward.
+        assert_eq!(
+            address_from(
+                [None, None],
+                some("OmniMem.example.com, b.example.com"),
+                some("8765"),
+                true
+            ),
+            "https://omnimem.example.com"
+        );
+        assert_eq!(
+            address_from(
+                [
+                    some("*, https://mcp.example.com:8443"),
+                    some("https://other.example.com")
+                ],
+                some("omnimem.example.com"),
+                None,
+                true
+            ),
+            "https://mcp.example.com:8443",
+            "a public address that is spelt out wins"
+        );
+    }
 }
