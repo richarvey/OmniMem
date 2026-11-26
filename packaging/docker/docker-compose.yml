@@ -1,0 +1,81 @@
+# OmniMem in Docker: one container, one volume, one port. Start it with
+# "docker compose up -d".
+#
+# Settings go in omnimem.env beside this file. At the least it needs
+# MCP_AUTH_TOKEN (make one with: openssl rand -hex 32). guides/docker.md has
+# the rest.
+#
+# Optional: HTTPS with a Let's Encrypt certificate. Needs OmniMem 7.2 or newer.
+# Every line below that starts with "#" followed by spaces is switched off. To
+# switch HTTPS on, delete that one "#" from each of them (keep the spaces), put
+# your own name and email where it says example.com, and take out the line
+# marked "without HTTPS". You need a DNS name pointing at this machine, and
+# ports 80 and 443 open to the internet: Let's Encrypt checks the name over
+# port 80, and it does so again at every renewal.
+
+services:
+  omnimem:
+    image: richarvey/omnimem:7.0.12
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765" # without HTTPS: this machine only
+#      - "443:8765"
+    volumes:
+      - omnimem-data:/data
+#      - omnimem-tls:/tls:ro
+    env_file:
+      - omnimem.env
+#    environment:
+#      MCP_TLS_CERT: /tls/fullchain.pem
+#      MCP_TLS_KEY: /tls/privkey.pem
+#      # The address clients use. Add :port if you publish something other than 443.
+#      MCP_PUBLIC_URL: https://omnimem.example.com
+#    depends_on:
+#      certbot:
+#        condition: service_healthy
+
+#  # Gets the certificate, then looks twice a day for a renewal that is due
+#  # (30 days before it runs out). Each new certificate is copied to the
+#  # omnimem-tls volume, readable by OmniMem's user and nobody else, and
+#  # OmniMem starts serving it within a minute, without a restart.
+#  certbot:
+#    image: certbot/certbot:v5.10.0
+#    restart: unless-stopped
+#    ports:
+#      - "80:80"
+#    environment:
+#      DOMAIN: omnimem.example.com
+#      EMAIL: you@example.com
+#      # "--staging" while you try it out: Let's Encrypt's test certificates,
+#      # which no client trusts but which don't count towards its rate limits.
+#      CERTBOT_ARGS: ""
+#    volumes:
+#      - letsencrypt:/etc/letsencrypt
+#      - omnimem-tls:/tls
+#    entrypoint: ["/bin/sh", "-c"]
+#    command:
+#      - |
+#        trap 'exit 0' TERM INT
+#        live="/etc/letsencrypt/live/$$DOMAIN"
+#        while :; do
+#          certbot certonly --standalone --non-interactive --agree-tos \
+#            --keep-until-expiring -m "$$EMAIL" -d "$$DOMAIN" $$CERTBOT_ARGS
+#          if [ -s "$$live/privkey.pem" ] && ! cmp -s "$$live/fullchain.pem" /tls/fullchain.pem; then
+#            for file in privkey.pem fullchain.pem; do
+#              install -o 1000 -g 1000 -m 600 "$$live/$$file" "/tls/$$file.new" \
+#                && mv "/tls/$$file.new" "/tls/$$file"
+#            done
+#          fi
+#          sleep 12h &
+#          wait $$!
+#        done
+#    healthcheck:
+#      test: ["CMD", "test", "-s", "/tls/fullchain.pem"]
+#      interval: 10s
+#      timeout: 5s
+#      retries: 30
+
+volumes:
+  omnimem-data:
+#  letsencrypt:
+#  omnimem-tls:

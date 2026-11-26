@@ -45,7 +45,7 @@ That should answer `{"status": "ok"}`, no token needed. The image checks the sam
 
 ## With Compose
 
-If you'd rather keep it in a file:
+If you'd rather keep it in a file, `packaging/docker/docker-compose.yml` in the repository is the one to copy. Without its optional HTTPS part it comes to this:
 
 ```yaml
 services:
@@ -101,6 +101,34 @@ feeds:
 ```
 
 To edit it from the host, bind mount a folder instead of using a named volume, or copy it in with `docker cp`. See [RSS and knowledge](../docs/rss-knowledge.md) for the full format.
+
+## HTTPS with Let's Encrypt
+
+From 7.2 OmniMem can answer HTTPS itself, and `packaging/docker/docker-compose.yml` carries a second container that fetches the certificate from Let's Encrypt and keeps it renewed. It's commented out, because most people run OmniMem on their own machine and don't need it.
+
+You need two things first: a DNS name pointing at the machine, and ports 80 and 443 open to the internet. Let's Encrypt checks you own the name by calling it on port 80, and does so again at every renewal.
+
+Then, in the Compose file:
+
+1. Delete the `#` from every line that starts with `#` followed by spaces, keeping the spaces.
+2. Put your own name in `DOMAIN` and `MCP_PUBLIC_URL`, and your email in `EMAIL`.
+3. Take out the line marked "without HTTPS", so the plain port isn't published.
+
+`docker compose up -d` then starts certbot, waits for the first certificate, and starts OmniMem on port 443:
+
+```bash
+curl https://omnimem.example.com/healthz
+```
+
+How it fits together:
+
+- **certbot** asks for the certificate, then looks twice a day for a renewal that's due, which is 30 days before it runs out.
+- Each new certificate is copied to a volume the two containers share, readable only by OmniMem's user. certbot's own copy is root only, which OmniMem can't read.
+- **OmniMem** checks those files every minute and serves a new certificate from the next connection on. Nothing restarts.
+
+Set `CERTBOT_ARGS` to `--staging` while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though no client trusts them.
+
+If the machine already runs a web server on port 80, or you'd rather not open it, use a proxy that does the certificate for you instead, as below.
 
 ## Behind a reverse proxy, or with OAuth
 

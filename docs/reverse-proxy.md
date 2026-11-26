@@ -145,7 +145,7 @@ A few things to know:
 - **The certificate has to cover the name clients use**, and that name goes in `MCP_PUBLIC_URL` (or `OAUTH_BASE_URL`) as usual. `https://127.0.0.1:8765` on the server itself will complain about the name, because no certificate is for `127.0.0.1`.
 - **OmniMem's user has to be able to read both files.** The packaged service runs as `omnimem` and can't see `/home` or `/root`, and certbot's `/etc/letsencrypt/live` is root only. Copying the pair into `/etc/omnimem/tls` from a certbot deploy hook is the easy way: `install -o omnimem -g omnimem -m 600`.
 - **It stays on `MCP_PORT`**, 8765 unless you change it. Port 443 needs the service to be allowed to bind it (`AmbientCapabilities=CAP_NET_BIND_SERVICE` in a systemd override).
-- **In Docker**, mount the two files and set the same variables. The health check only looks for an open port when `MCP_TLS_CERT` is set, since it can't speak HTTPS.
+- **In Docker**, mount the two files and set the same variables, or switch on the Let's Encrypt container in `packaging/docker/docker-compose.yml`, which fetches and renews the certificate for you: the [Docker guide](../guides/docker.md#https-with-lets-encrypt) walks through it. The health check only looks for an open port when `MCP_TLS_CERT` is set, since it can't speak HTTPS.
 
 A proxy is still the better choice when the machine serves anything else, or when you want it to fetch and renew the certificate for you, which Caddy does out of the box.
 
