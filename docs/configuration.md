@@ -34,11 +34,13 @@ Flags accept `true`, `1` or `yes` (any case); anything else, or leaving it unset
 | Variable | Default | Description |
 |---|---|---|
 | `MCP_HOST` | `127.0.0.1` | Address to listen on. Anything other than loopback needs `MCP_AUTH_TOKEN` or OAuth, or OmniMem refuses to start. Use `0.0.0.0` inside Docker |
-| `MCP_PORT` | `8765` | Port. Clients connect to `http://address:port/mcp` |
+| `MCP_PORT` | `8765` | Port. Clients connect to `http://address:port/mcp`, or `https://` with `MCP_TLS_CERT` |
 | `MCP_AUTH_TOKEN` | *(unset)* | A shared bearer token clients send as `Authorization: Bearer <token>`. Compared in constant time. Works alongside OAuth |
 | `MCP_PUBLIC_URL` | *(unset)* | Where clients reach OmniMem through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted automatically. It only names addresses, so `*` here trusts nothing: use `MCP_ALLOWED_HOSTS=*` to accept any host. With OAuth on, `OAUTH_BASE_URL` does this job too |
 | `MCP_ALLOWED_HOSTS` | *(unset)* | Extra `Host` headers to accept, comma separated, on top of localhost, the bind address and the hosts of `MCP_PUBLIC_URL` and `OAUTH_BASE_URL`. A host without a port matches any port, `host:port` only that one, `*.example.com` any name under example.com, and `*` allows any host. A host that isn't allowed gets `421 Misdirected Request`, before any token check |
 | `MCP_ALLOWED_ORIGINS` | *(unset)* | Extra browser origins (`scheme://host[:port]`) to accept on `/mcp` and the login page, comma separated, and `*` for any. Mistral's Le Chat needs `https://chat.mistral.ai` |
+| `MCP_TLS_CERT` | *(unset)* | A PEM file holding the server's certificate, then any intermediates. Set with `MCP_TLS_KEY` and the port answers HTTPS and not HTTP, for a server with no proxy in front. The files are checked every minute, so a renewed certificate is served without a restart. See [HTTPS without a proxy](reverse-proxy.md#https-without-a-proxy) |
+| `MCP_TLS_KEY` | *(unset)* | The certificate's private key, a PEM file. Set both or neither: one without the other refuses to start |
 
 See [remote access](remote-access.md) for putting OmniMem behind a reverse proxy, and what 421 and 403 errors mean.
 

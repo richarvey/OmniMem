@@ -2,7 +2,7 @@
 
 One OmniMem, every machine you work from. Same memories, same graveyard, same project context, whether you're in Claude Code on your laptop or in claude.ai on your phone.
 
-Out of the box OmniMem only listens on `127.0.0.1:8765`, so nothing else can reach it. Opening it up takes three things: a listen address other clients can reach, authentication, and usually a reverse proxy with TLS in front. [Authentication and reverse proxies](reverse-proxy.md) has the proxy configs.
+Out of the box OmniMem only listens on `127.0.0.1:8765`, so nothing else can reach it. Opening it up takes three things: a listen address other clients can reach, authentication, and HTTPS, which usually means a reverse proxy in front. [Authentication and reverse proxies](reverse-proxy.md) has the proxy configs, and [HTTPS without a proxy](reverse-proxy.md#https-without-a-proxy) covers giving OmniMem a certificate of its own.
 
 ## Listening beyond this machine
 
@@ -118,7 +118,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://mcp.yourdomain.com/.well-known/
 ## Security checklist
 
 - Keep `MCP_HOST` on `127.0.0.1` unless something else really needs to reach it
-- Use TLS on the proxy for anything beyond your own network
+- Use HTTPS for anything beyond your own network, on a proxy or with `MCP_TLS_CERT` and `MCP_TLS_KEY`
 - Use a long random `MCP_AUTH_TOKEN` (`openssl rand -base64 32` does the job) and a strong OAuth password
 - `/healthz` is the only route that needs no authentication, and it says nothing but `{"status": "ok"}`
 

@@ -56,6 +56,11 @@ clap = { version = "4.6", features = ["derive", "env"] }
 omnimem-mcp = { path = "crates/omnimem-mcp" }
 rmcp = { version = "3.9", features = ["transport-streamable-http-server", "elicitation"] }
 axum = "0.8"
+# HTTPS straight from the binary (MCP_TLS_CERT, MCP_TLS_KEY). The same rustls
+# and aws-lc-rs reqwest already brings, so no second TLS stack or OpenSSL.
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
+rustls-pki-types = { version = "1.12", features = ["std"] }
 tokio-util = "0.7"
 toml_edit = "0.25"
 # The scrub gate reads gitleaks-format rule files.

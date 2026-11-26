@@ -72,6 +72,9 @@ pub struct AccessConfig {
     /// for a private network that encrypts on its own (WireGuard, Tailscale)
     /// or a container whose port is only published to localhost.
     pub allow_http: bool,
+    /// The server answers HTTPS itself (`MCP_TLS_CERT` and `MCP_TLS_KEY`), so
+    /// every request that got here came over it, whatever its headers say.
+    pub tls: bool,
 }
 
 impl std::fmt::Debug for AccessConfig {
@@ -82,6 +85,7 @@ impl std::fmt::Debug for AccessConfig {
             .field("max_attempts", &self.max_attempts)
             .field("window_seconds", &self.window_seconds)
             .field("allow_http", &self.allow_http)
+            .field("tls", &self.tls)
             .finish_non_exhaustive()
     }
 }
@@ -94,6 +98,7 @@ impl Default for AccessConfig {
             max_attempts: 10,
             window_seconds: 900,
             allow_http: false,
+            tls: false,
         }
     }
 }
@@ -131,7 +136,14 @@ impl AccessConfig {
             max_attempts: number("OAUTH_LOGIN_MAX_ATTEMPTS", 10, 0, 1_000_000) as usize,
             window_seconds: number("OAUTH_LOGIN_WINDOW_SECONDS", 900, 0, 31_536_000),
             allow_http: flag("ADMIN_ALLOW_HTTP").unwrap_or(defaults.allow_http),
+            tls: omnimem_core::env::serves_tls(),
         }
+    }
+
+    /// Whether the browser's connection is HTTPS: ours, or a proxy's in
+    /// front. It decides the cookie's `Secure`.
+    fn https(&self, headers: &HeaderMap) -> bool {
+        self.tls || forwarded_https(headers)
     }
 }
 
@@ -318,12 +330,12 @@ fn proxied(headers: &HeaderMap) -> bool {
     .any(|name| headers.contains_key(*name))
 }
 
-/// HTTPS through a proxy, or straight from this machine: anything else would
-/// carry the password and the session cookie in the clear.
-fn transport_allowed(request: &Request, allow_http: bool) -> bool {
+/// HTTPS (ours or a proxy's), or straight from this machine: anything else
+/// would carry the password and the session cookie in the clear.
+fn transport_allowed(request: &Request, config: &AccessConfig) -> bool {
     let headers = request.headers();
-    allow_http
-        || forwarded_https(headers)
+    config.allow_http
+        || config.https(headers)
         || (!proxied(headers) && peer(request).is_some_and(|ip| ip.is_loopback()))
 }
 
@@ -431,7 +443,7 @@ async fn handle(State(access): State<Access>, request: Request) -> Response {
 }
 
 async fn route(access: &Access, request: Request, inner: &str) -> Response {
-    if !transport_allowed(&request, access.config.allow_http) {
+    if !transport_allowed(&request, &access.config) {
         warn!(
             peer = ?peer(&request),
             "refused the settings panel over plain HTTP from another machine"
@@ -567,7 +579,7 @@ async fn start_session(access: &Access, request_headers: &HeaderMap, next: &str)
         return crate::render::failure("could not store the session");
     }
     let mut response = redirect(&format!("{ADMIN_ROOT}{next}"));
-    let secure = forwarded_https(request_headers);
+    let secure = access.config.https(request_headers);
     if let Ok(value) = HeaderValue::from_str(&cookie(&token, lifetime, secure)) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
@@ -672,7 +684,7 @@ async fn logout(access: &Access, headers: HeaderMap) -> Response {
                 .await;
     }
     let mut response = redirect(&format!("{ADMIN_ROOT}/login"));
-    if let Ok(value) = HeaderValue::from_str(&cookie("", 0, forwarded_https(&headers))) {
+    if let Ok(value) = HeaderValue::from_str(&cookie("", 0, access.config.https(&headers))) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response

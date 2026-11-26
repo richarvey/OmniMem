@@ -11,6 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum_server::tls_rustls::RustlsConfig;
 use omnimem_engine::Engine;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -21,6 +22,7 @@ use tracing::{info, warn};
 
 use crate::OmniMemServer;
 use crate::oauth::{self, OAuth, OAuthSetup};
+use crate::tls::{self, TlsSetup};
 
 const LOOPBACK: [&str; 4] = ["127.0.0.1", "localhost", "::1", ""];
 
@@ -40,6 +42,8 @@ pub enum ServerError {
     Unauthenticated(String),
     #[error("refusing to start: {0}")]
     OAuth(String),
+    #[error("refusing to start: {0}")]
+    Tls(String),
     #[error("could not bind {addr}: {source}")]
     Bind {
         addr: String,
@@ -65,6 +69,8 @@ pub struct ServerConfig {
     pub extra_hosts: Vec<String>,
     /// `MCP_ALLOWED_ORIGINS`
     pub extra_origins: Vec<String>,
+    /// `MCP_TLS_CERT` and `MCP_TLS_KEY`: answer HTTPS on the port, not HTTP.
+    pub tls: TlsSetup,
 }
 
 impl Default for ServerConfig {
@@ -77,6 +83,7 @@ impl Default for ServerConfig {
             public_urls: Vec::new(),
             extra_hosts: Vec::new(),
             extra_origins: Vec::new(),
+            tls: TlsSetup::Off,
         }
     }
 }
@@ -130,6 +137,7 @@ impl ServerConfig {
                 .collect(),
             extra_hosts: list("MCP_ALLOWED_HOSTS"),
             extra_origins: list("MCP_ALLOWED_ORIGINS"),
+            tls: TlsSetup::from_env(),
         }
     }
 
@@ -138,6 +146,9 @@ impl ServerConfig {
     pub fn validate(&self) -> Result<(), ServerError> {
         if let OAuthSetup::Invalid(problem) = &self.oauth {
             return Err(ServerError::OAuth(problem.clone()));
+        }
+        if let TlsSetup::Invalid(problem) = &self.tls {
+            return Err(ServerError::Tls(problem.clone()));
         }
         let authenticated = self.auth_token.is_some() || matches!(self.oauth, OAuthSetup::On(_));
         if !authenticated && !LOOPBACK.contains(&self.host.as_str()) {
@@ -192,10 +203,16 @@ impl ServerConfig {
         })
     }
 
+    /// What the port answers: `https` with a certificate, else `http`.
+    pub fn scheme(&self) -> &'static str {
+        if self.tls.is_on() { "https" } else { "http" }
+    }
+
     fn allowed_origins(&self) -> Vec<String> {
+        let scheme = self.scheme();
         let mut origins: Vec<String> = ["localhost", "127.0.0.1"]
             .iter()
-            .map(|h| format!("http://{h}:{}", self.port))
+            .map(|h| format!("{scheme}://{h}:{}", self.port))
             .collect();
         origins.extend(self.trusted_urls().map(|(o, _)| o));
         origins.extend(self.extra_origins.iter().cloned());
@@ -467,6 +484,16 @@ pub async fn serve_with(
 ) -> Result<(), ServerError> {
     let has_admin = admin.is_some();
     let app = router_with(engine, &config, shutdown.clone(), admin)?;
+    // Before the port is taken, so a certificate that won't load is the
+    // error, not something a client finds out.
+    let tls = match &config.tls {
+        TlsSetup::On(files) => {
+            let loaded = tls::load(files).map_err(ServerError::Tls)?;
+            tls::warn_if_key_is_public(files);
+            Some((files.clone(), RustlsConfig::from_config(loaded)))
+        }
+        TlsSetup::Off | TlsSetup::Invalid(_) => None,
+    };
     let listener = if let Some(l) = listener {
         l
     } else {
@@ -485,7 +512,7 @@ pub async fn serve_with(
         (true, false) => "bearer",
         (false, false) => "none (loopback)",
     };
-    info!(address = %local, auth, "OmniMem MCP server listening on /mcp");
+    info!(address = %local, auth, scheme = config.scheme(), "OmniMem MCP server listening on /mcp");
     if has_admin {
         info!(address = %local, "settings panel at /admin");
     }
@@ -493,12 +520,28 @@ pub async fn serve_with(
         warn!("{hint}");
     }
     // The client address feeds the OAuth login rate limit.
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move { shutdown.cancelled().await })
-    .await?;
+    let service = app.into_make_service_with_connect_info::<SocketAddr>();
+    if let Some((files, live)) = tls {
+        let watcher = tokio::spawn(tls::watch(files, live.clone(), shutdown.clone()));
+        let handle = axum_server::Handle::new();
+        tokio::spawn({
+            let handle = handle.clone();
+            async move {
+                shutdown.cancelled().await;
+                handle.graceful_shutdown(None);
+            }
+        });
+        let served = axum_server::from_tcp_rustls(listener.into_std()?, live)?
+            .handle(handle)
+            .http1_only()
+            .serve(service)
+            .await;
+        watcher.abort();
+        return Ok(served?);
+    }
+    axum::serve(listener, service)
+        .with_graceful_shutdown(async move { shutdown.cancelled().await })
+        .await?;
     Ok(())
 }
 
@@ -530,6 +573,7 @@ mod tests {
             public_urls: vec!["https://mcp.example.com".into()],
             extra_hosts: vec!["extra.local".into()],
             extra_origins: vec!["https://ui.example.com".into()],
+            tls: TlsSetup::Off,
         };
         let hosts = config.allowed_hosts();
         assert!(hosts.contains(&"mcp.example.com".to_owned()));

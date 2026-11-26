@@ -247,6 +247,39 @@ async fn plain_http_from_another_machine_is_refused_unless_allowed() {
     assert_eq!(remote.status(), StatusCode::OK);
 }
 
+#[tokio::test]
+async fn with_its_own_https_the_panel_opens_to_another_machine_and_the_cookie_is_secure() {
+    // MCP_TLS_CERT and MCP_TLS_KEY: nothing in front, so no forwarding
+    // header says https, and every request that arrives came over it.
+    let f = fixture(AccessConfig {
+        tls: true,
+        ..with_password()
+    });
+    let page = send(
+        &f,
+        request("GET", "/admin/login", REMOTE)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+
+    let signed_in = send(
+        &f,
+        request("POST", "/admin/login", REMOTE)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::from(
+                "username=admin&password=hunter2&next=%2Fmemories",
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(location(&signed_in), "/admin/memories");
+    let set = signed_in.headers()["set-cookie"].to_str().unwrap();
+    assert!(set.contains("; Secure"), "{set}");
+}
+
 fn login(peer: &str, user: &str, password: &str) -> Request<Body> {
     request("POST", "/admin/login", peer)
         .header("content-type", "application/x-www-form-urlencoded")

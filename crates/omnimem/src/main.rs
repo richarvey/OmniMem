@@ -689,7 +689,12 @@ fn server_address() -> String {
             let port = omnimem_core::env::var("MCP_PORT")
                 .and_then(|p| p.trim().parse::<u16>().ok())
                 .unwrap_or(8765);
-            format!("http://127.0.0.1:{port}")
+            let scheme = if omnimem_core::env::serves_tls() {
+                "https"
+            } else {
+                "http"
+            };
+            format!("{scheme}://127.0.0.1:{port}")
         })
 }
 

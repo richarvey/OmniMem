@@ -54,6 +54,20 @@ pub fn source(name: &str) -> Source {
     }
 }
 
+/// The certificate chain the server answers HTTPS with, as a PEM file.
+pub const TLS_CERT: &str = "MCP_TLS_CERT";
+/// That certificate's private key, as a PEM file.
+pub const TLS_KEY: &str = "MCP_TLS_KEY";
+
+/// Whether the server answers HTTPS itself: both `MCP_TLS_CERT` and
+/// `MCP_TLS_KEY` are set. One without the other refuses to start, so this is
+/// also what every address the app prints for itself goes by.
+pub fn serves_tls() -> bool {
+    [TLS_CERT, TLS_KEY]
+        .iter()
+        .all(|name| var(name).is_some_and(|v| !v.trim().is_empty()))
+}
+
 /// True for a name an environment file can hold: `A-Z`, digits and `_`,
 /// not starting with a digit.
 pub fn is_setting_name(name: &str) -> bool {

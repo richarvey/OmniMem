@@ -165,6 +165,20 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "More Host headers to accept, comma separated, such as mcp.example.com,10.0.0.5. *.example.com accepts any name under it; * accepts any host, so only use it when something in front of OmniMem checks the host.",
             ),
             setting(
+                "MCP_TLS_CERT",
+                "HTTPS certificate",
+                Kind::Text,
+                "",
+                "A PEM file: the server's certificate, then any intermediates. With the key below the port answers HTTPS and not HTTP, for a server with nothing in front of it. A renewed file is picked up within a minute.",
+            ),
+            setting(
+                "MCP_TLS_KEY",
+                "HTTPS key",
+                Kind::Text,
+                "",
+                "The certificate's private key, a PEM file only OmniMem's user can read. Set both or neither.",
+            ),
+            setting(
                 "MCP_ALLOWED_ORIGINS",
                 "Extra allowed origins",
                 Kind::Text,

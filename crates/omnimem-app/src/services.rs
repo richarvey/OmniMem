@@ -97,8 +97,10 @@ pub fn open_engine(db: &Path) -> Result<Engine> {
 }
 
 /// The MCP address a client on this machine should use: a wildcard bind is
-/// reached through loopback.
-pub fn local_mcp_url(bound: SocketAddr) -> String {
+/// reached through loopback, and over HTTPS where the server answers that
+/// (`MCP_TLS_CERT`, where the certificate has to cover the name used, so
+/// set `MCP_PUBLIC_URL` and give clients that).
+pub fn local_mcp_url(bound: SocketAddr, tls: bool) -> String {
     let ip = bound.ip();
     let host = if ip.is_unspecified() {
         "127.0.0.1".to_owned()
@@ -107,7 +109,8 @@ pub fn local_mcp_url(bound: SocketAddr) -> String {
     } else {
         ip.to_string()
     };
-    format!("http://{host}:{}/mcp", bound.port())
+    let scheme = if tls { "https" } else { "http" };
+    format!("{scheme}://{host}:{}/mcp", bound.port())
 }
 
 /// Run every service until `shutdown` is cancelled (or, with
@@ -207,7 +210,7 @@ fn serve_until_shutdown(
         let listener = TcpListener::bind(&addr)
             .await
             .with_context(|| format!("could not bind {addr}"))?;
-        let mcp_url = local_mcp_url(listener.local_addr()?);
+        let mcp_url = local_mcp_url(listener.local_addr()?, config.tls.is_on());
         let count: Counter = {
             let engine = engine.clone();
             Arc::new(move || count_memories(&engine))
@@ -300,19 +303,31 @@ mod tests {
     #[test]
     fn local_urls_reach_wildcard_binds_through_loopback() {
         assert_eq!(
-            local_mcp_url("0.0.0.0:8765".parse().unwrap()),
+            local_mcp_url("0.0.0.0:8765".parse().unwrap(), false),
             "http://127.0.0.1:8765/mcp"
         );
         assert_eq!(
-            local_mcp_url("127.0.0.1:9000".parse().unwrap()),
+            local_mcp_url("127.0.0.1:9000".parse().unwrap(), false),
             "http://127.0.0.1:9000/mcp"
         );
         assert_eq!(
-            local_mcp_url("[::1]:8765".parse().unwrap()),
+            local_mcp_url("[::1]:8765".parse().unwrap(), false),
             "http://[::1]:8765/mcp"
         );
         assert_eq!(
-            local_mcp_url("[::]:8765".parse().unwrap()),
+            local_mcp_url("[::]:8765".parse().unwrap(), false),
+            "http://127.0.0.1:8765/mcp"
+        );
+    }
+
+    #[test]
+    fn a_local_url_is_https_where_the_server_answers_https() {
+        assert_eq!(
+            local_mcp_url("0.0.0.0:8765".parse().unwrap(), true),
+            "https://127.0.0.1:8765/mcp"
+        );
+        assert_eq!(
+            local_mcp_url("127.0.0.1:8765".parse().unwrap(), false),
             "http://127.0.0.1:8765/mcp"
         );
     }
