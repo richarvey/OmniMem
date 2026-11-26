@@ -31,6 +31,7 @@ find /var/lib/omnimem -mindepth 1 -maxdepth 1 ! -name huggingface -exec rm -rf {
 install -d /usr/lib/omnimem /etc/systemd/system/omnimem.service.d
 install -m 0755 "$here/cloud/instance-setup" /usr/lib/omnimem/instance-setup
 install -m 0755 "$here/cloud/omnimem-info" /usr/bin/omnimem-info
+install -m 0755 "$here/cloud/omnimem-https" /usr/bin/omnimem-https
 install -m 0755 "$here/cloud/motd" /etc/update-motd.d/60-omnimem
 install -m 0644 "$here/cloud/omnimem-instance.service" /etc/systemd/system/omnimem-instance.service
 install -m 0644 "$here/cloud/omnimem.service.d-cloud.conf" /etc/systemd/system/omnimem.service.d/cloud.conf

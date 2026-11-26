@@ -16,8 +16,9 @@
 # that lets in this machine's address only, and checks what the image
 # promises: a token of its own made on first boot and printed nowhere, MCP
 # refused without it and answered with it at the instance's public address,
-# no key but the launch key, and the embedding model already there. Then it
-# removes everything it made. A second instance checks its token differs.
+# no key but the launch key, and the embedding model already there. A second
+# instance checks its token differs, then answers HTTPS on port 443 with a
+# certificate made on the spot. Then it removes everything it made.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,7 +66,7 @@ test_image() {
         --description "OmniMem image test, removed when it ends" --query GroupId --output text)"
     net+=("$sg")
     [ -z "$subnet" ] || net=(--network-interfaces "DeviceIndex=0,SubnetId=$subnet,AssociatePublicIpAddress=true,Groups=$sg")
-    for port in 22 8765; do
+    for port in 22 443 8765; do
         aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp \
             --port "$port" --cidr "$me/32" >/dev/null
     done
@@ -135,7 +136,49 @@ test_image() {
     on "$host" "sudo journalctl -b --no-pager" | grep -q "$token" && fail "the token is in the journal"
     on "$host" "sudo journalctl -u omnimem -b --no-pager" | grep -qi 'download' &&
         fail "the model was downloaded at first start, not baked in"
-    echo "The image ($ami, $arch) gives each instance its own token and serves MCP with it"
+
+    # HTTPS on port 443, on the second instance: the image lets the service
+    # bind it, which is what `omnimem-https` relies on. A certificate from
+    # Let's Encrypt needs a DNS name, so this one is self-signed on the
+    # instance and given as two files; the listener and the port are the same.
+    # One sign-in that fails on the way there shouldn't fail the image.
+    for _ in $(seq 1 10); do
+        on "$other" true 2>/dev/null && break
+        sleep 3
+    done
+    on "$other" 'sudo sh -eu' <<'REMOTE' || fail "setting up HTTPS on the second instance"
+install -d -o omnimem -g omnimem -m 700 /etc/omnimem/tls
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -subj /CN=image-test -keyout /etc/omnimem/tls/key.pem -out /etc/omnimem/tls/cert.pem 2>/dev/null
+chown omnimem:omnimem /etc/omnimem/tls/key.pem /etc/omnimem/tls/cert.pem
+chmod 600 /etc/omnimem/tls/key.pem
+sed -i '/^MCP_PORT=/d' /etc/omnimem/omnimem.env
+printf 'MCP_PORT=443\nMCP_TLS_CERT=/etc/omnimem/tls/cert.pem\nMCP_TLS_KEY=/etc/omnimem/tls/key.pem\n' >>/etc/omnimem/omnimem.env
+systemctl restart omnimem
+REMOTE
+    for _ in $(seq 1 20); do
+        [ "$(curl -sk -m 5 "https://$other/healthz")" = '{"status": "ok"}' ] && break
+        sleep 3
+    done
+    [ "$(curl -sk -m 5 "https://$other/healthz")" = '{"status": "ok"}' ] ||
+        fail "HTTPS on port 443: $(on "$other" 'sudo journalctl -u omnimem -n 20 --no-pager' 2>&1 | tail -n 20)"
+    status="$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://$other/mcp")"
+    [ "$status" = 401 ] || fail "/mcp over HTTPS without the token answered $status"
+    curl -sk -m 5 -X POST "https://$other/mcp" -H "Authorization: Bearer $second" \
+        -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+        -d "$initialize" | grep -q '"serverInfo"' || fail "MCP initialize over HTTPS"
+    # The helper's own part, without asking Let's Encrypt for anything: the
+    # settings it writes, and that it takes them out again.
+    on "$other" 'sudo sh -eu' <<'REMOTE' || fail "omnimem-https does not write the settings it should"
+sed -i -e '/^MCP_TLS_/d' /etc/omnimem/omnimem.env
+OMNIMEM_NO_RESTART=1 omnimem-https image-test.example.com >/dev/null
+grep -qx 'MCP_ACME_DOMAIN=image-test.example.com' /etc/omnimem/omnimem.env
+grep -qx 'MCP_PORT=443' /etc/omnimem/omnimem.env
+OMNIMEM_NO_RESTART=1 omnimem-https --off >/dev/null
+! grep -q '^MCP_ACME_DOMAIN=' /etc/omnimem/omnimem.env
+grep -qx 'MCP_PORT=8765' /etc/omnimem/omnimem.env
+REMOTE
+    echo "The image ($ami, $arch) gives each instance its own token, serves MCP with it, and can answer HTTPS on port 443"
 }
 
 if [ "${1:-}" = --test ]; then
