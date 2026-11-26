@@ -145,8 +145,15 @@ async fn render(
     let history_page = param("page").parse::<usize>().unwrap_or(1).max(1);
     let data = blocking(move || {
         let store = engine.store();
-        let sources: Vec<Value> = engine
-            .log_sources()?
+        let found = engine.log_sources()?;
+        // A server install runs as a user of its own, in a home of its own:
+        // the folders it would read are under that, and nobody's sessions
+        // are. Said outright, so a list of paths under /var/lib/omnimem
+        // doesn't read as a mistake.
+        let nothing_here = !found
+            .iter()
+            .any(|source| source.roots.iter().any(|root| root.exists));
+        let sources: Vec<Value> = found
             .into_iter()
             .map(|source| {
                 let client = Client::parse(source.client);
@@ -231,6 +238,7 @@ async fn render(
             .collect();
         Ok(json!({
             "sources": sources,
+            "nothing_here": nothing_here,
             "gate_error": gate_error,
             "rules": rules,
             "custom": custom,

@@ -51,6 +51,9 @@
 <section aria-labelledby="sources-h">
   <h2 id="sources-h" class="section-heading">Where sessions come from</h2>
   <p class="section-note">{% if data.mode == 'hooks' %}Each session is read when its client says it has ended, and whenever you ask.{% else %}A client's logs are read when you press Read now, or Daydream now. Nothing runs on a timer.{% endif %} A log already read is carried on from where it was left.</p>
+  {% if data.nothing_here %}
+  <p class="note-bar">None of these folders is on this machine. OmniMem looks in the home folder of the user it runs as, and on a server that is its own (<span class="mono">/var/lib/omnimem</span> for the package), not yours, so there is nothing here for it to read. Sessions from the machine you work on get here another way: <a href="{{ admin }}/logs?tab=upload">upload a log</a>, or have the agent report its own session.</p>
+  {% endif %}
   <div class="table-scroll">
   <table class="data-table">
     <caption class="visually-hidden">Clients, where each keeps its sessions, and what has been read</caption>
