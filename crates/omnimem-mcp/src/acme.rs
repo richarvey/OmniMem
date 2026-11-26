@@ -171,8 +171,9 @@ pub(crate) struct Kept {
 
 impl Kept {
     /// A folder for each directory, so a staging certificate is never taken
-    /// for a real one after the setting changes.
-    fn open(setup: &AcmeSetup) -> Result<Self, String> {
+    /// for a real one after the setting changes. Only the paths: nothing is
+    /// made.
+    fn at(setup: &AcmeSetup) -> Result<(Self, PathBuf, PathBuf), String> {
         let root = setup.folder.as_ref().ok_or_else(|| {
             format!("{ACME_DOMAIN} is set but nothing says where to keep the certificate")
         })?;
@@ -188,20 +189,26 @@ impl Kept {
         let digest = Sha256::digest(setup.directory.as_bytes());
         let tag: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
         let folder = root.join(format!("{host}-{tag}"));
+        let kept = Self {
+            account: folder.join("account.json"),
+            cert: folder.join("cert.pem"),
+            key: folder.join("key.pem"),
+        };
+        Ok((kept, root.clone(), folder))
+    }
+
+    fn open(setup: &AcmeSetup) -> Result<Self, String> {
+        let (kept, root, folder) = Self::at(setup)?;
         std::fs::create_dir_all(&folder)
             .map_err(|e| format!("making {} for the certificate: {e}", folder.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for path in [root, &folder] {
+            for path in [&root, &folder] {
                 let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
             }
         }
-        Ok(Self {
-            account: folder.join("account.json"),
-            cert: folder.join("cert.pem"),
-            key: folder.join("key.pem"),
-        })
+        Ok(kept)
     }
 
     /// The certificate on disk, if there is a whole one.
@@ -295,6 +302,21 @@ fn days_left(leaf: &CertificateDer<'_>) -> Option<i64> {
     let (_, certificate) = x509_parser::parse_x509_certificate(leaf).ok()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     Some((certificate.validity().not_after.timestamp() - i64::try_from(now).ok()?) / 86_400)
+}
+
+/// When the certificate this setup serves runs out, in seconds since 1970:
+/// the one fetched last, or the one in `MCP_TLS_CERT`. `None` without HTTPS,
+/// or before there is a certificate.
+pub fn certificate_expires_at(setup: &crate::tls::TlsSetup) -> Option<u64> {
+    use crate::tls::TlsSetup;
+    let path = match setup {
+        TlsSetup::On(files) => files.cert.clone(),
+        TlsSetup::Acme(acme) => Kept::at(acme).ok()?.0.cert,
+        TlsSetup::Off | TlsSetup::Invalid(_) => return None,
+    };
+    let leaf = CertificateDer::pem_file_iter(path).ok()?.next()?.ok()?;
+    let (_, certificate) = x509_parser::parse_x509_certificate(&leaf).ok()?;
+    u64::try_from(certificate.validity().not_after.timestamp()).ok()
 }
 
 /// instant-acme's requests, sent by reqwest: the one HTTP client OmniMem

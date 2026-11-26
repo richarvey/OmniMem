@@ -11,7 +11,10 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
 directories.workspace = true
+omnimem-core.workspace = true
 omnimem-embed.workspace = true
 omnimem-engine.workspace = true
 omnimem-llm.workspace = true
@@ -22,7 +25,9 @@ omnimem-store.workspace = true
 omnimem-transcripts.workspace = true
 # blocking: the update check runs on a thread of its own, like the RSS scheduler.
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml_edit.workspace = true

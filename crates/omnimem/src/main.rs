@@ -51,6 +51,26 @@ struct Cli {
     command: Option<Command>,
 }
 
+/// What `omnimem cloud` does.
+#[derive(Subcommand, Debug)]
+enum CloudAction {
+    /// Enrol this instance with a code from the OmniMem Cloud dashboard. It
+    /// makes a key that stays on this machine and sends the public half.
+    Enrol {
+        /// The code, as the dashboard shows it: 7KQM-2XWP-9HRT.
+        code: String,
+        /// A name for this instance in the dashboard.
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Whether this instance is enrolled, and as what.
+    Status,
+    /// Print exactly what is reported each hour, without sending it.
+    Report,
+    /// Leave OmniMem Cloud: it forgets this instance, and the key is deleted.
+    Leave,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the MCP server (streamable HTTP at /mcp). Configured by the 6.x
@@ -161,6 +181,14 @@ enum Command {
     },
     /// Embed text and print the vector's first components.
     Embed { text: String },
+    /// OmniMem Cloud, for an instance that runs in your own account: enrol
+    /// it so the dashboard can see it is there and healthy. Nothing is sent
+    /// anywhere until you enrol, and no memory is ever sent at all. See
+    /// docs/cloud.md.
+    Cloud {
+        #[command(subcommand)]
+        action: CloudAction,
+    },
     /// Print a link that signs a browser in to the settings panel at /admin.
     /// It works once, within five minutes, so a server with no admin
     /// password can still be configured: in Docker, run it with
@@ -311,6 +339,7 @@ fn main() -> Result<()> {
                 | Command::Stats
                 | Command::Search { .. }
                 | Command::Embed { .. }
+                | Command::Cloud { .. }
                 | Command::AdminLink
                 | Command::Hook { .. }
                 | Command::InstallHooks { .. }
@@ -467,6 +496,10 @@ fn main() -> Result<()> {
             )
         }
         Command::Embed { text } => embed(&text),
+        Command::Cloud { action } => {
+            db.must_exist(Some("start OmniMem once first"))?;
+            cloud(&db.path, action)
+        }
         Command::InstallHooks { .. } => unreachable!("handled above"),
         Command::Rss { dry_run } => {
             db.must_exist(None)?;
@@ -717,6 +750,47 @@ fn address_from(
         .unwrap_or(8765);
     let scheme = if tls { "https" } else { "http" };
     format!("{scheme}://127.0.0.1:{port}")
+}
+
+fn cloud(db: &Path, action: CloudAction) -> Result<()> {
+    use omnimem_app::cloud;
+    let data = data_dir(db);
+    match action {
+        CloudAction::Enrol { code, label } => {
+            let enrolled = cloud::enrol(&data, &code, label.as_deref())?;
+            println!(
+                "Enrolled with {} as {}.",
+                enrolled.url, enrolled.instance_id
+            );
+            println!("A running OmniMem starts reporting within a minute, then once an hour.");
+            println!("To see exactly what it sends: omnimem cloud report");
+        }
+        CloudAction::Status => match cloud::enrolment(&data)? {
+            Some(enrolled) => {
+                println!(
+                    "Enrolled with {} as {}.",
+                    enrolled.url, enrolled.instance_id
+                );
+                println!("Its key is in {}.", cloud::enrolment_path(&data).display());
+            }
+            None => println!("Not enrolled. Nothing is sent to OmniMem Cloud."),
+        },
+        CloudAction::Report => {
+            let report = cloud::report_preview(db)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if cloud::enrolment(&data)?.is_none() {
+                eprintln!("Not enrolled, so this is sent nowhere.");
+            }
+        }
+        CloudAction::Leave => {
+            let left = cloud::leave(&data)?;
+            println!(
+                "Left {}. It has forgotten {}, and the key is deleted.",
+                left.url, left.instance_id
+            );
+        }
+    }
+    Ok(())
 }
 
 /// One RSS cycle by hand, or a dry run of what one would ingest.

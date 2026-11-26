@@ -3201,7 +3201,10 @@ name = "omnimem-app"
 version = "7.2.0-dev"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "directories",
+ "omnimem-core",
  "omnimem-embed",
  "omnimem-engine",
  "omnimem-llm",
@@ -3211,7 +3214,9 @@ dependencies = [
  "omnimem-store",
  "omnimem-transcripts",
  "reqwest",
+ "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-util",
  "toml_edit 0.25.19+spec-1.1.0",

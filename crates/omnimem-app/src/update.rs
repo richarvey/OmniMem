@@ -69,7 +69,7 @@ pub fn check_once(store: &Store, fetch: &dyn Fn() -> Option<String>) -> Option<S
 
 /// Sleep for `total`, waking each second to see whether `stop` is set.
 /// Returns false if it was.
-fn wait(stop: &AtomicBool, total: Duration) -> bool {
+pub(crate) fn wait(stop: &AtomicBool, total: Duration) -> bool {
     let mut left = total;
     while !left.is_zero() {
         if stop.load(Ordering::Relaxed) {

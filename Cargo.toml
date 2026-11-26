@@ -73,6 +73,9 @@ http-body-util = "0.1"
 bytes = "1"
 # Named only to ask a finished handshake which protocol it settled on.
 tokio-rustls = { version = "0.26", default-features = false }
+# OmniMem Cloud enrolment: the instance's Ed25519 key. The crypto library
+# rustls already uses, named so the key can be made and signed with.
+aws-lc-rs = "1.19"
 tokio-util = "0.7"
 toml_edit = "0.25"
 # The scrub gate reads gitleaks-format rule files.
