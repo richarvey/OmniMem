@@ -6,6 +6,7 @@
 //! transport is not carried over. `/mcp` is protected by a shared bearer
 //! token, OAuth 2.1 (the authorisation server lives in `oauth`), or both.
 
+mod acme;
 mod approval;
 mod args;
 mod audit_client;
@@ -19,7 +20,7 @@ pub use approval::{APPROVAL_TIMEOUT, Answer, ask_human, can_ask};
 pub use handler::OmniMemServer;
 pub use http::{ServerConfig, ServerError, bind_address, router, router_with, serve, serve_with};
 pub use oauth::{OAuthConfig, OAuthSetup};
-pub use tls::{TlsFiles, TlsSetup};
+pub use tls::{AcmeSetup, LETS_ENCRYPT, LETS_ENCRYPT_STAGING, TlsFiles, TlsSetup};
 
 /// Sent to every client on connect: the agent's operating instructions.
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");

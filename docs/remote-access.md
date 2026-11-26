@@ -118,7 +118,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://mcp.yourdomain.com/.well-known/
 ## Security checklist
 
 - Keep `MCP_HOST` on `127.0.0.1` unless something else really needs to reach it
-- Use HTTPS for anything beyond your own network, on a proxy or with `MCP_TLS_CERT` and `MCP_TLS_KEY`
+- Use HTTPS for anything beyond your own network: on a proxy, with `MCP_ACME_DOMAIN` (OmniMem fetches the certificate), or with `MCP_TLS_CERT` and `MCP_TLS_KEY` (you give it one)
 - Use a long random `MCP_AUTH_TOKEN` (`openssl rand -base64 32` does the job) and a strong OAuth password
 - `/healthz` is the only route that needs no authentication, and it says nothing but `{"status": "ok"}`
 

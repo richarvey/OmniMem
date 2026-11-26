@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::{Engine, EngineConfig};
-use omnimem_mcp::{ServerConfig, ServerError, TlsFiles, TlsSetup, serve};
+use omnimem_mcp::{AcmeSetup, ServerConfig, ServerError, TlsFiles, TlsSetup, serve};
 use omnimem_store::Store;
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -83,13 +83,17 @@ struct Server {
 }
 
 async fn start(files: TlsFiles) -> Server {
+    start_with(TlsSetup::On(files)).await
+}
+
+async fn start_with(tls: TlsSetup) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let config = ServerConfig {
         port: addr.port(),
         auth_token: Some("s3cret".into()),
         extra_hosts: vec![NAME.to_owned()],
-        tls: TlsSetup::On(files),
+        tls,
         ..ServerConfig::default()
     };
     let shutdown = CancellationToken::new();
@@ -278,4 +282,48 @@ async fn one_setting_without_the_other_refuses_to_start() {
         matches!(&refused, Err(ServerError::Tls(p)) if p.contains("without MCP_TLS_KEY")),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn a_fetched_certificate_kept_from_last_time_is_served_at_once() {
+    let folder = Folder::new("kept");
+    // An authority nothing answers for, so every attempt fails fast.
+    let setup = TlsSetup::Acme(AcmeSetup {
+        folder: Some(folder.0.clone()),
+        ..AcmeSetup::new(vec![NAME.to_owned()], "https://127.0.0.1:9/directory")
+    });
+    let (cert, key) = certificate();
+
+    // With nothing kept and no authority, there is no certificate to show:
+    // the port is open and no handshake completes. It is not plain HTTP.
+    let server = start_with(setup.clone()).await;
+    assert!(!healthy(&server, &cert).await);
+    let plain = reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}/healthz", server.addr.port()))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
+    assert!(plain.is_err(), "{plain:?}");
+    server.shutdown.cancel();
+    let stopped = tokio::time::timeout(Duration::from_secs(10), server.served)
+        .await
+        .expect("the server stops while an attempt is waiting to be retried");
+    assert!(matches!(stopped, Ok(Ok(()))), "{stopped:?}");
+
+    // The authority's own folder was made on that first start. A pair in it
+    // is last time's certificate, and it isn't due for renewal.
+    let kept: Vec<PathBuf> = std::fs::read_dir(&folder.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    std::fs::write(kept[0].join("cert.pem"), &cert).unwrap();
+    std::fs::write(kept[0].join("key.pem"), &key).unwrap();
+
+    let server = start_with(setup).await;
+    assert!(
+        healthy(&server, &cert).await,
+        "served from the first connection, with the authority out of reach"
+    );
+    server.shutdown.cancel();
 }

@@ -127,7 +127,39 @@ You can still put basic auth in front, but only if every client can send it, and
 
 ## HTTPS without a proxy
 
-From 7.2 OmniMem can answer HTTPS itself, which suits a server with a certificate and nothing else running on it. Give it the certificate and its key as PEM files:
+From 7.2 OmniMem can answer HTTPS itself, which suits a server with nothing else running on it. There are two ways: it fetches the certificate, or you give it one.
+
+Either way the port answers HTTPS and only HTTPS: a plain `http://` request gets nothing back. A setting that is half made refuses to start and says what is wrong. The settings panel at `/admin` counts this as HTTPS, so it opens from another machine without `ADMIN_ALLOW_HTTP`.
+
+### OmniMem fetches the certificate
+
+Give it the DNS name, and it gets a certificate from Let's Encrypt and renews it:
+
+```bash
+MCP_HOST=0.0.0.0
+MCP_PORT=443
+MCP_AUTH_TOKEN=a-long-random-token
+MCP_ACME_DOMAIN=omnimem.example.com
+MCP_ACME_EMAIL=you@example.com
+```
+
+Clients then connect to `https://omnimem.example.com/mcp`. The name is accepted as a `Host` on its own, so `MCP_PUBLIC_URL` is only needed when clients use a port other than 443.
+
+What it needs, and what it does:
+
+- **Port 443 of the name has to reach OmniMem.** Let's Encrypt proves the name is yours by connecting to it on port 443 and asking for a one-off certificate only your server could have made (the TLS-ALPN-01 challenge). It does that again at every renewal, so the port stays open. Nothing is needed on port 80, and no DNS credentials.
+- **Listening on 443** needs the service to be allowed to bind it. For the packaged service that is a systemd override with `AmbientCapabilities=CAP_NET_BIND_SERVICE`. Forwarding 443 to another port works as well (`-p 443:8765` in Docker, a firewall redirect elsewhere), with `MCP_PORT` left alone.
+- **The first certificate takes a few seconds.** Until it arrives nothing can connect over HTTPS. If it can't be fetched (the DNS name doesn't point here yet, the port is closed), OmniMem says why in its log and tries again after 2 minutes, then 10, then 30, and less often after that, because Let's Encrypt counts failures against the name.
+- **It renews two thirds of the way through the certificate's life**, 60 days into Let's Encrypt's 90, and serves the new one from the next connection on with no restart.
+- **The certificate, its key and the Let's Encrypt account are kept in an `acme` folder beside the database**, readable only by OmniMem's user, so a restart asks for nothing. Keep the folder when you move the data: Let's Encrypt allows only a handful of certificates a week for one name.
+- **No wildcards**, which this challenge can't prove, and no bare IP addresses.
+- **Setting `MCP_ACME_DOMAIN` agrees to [Let's Encrypt's subscriber agreement](https://letsencrypt.org/repository/)** on your behalf, as certbot's `--agree-tos` does.
+
+`MCP_ACME_DIRECTORY=staging` uses Let's Encrypt's test certificates while you try it out: no client trusts them, and they don't count towards the rate limits. Any other ACME certificate authority works by giving its directory URL there, and `MCP_ACME_ROOT` names the root of one of your own, such as step-ca.
+
+### You give it a certificate
+
+For a company CA, `tailscale cert`, or a certificate certbot already looks after, point OmniMem at the two PEM files:
 
 ```bash
 MCP_HOST=0.0.0.0
@@ -137,17 +169,20 @@ MCP_TLS_CERT=/etc/omnimem/tls/fullchain.pem
 MCP_TLS_KEY=/etc/omnimem/tls/privkey.pem
 ```
 
-With both set, the port answers HTTPS and only HTTPS: a plain `http://` request gets nothing back. Set one without the other, or point them at a pair that doesn't go together, and OmniMem refuses to start and says which file is the problem. The settings panel at `/admin` counts this as HTTPS, so it opens from another machine without `ADMIN_ALLOW_HTTP`.
+Set one without the other, or point them at a pair that doesn't go together, and OmniMem refuses to start and says which file is the problem. Setting these as well as `MCP_ACME_DOMAIN` is refused too.
 
 A few things to know:
 
-- **OmniMem doesn't fetch the certificate.** Get it from whatever you already use (certbot, your company's CA, `tailscale cert`). It checks the two files every minute and serves a renewed pair from the next connection on, with no restart. A pair caught half way through a renewal is left alone and the old one carries on.
+- **Whatever made the certificate renews it.** OmniMem checks the two files every minute and serves a renewed pair from the next connection on, with no restart. A pair caught half way through a renewal is left alone and the old one carries on.
 - **The certificate has to cover the name clients use**, and that name goes in `MCP_PUBLIC_URL` (or `OAUTH_BASE_URL`) as usual. `https://127.0.0.1:8765` on the server itself will complain about the name, because no certificate is for `127.0.0.1`.
 - **OmniMem's user has to be able to read both files.** The packaged service runs as `omnimem` and can't see `/home` or `/root`, and certbot's `/etc/letsencrypt/live` is root only. Copying the pair into `/etc/omnimem/tls` from a certbot deploy hook is the easy way: `install -o omnimem -g omnimem -m 600`.
-- **It stays on `MCP_PORT`**, 8765 unless you change it. Port 443 needs the service to be allowed to bind it (`AmbientCapabilities=CAP_NET_BIND_SERVICE` in a systemd override).
-- **In Docker**, mount the two files and set the same variables, or switch on the Let's Encrypt container in `packaging/docker/docker-compose.yml`, which fetches and renews the certificate for you: the [Docker guide](../guides/docker.md#https-with-lets-encrypt) walks through it. The health check only looks for an open port when `MCP_TLS_CERT` is set, since it can't speak HTTPS.
+- **It stays on `MCP_PORT`**, 8765 unless you change it.
 
-A proxy is still the better choice when the machine serves anything else, or when you want it to fetch and renew the certificate for you, which Caddy does out of the box.
+### In Docker
+
+Set `MCP_ACME_DOMAIN` and publish port 443 to the container (`-p 443:8765`), and that is all of it: the certificate lives on the `/data` volume. If port 443 can't reach the container but port 80 can, `packaging/docker/docker-compose.yml` has a commented-out certbot container that fetches the certificate over port 80 and hands it to OmniMem as two files. The [Docker guide](../guides/docker.md#https-with-lets-encrypt) walks through both. The image's health check only looks for an open port when either is set, since it can't speak HTTPS.
+
+A proxy is still the better choice when the machine serves anything else on port 443.
 
 ## No proxy at all
 

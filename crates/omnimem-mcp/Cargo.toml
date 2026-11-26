@@ -13,10 +13,16 @@ publish.workspace = true
 axum.workspace = true
 axum-server.workspace = true
 base64.workspace = true
+bytes.workspace = true
 getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+instant-acme.workspace = true
 omnimem-core.workspace = true
 omnimem-engine.workspace = true
 omnimem-store.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
@@ -25,12 +31,12 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
+x509-parser.workspace = true
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 regex.workspace = true
-reqwest = { workspace = true }
 tower.workspace = true

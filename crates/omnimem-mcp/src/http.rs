@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum_server::tls_rustls::RustlsConfig;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use omnimem_engine::Engine;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::OmniMemServer;
+use crate::acme;
 use crate::oauth::{self, OAuth, OAuthSetup};
 use crate::tls::{self, TlsSetup};
 
@@ -69,7 +70,8 @@ pub struct ServerConfig {
     pub extra_hosts: Vec<String>,
     /// `MCP_ALLOWED_ORIGINS`
     pub extra_origins: Vec<String>,
-    /// `MCP_TLS_CERT` and `MCP_TLS_KEY`: answer HTTPS on the port, not HTTP.
+    /// `MCP_TLS_CERT` and `MCP_TLS_KEY`, or `MCP_ACME_DOMAIN`: answer HTTPS
+    /// on the port, not HTTP.
     pub tls: TlsSetup,
 }
 
@@ -185,6 +187,8 @@ impl ServerConfig {
             hosts.push(self.host.clone());
         }
         hosts.extend(self.trusted_urls().map(|(_, h)| h));
+        // A name the certificate is for is a name the server goes by.
+        hosts.extend(self.tls.domains().iter().cloned());
         hosts.extend(self.extra_hosts.iter().cloned());
         dedupe(hosts)
     }
@@ -194,7 +198,9 @@ impl ServerConfig {
     /// would get 421 and nothing else would say why.
     fn remote_host_hint(&self) -> Option<String> {
         let everywhere = matches!(self.host.as_str(), "0.0.0.0" | "::");
-        let named = self.trusted_urls().next().is_some() || !self.extra_hosts.is_empty();
+        let named = self.trusted_urls().next().is_some()
+            || !self.extra_hosts.is_empty()
+            || !self.tls.domains().is_empty();
         (everywhere && !named).then(|| {
             format!(
                 "listening on {} but only localhost, 127.0.0.1 and ::1 are allowed as Host, so remote clients will get 421: set MCP_PUBLIC_URL to the address they use, or list it in MCP_ALLOWED_HOSTS",
@@ -215,6 +221,12 @@ impl ServerConfig {
             .map(|h| format!("{scheme}://{h}:{}", self.port))
             .collect();
         origins.extend(self.trusted_urls().map(|(o, _)| o));
+        origins.extend(
+            self.tls
+                .domains()
+                .iter()
+                .map(|name| format!("https://{name}")),
+        );
         origins.extend(self.extra_origins.iter().cloned());
         dedupe(origins)
     }
@@ -484,13 +496,26 @@ pub async fn serve_with(
 ) -> Result<(), ServerError> {
     let has_admin = admin.is_some();
     let app = router_with(engine, &config, shutdown.clone(), admin)?;
-    // Before the port is taken, so a certificate that won't load is the
-    // error, not something a client finds out.
-    let tls = match &config.tls {
+    // Before the port is taken, so a certificate that won't load, or a
+    // setting no certificate could be fetched with, is the error, not
+    // something a client finds out.
+    let https = match &config.tls {
         TlsSetup::On(files) => {
             let loaded = tls::load(files).map_err(ServerError::Tls)?;
             tls::warn_if_key_is_public(files);
-            Some((files.clone(), RustlsConfig::from_config(loaded)))
+            Some(Https::Files(
+                files.clone(),
+                RustlsConfig::from_config(loaded),
+            ))
+        }
+        TlsSetup::Acme(setup) => {
+            let fetching = acme::start(setup).map_err(ServerError::Tls)?;
+            let served = tls::served_by(
+                fetching.certificates.clone(),
+                &[b"http/1.1", acme::ACME_TLS],
+            )
+            .map_err(ServerError::Tls)?;
+            Some(Https::Fetched(fetching, RustlsConfig::from_config(served)))
         }
         TlsSetup::Off | TlsSetup::Invalid(_) => None,
     };
@@ -521,8 +546,22 @@ pub async fn serve_with(
     }
     // The client address feeds the OAuth login rate limit.
     let service = app.into_make_service_with_connect_info::<SocketAddr>();
-    if let Some((files, live)) = tls {
-        let watcher = tokio::spawn(tls::watch(files, live.clone(), shutdown.clone()));
+    if let Some(https) = https {
+        let (live, keeper) = match https {
+            Https::Files(files, live) => {
+                let watching = tls::watch(files, live.clone(), shutdown.clone());
+                (live, tokio::spawn(watching))
+            }
+            Https::Fetched(fetching, live) => {
+                if local.port() != 443 {
+                    info!(
+                        port = local.port(),
+                        "the certificate authority checks each name on port 443, which has to reach this port"
+                    );
+                }
+                (live, tokio::spawn(fetching.keep_renewed(shutdown.clone())))
+            }
+        };
         let handle = axum_server::Handle::new();
         tokio::spawn({
             let handle = handle.clone();
@@ -531,18 +570,28 @@ pub async fn serve_with(
                 handle.graceful_shutdown(None);
             }
         });
-        let served = axum_server::from_tcp_rustls(listener.into_std()?, live)?
+        let acceptor = acme::ChallengesEndAtTheHandshake(RustlsAcceptor::new(live));
+        let served = axum_server::from_tcp(listener.into_std()?)?
+            .acceptor(acceptor)
             .handle(handle)
             .http1_only()
             .serve(service)
             .await;
-        watcher.abort();
+        keeper.abort();
         return Ok(served?);
     }
     axum::serve(listener, service)
         .with_graceful_shutdown(async move { shutdown.cancelled().await })
         .await?;
     Ok(())
+}
+
+/// Where the certificate being served comes from.
+enum Https {
+    /// Two files somebody else renews, watched for changes.
+    Files(tls::TlsFiles, RustlsConfig),
+    /// One OmniMem fetches and renews itself.
+    Fetched(acme::Fetching, RustlsConfig),
 }
 
 #[cfg(test)]

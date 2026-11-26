@@ -59,13 +59,23 @@ pub const TLS_CERT: &str = "MCP_TLS_CERT";
 /// That certificate's private key, as a PEM file.
 pub const TLS_KEY: &str = "MCP_TLS_KEY";
 
+/// The names OmniMem fetches its own certificate for, from Let's Encrypt
+/// or another ACME certificate authority.
+pub const ACME_DOMAIN: &str = "MCP_ACME_DOMAIN";
+/// Where that authority writes to about the certificate. Optional.
+pub const ACME_EMAIL: &str = "MCP_ACME_EMAIL";
+/// The authority's directory URL, or `staging` for Let's Encrypt's test one.
+pub const ACME_DIRECTORY: &str = "MCP_ACME_DIRECTORY";
+/// A PEM file holding the root of a private authority (step-ca, Pebble).
+pub const ACME_ROOT: &str = "MCP_ACME_ROOT";
+
 /// Whether the server answers HTTPS itself: both `MCP_TLS_CERT` and
-/// `MCP_TLS_KEY` are set. One without the other refuses to start, so this is
-/// also what every address the app prints for itself goes by.
+/// `MCP_TLS_KEY` are set, or `MCP_ACME_DOMAIN` is. A half-made setting
+/// refuses to start, so this is also what every address the app prints for
+/// itself goes by.
 pub fn serves_tls() -> bool {
-    [TLS_CERT, TLS_KEY]
-        .iter()
-        .all(|name| var(name).is_some_and(|v| !v.trim().is_empty()))
+    let set = |name: &str| var(name).is_some_and(|v| !v.trim().is_empty());
+    (set(TLS_CERT) && set(TLS_KEY)) || set(ACME_DOMAIN)
 }
 
 /// True for a name an environment file can hold: `A-Z`, digits and `_`,

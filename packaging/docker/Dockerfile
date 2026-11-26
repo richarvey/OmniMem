@@ -40,10 +40,11 @@ VOLUME /data
 EXPOSE 8765
 
 # No curl in the image: bash asks /healthz itself. The first start downloads
-# the model (about 90 MB), hence the start period. With MCP_TLS_CERT the port
-# speaks HTTPS, which bash can't, so there an open port is the whole check.
+# the model (about 90 MB), hence the start period. With MCP_TLS_CERT or
+# MCP_ACME_DOMAIN the port speaks HTTPS, which bash can't, so there an open
+# port is the whole check.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 \
-    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${MCP_PORT:-8765} || exit 1; [ -n \"$MCP_TLS_CERT\" ] && exit 0; printf 'GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/${MCP_PORT:-8765} || exit 1; [ -n \"$MCP_TLS_CERT$MCP_ACME_DOMAIN\" ] && exit 0; printf 'GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
 
 ENTRYPOINT ["omnimem"]
 CMD ["serve"]

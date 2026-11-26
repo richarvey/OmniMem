@@ -5,13 +5,20 @@
 # MCP_AUTH_TOKEN (make one with: openssl rand -hex 32). guides/docker.md has
 # the rest.
 #
-# Optional: HTTPS with a Let's Encrypt certificate. Needs OmniMem 7.2 or newer.
+# HTTPS with a Let's Encrypt certificate needs OmniMem 7.2 or newer, a DNS
+# name pointing at this machine, and one of two things.
+#
+# The short way, when port 443 can reach OmniMem: put MCP_ACME_DOMAIN (and
+# MCP_ACME_EMAIL) in omnimem.env, change the port line to "443:8765", and
+# OmniMem fetches and renews the certificate itself. Nothing below is needed.
+#
+# Or a certbot container fetches it over port 80 and hands it to OmniMem.
 # Every line below that starts with "#" followed by spaces is switched off. To
 # switch HTTPS on, delete that one "#" from each of them (keep the spaces), put
 # your own name and email where it says example.com, and take out the line
-# marked "without HTTPS". You need a DNS name pointing at this machine, and
-# ports 80 and 443 open to the internet: Let's Encrypt checks the name over
-# port 80, and it does so again at every renewal.
+# marked "without HTTPS". Ports 80 and 443 have to be open to the internet:
+# Let's Encrypt checks the name over port 80, and does so again at every
+# renewal. Leave MCP_ACME_DOMAIN unset: it is one way or the other.
 
 services:
   omnimem:

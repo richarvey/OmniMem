@@ -145,7 +145,10 @@ fn serve_until_shutdown(
     report: &dyn Fn(ServiceState),
     ready: &dyn Fn(&Arc<Engine>),
 ) -> Result<()> {
-    let config = ServerConfig::from_env();
+    let mut config = ServerConfig::from_env();
+    // A certificate OmniMem fetches itself (MCP_ACME_DOMAIN) and its
+    // account live beside the database.
+    config.tls.keep_in(data_dir(db).join("acme"));
     config.validate()?;
     let engine = Arc::new(open_engine(db)?);
     let admin = match panel {
