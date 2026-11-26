@@ -1,0 +1,6 @@
+#!/bin/sh
+# /etc/update-motd.d/60-omnimem: shown at sign-in. Never the token itself.
+echo
+echo "OmniMem is running on this instance. For its address and token:"
+echo "  sudo omnimem-info"
+echo

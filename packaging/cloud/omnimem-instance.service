@@ -1,0 +1,16 @@
+# On a cloud image: this instance's token on its first boot, and the
+# addresses it answers to on every boot, before OmniMem starts. See
+# /usr/lib/omnimem/instance-setup.
+[Unit]
+Description=OmniMem: this instance's token and addresses
+After=network-online.target
+Wants=network-online.target
+Before=omnimem.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/omnimem/instance-setup
+
+[Install]
+WantedBy=multi-user.target

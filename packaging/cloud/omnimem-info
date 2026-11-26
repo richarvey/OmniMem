@@ -1,0 +1,51 @@
+#!/bin/sh
+# What someone who has just signed in to a cloud instance needs: where
+# OmniMem is, the token it made for this instance, and how to connect.
+#
+#   sudo omnimem-info
+set -eu
+
+settings="${OMNIMEM_ENV_FILE:-/etc/omnimem/omnimem.env}"
+[ -r "$settings" ] || {
+    echo "Run it as root: sudo omnimem-info" >&2
+    exit 1
+}
+setting() {
+    sed -n "s/^[[:space:]]*$1=//p" "$settings" | tail -n 1 |
+        sed -e 's/[[:space:]]#.*$//' -e 's/^"\(.*\)"$/\1/' -e 's/[[:space:]]*$//'
+}
+token="$(setting MCP_AUTH_TOKEN)"
+port="$(setting MCP_PORT)"
+port="${port:-8765}"
+public="$(setting MCP_PUBLIC_URL | cut -d, -f1)"
+if [ -n "$public" ]; then
+    url="${public%/}/mcp"
+else
+    # The first address the metadata service gave at boot: the public name
+    # when the instance has one, else its private one.
+    host="$(sed -n 's/^MCP_ALLOWED_HOSTS=//p' /run/omnimem/instance.env 2>/dev/null | cut -d, -f1)"
+    url="http://${host:-<this instance's address>}:$port/mcp"
+fi
+
+echo "$(omnimem --version 2>/dev/null || echo OmniMem)"
+echo
+echo "MCP address:  $url"
+if [ -n "$token" ]; then
+    echo "Token:        $token"
+    echo
+    echo "Claude Code:"
+    echo "  claude mcp add --transport http omnimem $url --header \"Authorization: Bearer $token\""
+else
+    echo "Token:        none set (MCP_AUTH_TOKEN in $settings)"
+fi
+cat <<EOT
+
+The token was made on this instance's first boot and is only in
+$settings. Until you put HTTPS in front of OmniMem it travels
+unencrypted, so keep port $port in the security group to your own address or
+your VPC. To change it, edit the file and: sudo systemctl restart omnimem
+
+Settings panel, from your own machine:
+  ssh -L $port:127.0.0.1:$port <this instance>
+  sudo -u omnimem omnimem admin-link      (on the instance; open the link it prints)
+EOT
