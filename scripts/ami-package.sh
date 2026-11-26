@@ -5,12 +5,15 @@
 #
 #   scripts/ami-package.sh [arm64|amd64]     build it and test it
 #   scripts/ami-package.sh --test AMI_ID     test an image already built
+#   scripts/ami-package.sh --copy AMI_ID     copy it to every other region
+#   scripts/ami-package.sh --boots AMI_ID    the short check, in $AWS_REGION
 #
-# Needs Docker (Packer runs in its own container) and AWS credentials in the
-# environment or ~/.aws, for an account that may run instances and register
-# images in $AWS_REGION (default: the profile's region). An account with no
-# default VPC there names a public subnet in $OMNIMEM_AMI_SUBNET. The image is
-# private to that account; publishing it to AWS Marketplace is a separate step.
+# Needs Docker (Packer runs in its own container, and so does the AWS CLI on
+# a machine without one) and AWS credentials in the environment or ~/.aws,
+# for an account that may run instances and register images in $AWS_REGION
+# (default: the profile's region). An account with no default VPC there names
+# a public subnet in $OMNIMEM_AMI_SUBNET. The image is private to that
+# account; publishing it to AWS Marketplace is a separate step.
 #
 # The test launches one instance from the image, behind a security group
 # that lets in this machine's address only, and checks what the image
@@ -19,15 +22,190 @@
 # no key but the launch key, and the embedding model already there. A second
 # instance checks its token differs, then answers HTTPS on port 443 with a
 # certificate made on the spot. Then it removes everything it made.
+#
+# An image exists in one region only, so --copy takes the one built in
+# $AWS_REGION to every region the account has switched on, or to those named
+# in $OMNIMEM_AMI_REGIONS, under the same name, and leaves the list in
+# dist/aws/images-<arch>.txt, a region and its image a line. A region that
+# already has an image of that name is not copied to again. A copy is the
+# same disk, so each one gets the short check and not the whole test: one
+# instance, with no key to sign in with, has to start, answer /healthz at
+# its public address (which it only does once first boot has made a token)
+# and refuse MCP without it. A region with no default VPC is checked only if
+# $OMNIMEM_AMI_SUBNETS names a public subnet for it, as region=subnet pairs
+# with spaces between; otherwise the copy is made and the list says it was
+# not started there.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 dist="${OMNIMEM_DIST:-$repo/dist/linux}"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/Cargo.toml" | head -n 1)"
 pkgver="$(printf %s "$version" | tr - \~)"
-region="${AWS_REGION:-$(aws configure get region)}"
+region="${AWS_REGION:-$(command -v aws >/dev/null 2>&1 && aws configure get region || true)}"
 export AWS_REGION="$region" AWS_DEFAULT_REGION="$region" AWS_PAGER=""
 subnet="${OMNIMEM_AMI_SUBNET:-}"
+
+if ! command -v aws >/dev/null 2>&1; then
+    # A CI runner has Docker and little else.
+    aws() {
+        local home=()
+        [ ! -d "${AWS_SHARED_CREDENTIALS_DIR:-$HOME/.aws}" ] ||
+            home=(-v "${AWS_SHARED_CREDENTIALS_DIR:-$HOME/.aws}:/root/.aws:ro")
+        docker run --rm "${home[@]}" \
+            -e AWS_REGION -e AWS_DEFAULT_REGION -e AWS_PROFILE -e AWS_PAGER \
+            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+            amazon/aws-cli:2.17.0 "$@"
+    }
+    [ -n "$region" ] || region="$(aws configure get region)"
+    export AWS_REGION="$region" AWS_DEFAULT_REGION="$region"
+fi
+
+instance_type() {
+    case "$(aws ec2 describe-images --image-ids "$1" --query 'Images[0].Architecture' --output text)" in
+        arm64) echo t4g.small ;;
+        *) echo t3.small ;;
+    esac
+}
+
+# The short check, in $AWS_REGION. Exit status 3 says the region has nowhere
+# to start an instance, which is not the image's fault.
+boots() (
+    ami="$1" id="" sg=""
+    here="$AWS_REGION"
+    tag="omnimem-ami-boots-$$-$here"
+    net=""
+    for pair in ${OMNIMEM_AMI_SUBNETS:-}; do
+        [ "${pair%%=*}" != "$here" ] || net="${pair#*=}"
+    done
+    [ -n "$net" ] || [ "$here" != "$region" ] || net="$subnet"
+    vpc="$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)"
+    if [ -n "$net" ]; then
+        vpc="$(aws ec2 describe-subnets --subnet-ids "$net" --query 'Subnets[0].VpcId' --output text)"
+    elif [ "$vpc" = None ] || [ -z "$vpc" ]; then
+        echo "no default VPC in $here, and no subnet for it in OMNIMEM_AMI_SUBNETS" >&2
+        exit 3
+    else
+        # Any of the default VPC's subnets that has this instance type.
+        type="$(instance_type "$ami")"
+        zones="$(aws ec2 describe-instance-type-offerings --location-type availability-zone \
+            --filters "Name=instance-type,Values=$type" --query 'InstanceTypeOfferings[].Location' --output text | tr '\t' ',')"
+        net="$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=availability-zone,Values=$zones" \
+            Name=default-for-az,Values=true --query 'Subnets[0].SubnetId' --output text)"
+        [ "$net" != None ] && [ -n "$net" ] || {
+            echo "no default subnet in $here has a $type" >&2
+            exit 3
+        }
+    fi
+    cleanup() {
+        [ -z "$id" ] || {
+            aws ec2 terminate-instances --instance-ids "$id" >/dev/null 2>&1 || true
+            aws ec2 wait instance-terminated --instance-ids "$id" 2>/dev/null || true
+        }
+        [ -z "$sg" ] || aws ec2 delete-security-group --group-id "$sg" >/dev/null 2>&1 || true
+    }
+    trap cleanup EXIT
+    sg="$(aws ec2 create-security-group --group-name "$tag" --vpc-id "$vpc" \
+        --description "OmniMem image check, removed when it ends" --query GroupId --output text)"
+    aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 8765 \
+        --cidr "$(curl -sf https://checkip.amazonaws.com)/32" >/dev/null
+    id="$(aws ec2 run-instances --image-id "$ami" --instance-type "$(instance_type "$ami")" \
+        --network-interfaces "DeviceIndex=0,SubnetId=$net,AssociatePublicIpAddress=true,Groups=$sg" \
+        --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$tag}]" \
+        --query 'Instances[0].InstanceId' --output text)"
+    aws ec2 wait instance-running --instance-ids "$id"
+    # The public name, or the address in a VPC that gives no names: a
+    # machine with IPv6 only reaches a name through DNS64, never an address.
+    host="$(aws ec2 describe-instances --instance-ids "$id" --output text \
+        --query 'Reservations[0].Instances[0].[PublicDnsName,PublicIpAddress]' |
+        tr '\t' '\n' | grep -v -e '^$' -e '^None$' | head -n 1)"
+    for _ in $(seq 1 60); do
+        [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] && break
+        sleep 5
+    done
+    [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] || {
+        echo "$ami in $here started and never answered /healthz" >&2
+        exit 1
+    }
+    status="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -X POST "http://$host:8765/mcp")"
+    [ "$status" = 401 ] || {
+        echo "$ami in $here answered /mcp without a token with $status" >&2
+        exit 1
+    }
+)
+
+copy_image() {
+    local source="$1" name arch description regions out copies=() checks
+    read -r arch name < <(aws ec2 describe-images --image-ids "$source" \
+        --query 'Images[0].[Architecture,Name]' --output text)
+    description="$(aws ec2 describe-images --image-ids "$source" --query 'Images[0].Description' --output text)"
+    [ -n "$name" ] && [ "$name" != None ] || {
+        echo "no image $source in $region" >&2
+        exit 1
+    }
+    case "$arch" in x86_64) arch=amd64 ;; esac
+    regions="${OMNIMEM_AMI_REGIONS:-$(aws ec2 describe-regions --query 'Regions[].RegionName' --output text)}"
+    out="$repo/dist/aws"
+    checks="$(mktemp -d)"
+    mkdir -p "$out"
+
+    local to copy
+    for to in $(printf '%s\n' $regions | sort); do
+        [ "$to" != "$region" ] || continue
+        # A name is one image in a region, so a second run copies nothing twice.
+        copy="$(aws ec2 describe-images --region "$to" --owners self --filters "Name=name,Values=$name" \
+            --query 'Images[0].ImageId' --output text 2>/dev/null)" || copy=""
+        if [ -z "$copy" ] || [ "$copy" = None ]; then
+            copy="$(aws ec2 copy-image --region "$to" --source-region "$region" --source-image-id "$source" \
+                --name "$name" --description "$description" --copy-image-tags \
+                --query ImageId --output text)" || {
+                echo "$to: the copy could not be started" >&2
+                copies+=("$to:failed")
+                continue
+            }
+        fi
+        copies+=("$to:$copy")
+    done
+
+    # Every region copies at once, and each is checked as soon as it is ready.
+    local pair
+    for pair in "${copies[@]}"; do
+        to="${pair%%:*}" copy="${pair#*:}"
+        [ "$copy" != failed ] || continue
+        (
+            export AWS_REGION="$to" AWS_DEFAULT_REGION="$to"
+            # The waiter gives up after ten minutes; a copy across the world can take longer.
+            for _ in 1 2 3 4; do
+                aws ec2 wait image-available --image-ids "$copy" 2>/dev/null && break
+            done
+            [ "$(aws ec2 describe-images --image-ids "$copy" --query 'Images[0].State' --output text)" = available ] || {
+                echo "the copy never became available" >"$checks/$to"
+                exit 0
+            }
+            set +e
+            said="$(boots "$copy" 2>&1)"
+            case $? in
+                0) echo ok >"$checks/$to" ;;
+                3) echo "not started: ${said##*$'\n'}" >"$checks/$to" ;;
+                *) echo "FAILED: ${said##*$'\n'}" >"$checks/$to" ;;
+            esac
+        ) &
+    done
+    wait
+
+    local failed=0 said
+    {
+        echo "$region $source built"
+        for pair in "${copies[@]}"; do
+            to="${pair%%:*}" copy="${pair#*:}"
+            said="$(cat "$checks/$to" 2>/dev/null || echo "FAILED: the copy could not be started")"
+            echo "$to $copy $said"
+        done
+    } | tee "$out/images-$arch.txt"
+    rm -rf "$checks"
+    ! grep -q FAILED "$out/images-$arch.txt" || failed=1
+    echo "$name is in $(grep -c ' ami-' "$out/images-$arch.txt") regions: $out/images-$arch.txt"
+    return "$failed"
+}
 
 test_image() {
     # Not local: the exit trap runs after this function has returned.
@@ -181,10 +359,21 @@ REMOTE
     echo "The image ($ami, $arch) gives each instance its own token, serves MCP with it, and can answer HTTPS on port 443"
 }
 
-if [ "${1:-}" = --test ]; then
-    test_image "${2:?usage: ami-package.sh --test AMI_ID}"
-    exit 0
-fi
+case "${1:-}" in
+    --test)
+        test_image "${2:?usage: ami-package.sh --test AMI_ID}"
+        exit 0
+        ;;
+    --copy)
+        copy_image "${2:?usage: ami-package.sh --copy AMI_ID}"
+        exit
+        ;;
+    --boots)
+        boots "${2:?usage: ami-package.sh --boots AMI_ID}"
+        echo "$2 starts in $region, answers /healthz and refuses MCP without its token"
+        exit 0
+        ;;
+esac
 
 case "${1:-$(uname -m)}" in
     x86_64 | amd64) arch=amd64 ;;
