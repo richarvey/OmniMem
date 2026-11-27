@@ -1,0 +1,50 @@
+name: Test a machine image
+
+# The image test on its own, for an image that already exists in AWS_REGION:
+# two instances, a token each, MCP with and without it, HTTPS on port 443.
+# Started by hand, on the runner chosen, so a failure that belongs to the
+# runner (what it can reach, what it has installed) can be told from one that
+# belongs to the image without building everything first.
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: The image to test, as ami-…
+        required: true
+      runner:
+        description: The runner's architecture, amd64 or arm64
+        default: arm64
+      copy:
+        description: Then copy it to every region, and start an instance from each copy
+        type: boolean
+        default: false
+
+jobs:
+  test:
+    name: Test ${{ github.event.inputs.image }}
+    runs-on: [linux, "${{ github.event.inputs.runner }}"]
+    timeout-minutes: 120
+    env:
+      NODE_OPTIONS: --dns-result-order=ipv4first
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      OMNIMEM_AMI_SUBNET: ${{ vars.OMNIMEM_AMI_SUBNET }}
+      OMNIMEM_AMI_SUBNETS: ${{ vars.OMNIMEM_AMI_SUBNETS }}
+      IMAGE: ${{ github.event.inputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the image
+        run: scripts/ami-package.sh --test "$IMAGE"
+
+      - name: Copy it to every region
+        if: github.event.inputs.copy == 'true'
+        run: scripts/ami-package.sh --copy "$IMAGE"
+
+      - uses: actions/upload-artifact@v3
+        if: always() && github.event.inputs.copy == 'true'
+        with:
+          name: omnimem-ami-${{ github.event.inputs.runner }}
+          path: dist/aws/images-*.txt

@@ -15,6 +15,11 @@ on:
   pull_request:
     branches: ["v7.*"]
   workflow_dispatch:
+    inputs:
+      ami:
+        description: Build the Amazon Machine Images too, and copy them to every region
+        type: boolean
+        default: false
 
 jobs:
   linux:
@@ -270,6 +275,57 @@ jobs:
           name: omnimem-windows-x64
           path: dist/windows/
 
+  ami:
+    name: Amazon Machine Image ${{ matrix.arch }}
+    # The server .deb on Debian 13 as an image in our AWS account, built and
+    # tested in AWS_REGION, then copied to every region the account has
+    # switched on, with one instance started from each copy. An image and its
+    # copies are kept, and cost a little in every region for as long as they
+    # are, so only a v7 tag makes them, or a run started by hand that asks.
+    # Publish doesn't wait for this: a release has its packages whether or
+    # not AWS was having a good day. The list of images is this job's
+    # artifact.
+    needs: [linux]
+    if: startsWith(github.ref, 'refs/tags/v7.') || github.event.inputs.ami == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # Packer builds on an instance of the image's own architecture, so
+    # either runner could build either image; each builds its own to share
+    # the work.
+    runs-on: [linux, "${{ matrix.arch }}"]
+    timeout-minutes: 120
+    env:
+      NODE_OPTIONS: --dns-result-order=ipv4first
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      # A public subnet to build in, and one for each other region that has
+      # no default VPC (region=subnet pairs), since an instance has to start
+      # somewhere.
+      OMNIMEM_AMI_SUBNET: ${{ vars.OMNIMEM_AMI_SUBNET }}
+      OMNIMEM_AMI_SUBNETS: ${{ vars.OMNIMEM_AMI_SUBNETS }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v3
+        with:
+          name: omnimem-linux-${{ matrix.arch }}
+          path: dist/linux
+
+      - name: Build and test the image
+        run: scripts/ami-package.sh ${{ matrix.arch }}
+
+      - name: Copy it to every region
+        run: scripts/ami-package.sh --copy "$(cat dist/aws/ami-${{ matrix.arch }}.txt)"
+
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: omnimem-ami-${{ matrix.arch }}
+          path: dist/aws/images-*.txt
+
   release:
     name: Publish
     # Only once every build has passed, and only from one job, so nothing
@@ -299,7 +355,9 @@ jobs:
           DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
-          files="$(find dist -type f | sort)"
+          # Not the lists of machine images: that job isn't waited for, so a
+          # release would carry them on some days and not on others.
+          files="$(find dist -type f -not -path 'dist/omnimem-ami-*' | sort)"
           if [ "$NOTARISED" = true ]; then
             gatekeeper="Signed and notarised."
           else
