@@ -284,7 +284,10 @@ test_image() {
     host="$(address "${ids[0]}")"
     other="$(address "${ids[1]}")"
     token="$(token_of "$host")"
-    [[ "$token" =~ ^[0-9a-f]{64}$ ]] || fail "no token was made on first boot"
+    # Nearly always that this machine couldn't sign in at all, so say what
+    # signing in said, and from where.
+    [[ "$token" =~ ^[0-9a-f]{64}$ ]] ||
+        fail "no token was made on first boot (signing in to $host, let in from $me, said: $(on "$host" true 2>&1 | tail -n 1); ssh is $(command -v ssh || echo missing))"
     second="$(token_of "$other")"
     [[ "$second" =~ ^[0-9a-f]{64}$ ]] || fail "the second instance made no token"
     [ "$token" != "$second" ] || fail "two instances have the same token"
