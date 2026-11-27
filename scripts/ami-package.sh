@@ -25,7 +25,7 @@
 #
 # An image exists in one region only, so --copy takes the one built in
 # $AWS_REGION to every region the account has switched on, or to those named
-# in $OMNIMEM_AMI_REGIONS, under the same name, and leaves the list in
+# in $OMNIMEM_AMI_REGIONS (never me-south-1), under the same name, and leaves the list in
 # dist/aws/images-<arch>.txt, a region and its image a line. A region that
 # already has an image of that name is not copied to again. A copy is the
 # same disk, so each one gets the short check and not the whole test: one
@@ -162,6 +162,8 @@ copy_image() {
     }
     case "$arch" in x86_64) arch=amd64 ;; esac
     regions="${OMNIMEM_AMI_REGIONS:-$(aws ec2 describe-regions --query 'Regions[].RegionName' --output text)}"
+    # Left out on purpose (Ric, 27 November 2026): its EC2 API doesn't answer.
+    regions="$(printf '%s\n' $regions | grep -vx 'me-south-1' || true)"
     out="$repo/dist/aws"
     checks="$(mktemp -d)"
     mkdir -p "$out"
