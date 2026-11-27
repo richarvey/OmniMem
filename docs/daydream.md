@@ -52,7 +52,9 @@ Add `--json` to any of them for one JSON object.
 - **Scrub rules**: the rules in force and how often each fired in the last 30 days, your own rule files and allowlist, your own secrets, and a box to try some text against the rules.
 - **History**: the sessions read. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too.
 
-On a server, **Sources** lists folders under OmniMem's own home (`/var/lib/omnimem/.claude/projects` and the like, for the package) and says none of them is there. That is right, if odd to look at: the service runs as its own user, its sandbox can't see `/home` at all, and your sessions are on the machine you work on. They reach a server by **Upload**, or by the agent reporting its own session with `submit_session_log`.
+On a server, **Sources** shows no folders and no **Read now**: OmniMem looks under the home of the user it runs as (`/var/lib/omnimem` for the package), the service's sandbox can't see `/home` at all, and your sessions are on the machine you work on. They reach a server by **Upload**, or by the agent reporting its own session with `submit_session_log`, and the page says so.
+
+To see what daydream has made, open **Memories**, then **More filters**, and pick **Daydreamed from session logs** under *Where it came from* (the History tab links there). Each such row is marked *daydreamed*, with *unconfirmed* until you have accepted it. A suggestion comes from a pattern across several sessions, so it isn't tied to one log.
 
 **Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
 

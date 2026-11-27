@@ -52,7 +52,7 @@
   <h2 id="sources-h" class="section-heading">Where sessions come from</h2>
   <p class="section-note">{% if data.mode == 'hooks' %}Each session is read when its client says it has ended, and whenever you ask.{% else %}A client's logs are read when you press Read now, or Daydream now. Nothing runs on a timer.{% endif %} A log already read is carried on from where it was left.</p>
   {% if data.nothing_here %}
-  <p class="note-bar">None of these folders is on this machine. OmniMem looks in the home folder of the user it runs as, and on a server that is its own (<span class="mono">/var/lib/omnimem</span> for the package), not yours, so there is nothing here for it to read. Sessions from the machine you work on get here another way: <a href="{{ admin }}/logs?tab=upload">upload a log</a>, or have the agent report its own session.</p>
+  <p class="note-bar">None of these clients keeps its sessions on this machine. OmniMem looks in the home folder of the user it runs as, and on a server that is its own (<span class="mono">/var/lib/omnimem</span> for the package), not yours, so there is nothing here for it to read. Sessions from the machine you work on get here another way: <a href="{{ admin }}/logs?tab=upload">upload a log</a>, or have the agent report its own session.</p>
   {% endif %}
   <div class="table-scroll">
   <table class="data-table">
@@ -66,7 +66,8 @@
         <th scope="row">{{ s.label }}<div class="mono text-dim">{{ s.client }}</div></th>
         <td>
           {% if s.reads_files %}
-            {% for r in s.roots %}
+            {% if data.nothing_here %}<div class="text-dim">Uploaded, or reported by its agent</div>{% endif %}
+            {% for r in s.roots if not data.nothing_here %}
             <div class="mono">{{ r.path }}</div>
             <div class="text-dim">{% if not r.exists %}Not there on this machine{% elif not r.enabled %}Switched off{% else %}{{ r.files|thousands }} log{{ '' if r.files == 1 else 's' }}{% if r.last_import_at %}, last read {{ r.last_import_at|epoch_date }}{% endif %}{% endif %}</div>
             {% endfor %}
@@ -100,10 +101,12 @@
               <button type="submit" class="btn btn-ghost btn-sm" aria-label="{{ 'Stop reading' if s.after_sessions else 'Read' }} {{ s.label }} sessions as each one ends">{{ 'Not after sessions' if s.after_sessions else 'After each session' }}</button>
             </form>
             {% endif %}
+            {% if not data.nothing_here %}
             <form method="POST" action="{{ admin }}/logs/import" class="inline-form">
               <input type="hidden" name="client" value="{{ s.client }}">
               <button type="submit" class="btn btn-secondary btn-sm" aria-label="Read {{ s.label }} logs now">Read now</button>
             </form>
+            {% endif %}
           {% endif %}
         </td>
       </tr>
@@ -301,6 +304,7 @@
 {% if tab == 'history' %}
 <section aria-labelledby="history-h">
   <h2 id="history-h" class="section-heading">What has been read</h2>
+  <p class="section-note">A suggestion comes from a pattern across several sessions, never from one, so no row here leads to a memory of its own. <a href="{{ admin }}/memories?origin=daydream">Every memory daydream has suggested</a>, confirmed or not, is on the Memories page.</p>
   {% if data.sessions %}
   <div class="table-scroll">
   <table class="data-table">

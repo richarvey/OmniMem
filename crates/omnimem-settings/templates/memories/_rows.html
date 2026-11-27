@@ -24,6 +24,9 @@
         {% if mem.licence == 'unknown' %}
         <span class="badge licence-unknown" title="Nobody has said whether this may be shared outside this instance">licence unknown</span>
         {% endif %}
+        {% if mem.daydreamed %}
+        <span class="badge badge-weak" title="Daydream suggested this from your session logs{{ ', and nobody has confirmed it yet' if mem.candidate else '' }}">daydreamed{{ ', unconfirmed' if mem.candidate else '' }}</span>
+        {% endif %}
       </td>
       <td class="content-cell">{{ (mem.feed_name if source == "rss" else mem.project) or "—" }}</td>
       <td class="date-cell">

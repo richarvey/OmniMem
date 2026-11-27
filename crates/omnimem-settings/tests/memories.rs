@@ -531,3 +531,31 @@ async fn search_takes_true_on_and_known_on() {
 async fn text_of(panel: &Panel, uri: &str) -> String {
     text(&get(panel, uri).await)
 }
+
+#[tokio::test]
+async fn what_daydream_suggested_can_be_listed_on_its_own() {
+    let (panel, engine) = setup();
+    remember(&engine, "a note a person wrote", "episodic", None);
+    let dreamed = remember(&engine, "a pattern from several sessions", "episodic", None);
+    let fields = [("origin", "daydream"), ("trust", "candidate")]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    engine.store().set_fields(&dreamed, &fields).unwrap();
+
+    let all = text(&get(&panel, "/memories").await);
+    assert!(all.contains("a note a person wrote"), "{all}");
+    assert!(all.contains("daydreamed, unconfirmed"), "{all}");
+
+    let only = text(&get(&panel, "/memories?origin=daydream").await);
+    assert!(only.contains("a pattern from several sessions"), "{only}");
+    assert!(!only.contains("a note a person wrote"), "{only}");
+    assert!(
+        only.contains(r#"<option value="daydream" selected>"#),
+        "{only}"
+    );
+
+    // Anything else in the parameter is no filter at all.
+    let other = text(&get(&panel, "/memories?origin=elsewhere").await);
+    assert!(other.contains("a note a person wrote"), "{other}");
+}

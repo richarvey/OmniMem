@@ -39,6 +39,8 @@ const LIST_FIELDS: &[&str] = &[
     "imported_at",
     "stack",
     "goals",
+    "origin",
+    "trust",
 ];
 
 #[derive(Default)]
@@ -49,6 +51,8 @@ struct Filters {
     source: String,
     licence: String,
     provenance: String,
+    /// `daydream`, for what daydream suggested from session logs, or empty.
+    origin: String,
 }
 
 struct Row {
@@ -63,6 +67,9 @@ struct Row {
     updated_at: f64,
     created_at: f64,
     heat: &'static str,
+    daydreamed: bool,
+    /// Suggested and not yet confirmed by a person.
+    candidate: bool,
 }
 
 fn number(raw: Option<&String>) -> f64 {
@@ -120,6 +127,10 @@ fn collect(engine: &Engine, filters: &Filters) -> omnimem_engine::Result<(Vec<Ro
                 projects.insert(project.clone());
             }
             let feed_name = text("feed_name");
+            let daydreamed = text("origin") == "daydream";
+            if filters.origin == "daydream" && !daydreamed {
+                continue;
+            }
             if (!filters.state.is_empty() && state != filters.state)
                 || (!filters.project.is_empty() && project != filters.project)
                 || (filters.source == "rss" && feed_name.is_empty())
@@ -155,6 +166,8 @@ fn collect(engine: &Engine, filters: &Filters) -> omnimem_engine::Result<(Vec<Ro
                 updated_at: number(data.get("updated_at")),
                 created_at: number(data.get("created_at")),
                 heat: recall_heat(data.get("last_recalled"), now),
+                daydreamed,
+                candidate: text("trust") == "candidate",
             });
         }
     }
@@ -187,6 +200,7 @@ pub(crate) async fn handler(
     let source = param("source");
     let licence = param("licence");
     let provenance = param("provenance");
+    let origin = param("origin");
     let filters = Filters {
         namespace: keep(
             namespace.clone(),
@@ -197,6 +211,7 @@ pub(crate) async fn handler(
         source: keep(source.clone(), matches!(source.as_str(), "rss" | "learned")),
         licence: keep(licence.clone(), is_licence_class(&licence)),
         provenance: keep(provenance.clone(), is_provenance_class(&provenance)),
+        origin: keep(origin.clone(), origin == "daydream"),
     };
     let sort = query
         .get("sort")
@@ -267,6 +282,8 @@ pub(crate) async fn handler(
                 "updated_at": row.updated_at,
                 "created_at": row.created_at,
                 "heat": row.heat,
+                "daydreamed": row.daydreamed,
+                "candidate": row.candidate,
                 "updated_date": date,
                 "updated_time": time,
             })
@@ -282,6 +299,7 @@ pub(crate) async fn handler(
         ("source", &filters.source),
         ("licence", &filters.licence),
         ("provenance", &filters.provenance),
+        ("origin", &filters.origin),
     ] {
         if !value.is_empty() {
             let _ = write!(extra_params, "&{name}={}", quote(value));
@@ -320,6 +338,7 @@ pub(crate) async fn handler(
             licence_classes => LICENCE_CHOICES,
             provenance => filters.provenance,
             provenance_classes => PROVENANCE_CHOICES,
+            origin => filters.origin,
             back_url,
             sort,
             projects,
