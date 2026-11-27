@@ -241,7 +241,7 @@ test_image() {
         }
         aws ec2 delete-key-pair --key-name "$test_tag" >/dev/null 2>&1 || true
         [ -z "$sg" ] || aws ec2 delete-security-group --group-id "$sg" >/dev/null 2>&1 || true
-        rm -rf "$test_work"
+        rm -rf "$test_work" /tmp/omnimem-ami-$$-*
     }
     trap cleanup EXIT
     fail() {
@@ -270,11 +270,21 @@ test_image() {
             --query 'Instances[0].InstanceId' --output text
     }
     # Signs in once sshd is up, as Debian's `admin`.
+    # One connection to each instance, kept and shared by every command: a
+    # runner a long way from the region drops the odd new connection, and a
+    # check that failed for that would say the image was at fault. The first
+    # command to a host makes it, trying three times; what a command is given
+    # on its input is only read once the connection is there.
     on() {
-        local host="$1"
+        local host="$1" options
         shift
-        ssh -i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o LogLevel=ERROR -o ConnectTimeout=5 "admin@$host" "$@"
+        options=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+            -o LogLevel=ERROR -o ConnectTimeout=8 -o ServerAliveInterval=15
+            -o ControlMaster=auto -o "ControlPath=/tmp/omnimem-ami-$$-%C" -o ControlPersist=300)
+        for _ in 1 2 3; do
+            ssh "${options[@]}" "admin@$host" true </dev/null && break
+        done
+        ssh "${options[@]}" "admin@$host" "$@"
     }
     address() {
         aws ec2 wait instance-running --instance-ids "$1"
