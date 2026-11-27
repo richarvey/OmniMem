@@ -324,12 +324,20 @@ test_image() {
     [ "$(on "$host" omnimem --version)" = "omnimem $version" ] || fail "wrong version"
     [ "$(on "$host" "sudo cat /root/.ssh/authorized_keys /home/admin/.ssh/authorized_keys 2>/dev/null | grep -c .")" -le 2 ] ||
         fail "a key other than the launch key can sign in"
-    on "$host" "sudo omnimem-info" | grep -q "http://$host:8765/mcp" || fail "omnimem-info doesn't give the public address"
+    # Read to the end and searched afterwards, here and below: `grep -q` stops
+    # at its first match, the other end of the pipe dies of it, and under
+    # pipefail a search that found what it was after then counts as failed.
+    local info
+    info="$(on "$host" "sudo omnimem-info")" || fail "omnimem-info could not be run"
+    case "$info" in
+        *"http://$host:8765/mcp"*) ;;
+        *) fail "omnimem-info doesn't give the public address, http://$host:8765/mcp: $(printf %s "$info" | grep -v "$token" | grep -i 'http' | head -n 3)" ;;
+    esac
     # The token must not be in anything readable without signing in.
     aws ec2 get-console-output --instance-id "${ids[0]}" --latest --query Output --output text 2>/dev/null |
-        grep -q "$token" && fail "the token is in the console output"
-    on "$host" "sudo journalctl -b --no-pager" | grep -q "$token" && fail "the token is in the journal"
-    on "$host" "sudo journalctl -u omnimem -b --no-pager" | grep -qi 'download' &&
+        grep "$token" >/dev/null && fail "the token is in the console output"
+    on "$host" "sudo journalctl -b --no-pager" | grep "$token" >/dev/null && fail "the token is in the journal"
+    on "$host" "sudo journalctl -u omnimem -b --no-pager" | grep -i 'download' >/dev/null &&
         fail "the model was downloaded at first start, not baked in"
 
     # HTTPS on port 443, on the second instance: the image lets the service
@@ -361,7 +369,7 @@ REMOTE
     [ "$status" = 401 ] || fail "/mcp over HTTPS without the token answered $status"
     curl -sk -m 5 -X POST "https://$other/mcp" -H "Authorization: Bearer $second" \
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-        -d "$initialize" | grep -q '"serverInfo"' || fail "MCP initialize over HTTPS"
+        -d "$initialize" | grep '"serverInfo"' >/dev/null || fail "MCP initialize over HTTPS"
     # The helper's own part, without asking Let's Encrypt for anything: the
     # settings it writes, and that it takes them out again.
     on "$other" 'sudo sh -eu' <<'REMOTE' || fail "omnimem-https does not write the settings it should"
