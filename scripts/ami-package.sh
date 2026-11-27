@@ -16,7 +16,7 @@
 # account; publishing it to AWS Marketplace is a separate step.
 #
 # The test launches one instance from the image, behind a security group
-# that lets in this machine's address only, and checks what the image
+# that lets in this machine's address and the group's own VPC, and checks what the image
 # promises: a token of its own made on first boot and printed nowhere, MCP
 # refused without it and answered with it at the instance's public address,
 # no key but the launch key, and the embedding model already there. A second
@@ -59,6 +59,24 @@ if ! command -v aws >/dev/null 2>&1; then
     [ -n "$region" ] || region="$(aws configure get region)"
     export AWS_REGION="$region" AWS_DEFAULT_REGION="$region"
 fi
+
+# Lets this machine in to a test's security group on the ports named: from
+# its public address, and from inside the group's own VPC. A CI runner that
+# lives in that VPC is given an instance's private address when it looks up
+# the public name, and arrives from a private one (through NAT64, if it has
+# IPv6 only), which a rule for the public address alone turns away.
+let_in() {
+    local group="$1" vpc range port
+    shift
+    vpc="$(aws ec2 describe-security-groups --group-ids "$group" --query 'SecurityGroups[0].VpcId' --output text)"
+    for range in "$(curl -sf https://checkip.amazonaws.com)/32" \
+        $(aws ec2 describe-vpcs --vpc-ids "$vpc" --query 'Vpcs[0].CidrBlockAssociationSet[].CidrBlock' --output text); do
+        for port in "$@"; do
+            aws ec2 authorize-security-group-ingress --group-id "$group" --protocol tcp \
+                --port "$port" --cidr "$range" >/dev/null
+        done
+    done
+}
 
 instance_type() {
     case "$(aws ec2 describe-images --image-ids "$1" --query 'Images[0].Architecture' --output text)" in
@@ -106,8 +124,7 @@ boots() (
     trap cleanup EXIT
     sg="$(aws ec2 create-security-group --group-name "$tag" --vpc-id "$vpc" \
         --description "OmniMem image check, removed when it ends" --query GroupId --output text)"
-    aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp --port 8765 \
-        --cidr "$(curl -sf https://checkip.amazonaws.com)/32" >/dev/null
+    let_in "$sg" 8765
     id="$(aws ec2 run-instances --image-id "$ami" --instance-type "$(instance_type "$ami")" \
         --network-interfaces "DeviceIndex=0,SubnetId=$net,AssociatePublicIpAddress=true,Groups=$sg" \
         --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$tag}]" \
@@ -244,10 +261,7 @@ test_image() {
         --description "OmniMem image test, removed when it ends" --query GroupId --output text)"
     net+=("$sg")
     [ -z "$subnet" ] || net=(--network-interfaces "DeviceIndex=0,SubnetId=$subnet,AssociatePublicIpAddress=true,Groups=$sg")
-    for port in 22 443 8765; do
-        aws ec2 authorize-security-group-ingress --group-id "$sg" --protocol tcp \
-            --port "$port" --cidr "$me/32" >/dev/null
-    done
+    let_in "$sg" 22 443 8765
 
     launch() {
         aws ec2 run-instances --image-id "$ami" --instance-type "$type" --key-name "$tag" \
