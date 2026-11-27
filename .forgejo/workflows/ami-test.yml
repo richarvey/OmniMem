@@ -15,20 +15,36 @@ on:
       runner:
         description: The runner's architecture, amd64 or arm64
         default: arm64
+      copy:
+        description: Then copy it to every region, and start an instance from each copy
+        type: boolean
+        default: false
 
 jobs:
   test:
     name: Test ${{ github.event.inputs.image }}
     runs-on: [linux, "${{ github.event.inputs.runner }}"]
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
+      NODE_OPTIONS: --dns-result-order=ipv4first
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_REGION: ${{ vars.AWS_REGION }}
       OMNIMEM_AMI_SUBNET: ${{ vars.OMNIMEM_AMI_SUBNET }}
+      OMNIMEM_AMI_SUBNETS: ${{ vars.OMNIMEM_AMI_SUBNETS }}
       IMAGE: ${{ github.event.inputs.image }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Test the image
         run: scripts/ami-package.sh --test "$IMAGE"
+
+      - name: Copy it to every region
+        if: github.event.inputs.copy == 'true'
+        run: scripts/ami-package.sh --copy "$IMAGE"
+
+      - uses: actions/upload-artifact@v3
+        if: always() && github.event.inputs.copy == 'true'
+        with:
+          name: omnimem-ami-${{ github.event.inputs.runner }}
+          path: dist/aws/images-*.txt
