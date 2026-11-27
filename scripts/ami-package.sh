@@ -34,7 +34,8 @@
 # and refuse MCP without it. A region with no default VPC is checked only if
 # $OMNIMEM_AMI_SUBNETS names a public subnet for it, as region=subnet pairs
 # with spaces between; otherwise the copy is made and the list says it was
-# not started there.
+# not started there. A region whose EC2 API doesn't answer at all is listed as
+# not reached, without failing the run.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -169,8 +170,21 @@ copy_image() {
     for to in $(printf '%s\n' $regions | sort); do
         [ "$to" != "$region" ] || continue
         # A name is one image in a region, so a second run copies nothing twice.
+        # A region whose API doesn't answer is its trouble, not the image's:
+        # it is listed as not reached, and a later run fills it in.
         copy="$(aws ec2 describe-images --region "$to" --owners self --filters "Name=name,Values=$name" \
-            --query 'Images[0].ImageId' --output text 2>/dev/null)" || copy=""
+            --cli-connect-timeout 10 --query 'Images[0].ImageId' --output text 2>"$checks/$to.said")" || {
+            if grep -Eiq 'timed? ?out|could not connect|connection' "$checks/$to.said"; then
+                echo "$to: EC2 there did not answer" >&2
+                echo "not reached: EC2 in $to did not answer" >"$checks/$to"
+                copies+=("$to:none")
+            else
+                cat "$checks/$to.said" >&2
+                echo "FAILED: its images could not be listed" >"$checks/$to"
+                copies+=("$to:failed")
+            fi
+            continue
+        }
         if [ -z "$copy" ] || [ "$copy" = None ]; then
             copy="$(aws ec2 copy-image --region "$to" --source-region "$region" --source-image-id "$source" \
                 --name "$name" --description "$description" --copy-image-tags \
@@ -187,7 +201,7 @@ copy_image() {
     local pair
     for pair in "${copies[@]}"; do
         to="${pair%%:*}" copy="${pair#*:}"
-        [ "$copy" != failed ] || continue
+        case "$copy" in failed | none) continue ;; esac
         (
             export AWS_REGION="$to" AWS_DEFAULT_REGION="$to"
             # The waiter gives up after ten minutes; a copy across the world can take longer.
