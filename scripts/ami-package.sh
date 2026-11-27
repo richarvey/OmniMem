@@ -372,7 +372,10 @@ REMOTE
         -d "$initialize" | grep '"serverInfo"' >/dev/null || fail "MCP initialize over HTTPS"
     # The helper's own part, without asking Let's Encrypt for anything: the
     # settings it writes, and that it takes them out again.
-    on "$other" 'sudo sh -eu' <<'REMOTE' || fail "omnimem-https does not write the settings it should"
+    # Traced, so a failure says which line it was. Nothing here touches the token.
+    local said
+    said="$(on "$other" 'sudo sh -eux' 2>&1 <<'REMOTE'
+
 sed -i -e '/^MCP_TLS_/d' /etc/omnimem/omnimem.env
 OMNIMEM_NO_RESTART=1 omnimem-https image-test.example.com >/dev/null
 grep -qx 'MCP_ACME_DOMAIN=image-test.example.com' /etc/omnimem/omnimem.env
@@ -381,6 +384,7 @@ OMNIMEM_NO_RESTART=1 omnimem-https --off >/dev/null
 ! grep -q '^MCP_ACME_DOMAIN=' /etc/omnimem/omnimem.env
 grep -qx 'MCP_PORT=8765' /etc/omnimem/omnimem.env
 REMOTE
+    )" || fail "omnimem-https does not write the settings it should: $(printf %s "$said" | tail -n 4 | tr '\n' ' ')"
     echo "The image ($ami, $arch) gives each instance its own token, serves MCP with it, and can answer HTTPS on port 443"
 }
 
