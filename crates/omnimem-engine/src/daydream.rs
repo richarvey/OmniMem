@@ -787,7 +787,8 @@ pub fn detect(digests: &[TurnDigest], words: &Words, gate: &Scrubber) -> Vec<New
         }
         let fix = all[at + 1..].iter().find(|(_, _, later)| {
             later.worked()
-                && (later.input == call.input || (call.goal.is_some() && later.goal == call.goal))
+                && ((later.name == call.name && later.input == call.input)
+                    || (call.goal.is_some() && later.goal == call.goal))
         });
         let Some((fixed_at, _, _)) = fix else {
             if !unrecovered.iter().any(|(_, _, f)| *f == failure) {
@@ -857,6 +858,19 @@ pub fn detect(digests: &[TurnDigest], words: &Words, gate: &Scrubber) -> Vec<New
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reading_a_path_does_not_recover_a_failed_edit_of_it() {
+        let gate = crate::scrub_gate(&omnimem_store::Store::open_in_memory().unwrap()).unwrap();
+        for (next, kind, expected) in [("Read", "read", false), ("Edit", "edit", true)] {
+            let turns = serde_json::json!([
+                {"i":0, "r":"assistant", "c":[{"n":"Edit", "k":"edit", "h":"same-path", "s":"error","f":"failed-edit"}]},
+                {"i":1, "r":"assistant", "c":[{"n":next, "k":kind, "h":"same-path", "s":"ok"}]}
+            ]);
+            let signals = detect(&parse_digest(&turns.to_string()), &Words::default(), &gate);
+            assert_eq!(signals.iter().any(|s| s.detector == RECOVERY), expected);
+        }
+    }
 
     #[test]
     fn a_command_is_known_by_its_first_words() {
