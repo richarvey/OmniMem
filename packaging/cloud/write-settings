@@ -1,0 +1,35 @@
+#!/bin/sh
+# Called as the service user by omnimem-https. Rewrite only the keys given.
+set -eu
+[ "$(id -u)" != 0 ] || { echo "Run the settings writer as omnimem." >&2; exit 1; }
+file=$1
+shift
+new=$(mktemp "$file.XXXXXX")
+trap 'rm -f "$new"' EXIT
+awk '
+    BEGIN {
+        for (i = 1; i < ARGC - 1; i++) {
+            at = index(ARGV[i], "=")
+            key = substr(ARGV[i], 1, at - 1)
+            want[key] = substr(ARGV[i], at + 1)
+            order[i] = key
+            delete ARGV[i]
+        }
+    }
+    {
+        line = $0
+        sub(/^[[:space:]]*#?[[:space:]]*/, "", line)
+        sub(/^export[[:space:]]+/, "", line)
+        at = index(line, "=")
+        key = at ? substr(line, 1, at - 1) : ""
+        sub(/[[:space:]]+$/, "", key)
+        if (!(key in want)) { print; next }
+        if (!done[key]++) print (want[key] == "" ? "#" key "=" : key "=" want[key])
+    }
+    END {
+        for (i = 1; i < ARGC - 1; i++)
+            if (!(order[i] in done) && want[order[i]] != "")
+                print order[i] "=" want[order[i]]
+    }
+' "$@" "$file" >"$new"
+mv -T "$new" "$file"

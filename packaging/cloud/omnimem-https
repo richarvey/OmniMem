@@ -16,7 +16,8 @@
 # Let's Encrypt's subscriber agreement on your behalf.
 set -eu
 
-settings="${OMNIMEM_ENV_FILE:-/etc/omnimem/omnimem.env}"
+settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
+here="$(dirname "$(realpath "$0")")"
 imds="${OMNIMEM_IMDS:-http://169.254.169.254}"
 plain_port=8765
 
@@ -27,6 +28,7 @@ usage() {
 
 staging="" off="" name="" email=""
 for word in "$@"; do
+    case "$word" in *[[:space:]]*) usage ;; esac
     case "$word" in
         --staging) staging=1 ;;
         --off) off=1 ;;
@@ -40,11 +42,6 @@ if [ -n "$off" ]; then
 else
     [ -n "$name" ] || usage
 fi
-[ -w "$settings" ] || {
-    echo "Run it as root: sudo omnimem-https $*" >&2
-    exit 1
-}
-
 name="$(printf %s "$name" | tr 'A-Z' 'a-z')"
 if [ -z "$off" ]; then
     # A DNS name and nothing else: it goes into a settings file.
@@ -64,40 +61,12 @@ fi
 # line that sets or comments out NAME, or at the end. An empty value comments
 # the setting out.
 set_settings() {
-    new="$(mktemp "$settings.XXXXXX")"
-    awk -v pairs="$*" '
-        BEGIN {
-            count = split(pairs, list, " ")
-            for (i = 1; i <= count; i++) {
-                at = index(list[i], "=")
-                key = substr(list[i], 1, at - 1)
-                want[key] = substr(list[i], at + 1)
-                order[i] = key
-            }
-        }
-        {
-            line = $0
-            sub(/^[[:space:]]*#?[[:space:]]*/, "", line)
-            at = index(line, "=")
-            key = at ? substr(line, 1, at - 1) : ""
-            if (key in want) {
-                if (!(key in done)) {
-                    done[key] = 1
-                    print (want[key] == "" ? "#" key "=" : key "=" want[key])
-                }
-                next
-            }
-            print
-        }
-        END {
-            for (i = 1; i <= count; i++)
-                if (!(order[i] in done) && want[order[i]] != "")
-                    print order[i] "=" want[order[i]]
-        }
-    ' "$settings" >"$new"
-    chown --reference="$settings" "$new"
-    chmod --reference="$settings" "$new"
-    mv "$new" "$settings"
+    # systemctl needs root. No file in the service's settings directory does.
+    if [ "$(id -u)" = 0 ]; then
+        runuser -u omnimem -- /bin/sh "$here/write-settings" "$settings" "$@"
+    else
+        /bin/sh "$here/write-settings" "$settings" "$@"
+    fi
 }
 
 restart() {
@@ -105,9 +74,9 @@ restart() {
 }
 
 if [ -n "$off" ]; then
-    set_settings MCP_ACME_DOMAIN= MCP_ACME_EMAIL= MCP_ACME_DIRECTORY= "MCP_PORT=$plain_port"
+    set_settings MCP_ACME_DOMAIN= MCP_ACME_EMAIL= MCP_ACME_DIRECTORY= "MCP_PORT=$plain_port" MCP_HOST=127.0.0.1
     restart
-    echo "HTTPS is off: OmniMem answers plain HTTP on port $plain_port again."
+    echo "HTTPS is off: use the SSH tunnel to 127.0.0.1:$plain_port again."
     echo "The certificate is still in /var/lib/omnimem/acme, for next time."
     exit 0
 fi
@@ -129,7 +98,7 @@ fi
 
 directory=""
 [ -z "$staging" ] || directory=staging
-set_settings "MCP_ACME_DOMAIN=$name" "MCP_ACME_EMAIL=$email" "MCP_ACME_DIRECTORY=$directory" MCP_PORT=443
+set_settings "MCP_ACME_DOMAIN=$name" "MCP_ACME_EMAIL=$email" "MCP_ACME_DIRECTORY=$directory" MCP_PORT=443 MCP_HOST=0.0.0.0
 restart
 [ -z "${OMNIMEM_NO_RESTART:-}" ] || exit 0
 

@@ -24,10 +24,6 @@ variable "deb" {
   type = string
 }
 
-variable "cloud_dir" {
-  type = string
-}
-
 variable "region" {
   type = string
 }
@@ -83,15 +79,11 @@ build {
   sources = ["source.amazon-ebs.omnimem"]
 
   provisioner "shell" {
-    inline = ["mkdir -p /tmp/omnimem-ami/cloud"]
+    inline = ["mkdir -m 0700 /tmp/omnimem-ami"]
   }
   provisioner "file" {
     source      = var.deb
     destination = "/tmp/omnimem-ami/omnimem.deb"
-  }
-  provisioner "file" {
-    source      = "${var.cloud_dir}/"
-    destination = "/tmp/omnimem-ami/cloud"
   }
   provisioner "file" {
     source      = "${path.root}/provision.sh"

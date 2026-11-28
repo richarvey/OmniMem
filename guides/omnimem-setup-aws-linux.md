@@ -30,6 +30,8 @@ OmniMem's appetite is mostly the embedding model, a few hundred MB of RAM. A sma
 
 ### AMI
 
+If your account has the **prebuilt OmniMem AMI**, the service is already installed. Allow SSH from your IP and leave port 8765 closed. Sign in as `admin` with the launch key and run `sudo omnimem-info`: it prints a tunnel command for your own machine and a loopback MCP address. Leave the tunnel open while the client runs. For a direct HTTPS connection, point a DNS name at the instance, allow port 443 from anywhere, then run `sudo omnimem-https your.example.com` and `sudo omnimem-info` again. Upgrading an older instance keeps its configured bind address; you can close inbound port 8765 and use the tunnel there too.
+
 **Ubuntu 24.04 LTS** or **Debian 12**. Pick the arm64 AMI for Graviton. (Amazon Linux works too, with the `.rpm`.)
 
 ### Storage
@@ -83,7 +85,7 @@ You now have:
 ## Step 3: Configure it
 
 ```bash
-sudo nano /etc/omnimem/omnimem.env
+sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
 
 Generate an access token and add it:

@@ -97,7 +97,7 @@ You now have:
 ## Step 4: Configure it
 
 ```bash
-sudo nano /etc/omnimem/omnimem.env
+sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
 
 Generate an access token and add it, plus your Anthropic key if you have one:

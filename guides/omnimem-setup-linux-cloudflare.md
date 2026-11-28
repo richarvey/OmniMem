@@ -157,7 +157,7 @@ Run that on the machine. Then, on the tunnel's **Public Hostname** tab, add `mcp
 ## Step 4: Configure OmniMem
 
 ```bash
-sudo nano /etc/omnimem/omnimem.env
+sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
 
 ### OAuth, for claude.ai

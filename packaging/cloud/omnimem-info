@@ -5,33 +5,39 @@
 #   sudo omnimem-info
 set -eu
 
-settings="${OMNIMEM_ENV_FILE:-/etc/omnimem/omnimem.env}"
-run="${OMNIMEM_RUN_DIR:-/run/omnimem}"
+# Read service-owned settings and run the version command as the service.
+if [ "$(id -u)" = 0 ]; then exec runuser -u omnimem -- "$0" "$@"; fi
+settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
 [ -r "$settings" ] || {
     echo "Run it as root: sudo omnimem-info" >&2
     exit 1
 }
-setting() {
-    sed -n "s/^[[:space:]]*$1=//p" "$settings" | tail -n 1 |
-        sed -e 's/[[:space:]]#.*$//' -e 's/^"\(.*\)"$/\1/' -e 's/[[:space:]]*$//'
-}
+here="$(dirname "$(realpath "$0")")"
+setting() { awk -v key="$1" -f "$here/read-setting.awk" "$settings"; }
 token="$(setting MCP_AUTH_TOKEN)"
 port="$(setting MCP_PORT)"
 port="${port:-8765}"
+case "$port" in *[!0-9]*) echo "Invalid MCP_PORT in $settings." >&2; exit 1 ;; esac
 public="$(setting MCP_PUBLIC_URL | cut -d, -f1)"
 # The name OmniMem fetches its own certificate for (sudo omnimem-https).
 secure="$(setting MCP_ACME_DOMAIN | cut -d, -f1)"
-if [ -n "$public" ]; then
-    url="${public%/}/mcp"
-elif [ -n "$secure" ]; then
-    # Let's Encrypt reached it on port 443 of the name, so clients can.
-    url="https://$secure/mcp"
-else
-    # The first address the metadata service gave at boot: the public name
-    # when the instance has one, else its private one.
-    host="$(sed -n 's/^MCP_ALLOWED_HOSTS=//p' "$run/instance.env" 2>/dev/null | cut -d, -f1)"
-    url="http://${host:-<this instance's address>}:$port/mcp"
-fi
+case "$public" in
+    https://?*) url="${public%/}/mcp" ;;
+    *)
+        if [ -n "$secure" ]; then
+            url="https://$secure/mcp"
+        elif [ -n "$(setting MCP_TLS_CERT)" ]; then
+            echo "Set MCP_PUBLIC_URL to the HTTPS address on your certificate to get a client command."
+            exit 1
+        else
+            url="http://127.0.0.1:$port/mcp"
+            echo "On your own machine, open this SSH tunnel and leave it running."
+            echo "Replace INSTANCE with the address you used to sign in (use the same SSH key):"
+            echo "  ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:$port:127.0.0.1:$port admin@INSTANCE"
+        fi
+        ;;
+esac
+shell_arg() { printf "'"; printf '%s' "$1" | sed "s/'/'\\\\''/g"; printf "'"; }
 
 echo "$(omnimem --version 2>/dev/null || echo OmniMem)"
 echo
@@ -40,7 +46,8 @@ if [ -n "$token" ]; then
     echo "Token:        $token"
     echo
     echo "Claude Code:"
-    echo "  claude mcp add --transport http omnimem $url --header \"Authorization: Bearer $token\""
+    printf '  claude mcp add --transport http omnimem %s --header %s\n' \
+        "$(shell_arg "$url")" "$(shell_arg "Authorization: Bearer $token")"
 else
     echo "Token:        none set (MCP_AUTH_TOKEN in $settings)"
 fi
@@ -59,15 +66,13 @@ port open to everyone in the security group. To turn it off:
 Settings panel: sudo -u omnimem omnimem admin-link, and open the link it
 prints.
 EOT
-else
+elif [ "${url#http://}" != "$url" ]; then
     cat <<EOT
-The token travels unencrypted until OmniMem has HTTPS, so keep port $port
-in the security group to your own address or your VPC. For HTTPS, point a
-DNS name at this instance, let port 443 in from anywhere, and:
+Keep port $port closed in the security group. For direct HTTPS, point a DNS
+name at this instance, let port 443 in from anywhere, and:
   sudo omnimem-https omnimem.example.com you@example.com
 
-Settings panel, from your own machine:
-  ssh -L $port:127.0.0.1:$port <this instance>
-  sudo -u omnimem omnimem admin-link      (on the instance; open the link it prints)
+Settings panel: open the SSH tunnel above, then
+run sudo -u omnimem omnimem admin-link on the instance and open the link.
 EOT
 fi

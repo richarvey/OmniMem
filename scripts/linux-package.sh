@@ -58,6 +58,7 @@ Package: omnimem
 Version: $pkgver
 Architecture: $arch
 Maintainer: Ric Harvey <ric@squarecows.com>
+Pre-Depends: passwd, util-linux, coreutils
 Depends: libc6 (>= 2.38), libgcc-s1, ca-certificates
 Section: net
 Priority: optional
@@ -67,8 +68,7 @@ Description: self-hosted semantic memory for AI agents
  /etc/omnimem/omnimem.env. Memories, feeds and backups live in
  /var/lib/omnimem.
 EOF
-    echo /etc/omnimem/omnimem.env >"$deb/DEBIAN/conffiles"
-    for script in postinst prerm postrm; do
+    for script in preinst postinst prerm postrm; do
         install -m 0755 "/work/packaging/linux/$script.sh" "$deb/DEBIAN/$script"
     done
     dpkg-deb --root-owner-group --build "$deb" "/dist/omnimem_${pkgver}_${arch}.deb" >/dev/null
@@ -86,6 +86,9 @@ AutoReqProv: no
 Requires: glibc >= 2.38
 # TLS (the model download, Claude, feeds) checks against the system's CAs.
 Requires: ca-certificates
+# su/runuser for installation and the cloud helpers; useradd in preinstall.
+Requires(pre): util-linux, shadow-utils, coreutils
+Requires: util-linux
 
 %description
 OmniMem's MCP server, run as the omnimem systemd service and configured by
@@ -98,11 +101,17 @@ cp -a $pack/server/. %{buildroot}/
 %files
 /usr/bin/omnimem
 /usr/lib/systemd/system/omnimem.service
-%dir /etc/omnimem
-%config(noreplace) %attr(0640, root, root) /etc/omnimem/omnimem.env
+/usr/lib/omnimem
+/usr/share/omnimem
 /usr/share/doc/omnimem/copyright
 
-%post
+%pre
+set -- install
+$(sed 's/%/%%/g' /work/packaging/linux/preinst.sh)
+
+# After the previous version has retired its conffile.
+%posttrans
+set -- configure
 $(cat /work/packaging/linux/postinst.sh)
 
 %preun
@@ -124,6 +133,25 @@ EOF
     requires="$(rpm -qp --dbpath "$top/db" --requires "/dist/omnimem-$pkgver-1.$rpmarch.rpm")"
     printf '%s\n' "$requires" | grep -q 'glibc >= 2.38'
     printf '%s\n' "$requires" | grep -qx ca-certificates
+    # A minimal previous package for the upgrade smoke test. rpm erases
+    # obsolete config files after the new package's %post, unlike dpkg.
+    cat >"$top/SPECS/legacy.spec" <<'EOF'
+Name: omnimem
+Version: 1
+Release: 1
+Summary: Upgrade fixture
+License: MIT
+BuildArch: noarch
+%description
+Previous settings file layout.
+%install
+mkdir -p %{buildroot}/etc/omnimem
+echo MCP_PORT=8765 >%{buildroot}/etc/omnimem/omnimem.env
+%files
+%dir /etc/omnimem
+%config(noreplace) %attr(0640,root,root) /etc/omnimem/omnimem.env
+EOF
+    rpmbuild -bb --quiet --nodeps --define "_topdir $top" --define "_dbpath $top/db" "$top/SPECS/legacy.spec"
     exit 0
 fi
 
@@ -178,11 +206,14 @@ echo "The headless binary runs on Ubuntu 24.04 (glibc 2.39)"
 # The server's file tree, as both packages install it.
 server="$cache/package/server"
 rm -rf "$server"
-mkdir -p "$server/usr/bin" "$server/usr/lib/systemd/system" "$server/etc/omnimem" \
+mkdir -p "$server/usr/bin" "$server/usr/lib/systemd/system" "$server/usr/share/omnimem" \
+    "$server/usr/lib/omnimem/cloud" \
     "$server/usr/share/doc/omnimem"
 install -m 0755 "$headless" "$server/usr/bin/omnimem"
 install -m 0644 "$repo/packaging/linux/omnimem.service" "$server/usr/lib/systemd/system/"
-install -m 0640 "$repo/packaging/linux/omnimem.env" "$server/etc/omnimem/"
+install -m 0644 "$repo/packaging/linux/omnimem.env" "$server/usr/share/omnimem/"
+install -m 0644 "$repo/packaging/linux/setup-settings.sh" "$server/usr/lib/omnimem/setup-settings"
+cp -R "$repo/packaging/cloud/." "$server/usr/lib/omnimem/cloud/"
 install -m 0644 "$repo/LICENSE" "$server/usr/share/doc/omnimem/copyright"
 rm -f "$dist"/omnimem_*.deb "$dist"/omnimem-*.rpm
 extra=()
@@ -193,19 +224,38 @@ rpm="omnimem-$pkgver-1.$rpmarch.rpm"
 # The .deb's scripts, for real: installed the way the docs say (apt, which
 # brings in ca-certificates, absent from a slim image), used and removed on
 # Debian 13.
-docker run --rm --volume "$dist/$deb:/tmp/omnimem.deb:ro" debian:13-slim sh -euc '
+docker run --rm --volume "$dist/$deb:/tmp/omnimem.deb:ro" --volume "$repo:/work:ro" debian:13-slim sh -euc '
+    # Earlier packages shipped a conffile which a panel save could replace
+    # with one owned by omnimem. Exercise the actual dpkg transition.
+    useradd --system --user-group --home-dir /var/lib/omnimem --no-create-home omnimem
+    mkdir -p /tmp/legacy/DEBIAN /tmp/legacy/etc/omnimem
+    printf "Package: omnimem\nVersion: 1\nArchitecture: all\nMaintainer: Test <fixture@example.org>\nDescription: upgrade fixture\n" >/tmp/legacy/DEBIAN/control
+    echo /etc/omnimem/omnimem.env >/tmp/legacy/DEBIAN/conffiles
+    echo MCP_PORT=8765 >/tmp/legacy/etc/omnimem/omnimem.env
+    dpkg-deb --build /tmp/legacy /tmp/legacy.deb >/dev/null
+    dpkg -i /tmp/legacy.deb >/dev/null
+    chown root:omnimem /etc/omnimem
+    chmod 0770 /etc/omnimem
+    su -s /bin/sh omnimem -c "umask 077; echo MCP_PORT=9090 >/etc/omnimem/panel && mv /etc/omnimem/panel /etc/omnimem/omnimem.env"
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /tmp/omnimem.deb >/dev/null
     test -s /etc/ssl/certs/ca-certificates.crt
     id omnimem >/dev/null
-    test "$(stat -c %a:%U:%G /etc/omnimem/omnimem.env)" = 640:root:omnimem
-    test "$(stat -c %a:%U:%G /etc/omnimem)" = 770:root:omnimem
-    # The settings panel saves the file the way configuration.rs does: a new
-    # copy beside it, renamed into place, as the service'"'"'s user.
-    su -s /bin/sh omnimem -c "cp /etc/omnimem/omnimem.env /etc/omnimem/omnimem.env.partial && mv /etc/omnimem/omnimem.env.partial /etc/omnimem/omnimem.env"
-    grep -q "^ReadWritePaths=.*/etc/omnimem" /usr/lib/systemd/system/omnimem.service
+    file=/var/lib/omnimem/settings/omnimem.env
+    grep -qx MCP_PORT=9090 "$file"
+    grep -qx HF_HOME=/var/lib/omnimem/huggingface "$file"
+    test "$(readlink /etc/omnimem/omnimem.env)" = "$file"
+    test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
+    test "$(stat -c %a:%U:%G /etc/omnimem)" = 750:root:omnimem
+    su -s /bin/sh omnimem -c "test ! -w /etc/omnimem && test ! -w /usr/share/omnimem/omnimem.env"
+    su -s /bin/sh omnimem -c "umask 077; cp $file $file.partial && echo OMNIMEM_LOG=debug >>$file.partial && mv $file.partial $file"
+    dpkg -i /tmp/omnimem.deb >/dev/null
+    grep -qx OMNIMEM_LOG=debug "$file"
+    test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
+    grep -qx "ReadWritePaths=/var/lib/omnimem" /usr/lib/systemd/system/omnimem.service
     test "$(stat -c %U /var/lib/omnimem)" = omnimem
     su -s /bin/sh omnimem -c "omnimem --help" >/dev/null
+    su -s /bin/sh omnimem -c "bash /work/scripts/cloud-package-check.sh"
     # Commands read the settings file and find the service'"'"'s database
     # through it, refusing to start an empty one anywhere else.
     su -s /bin/sh omnimem -c "omnimem stats" 2>&1 | grep -q "/var/lib/omnimem/omnimem.db (from OMNIMEM_DB in /etc/omnimem/omnimem.env)"
@@ -215,6 +265,24 @@ docker run --rm --volume "$dist/$deb:/tmp/omnimem.deb:ro" debian:13-slim sh -euc
 '
 echo "The .deb installs, runs as the omnimem user and removes cleanly on Debian 13"
 
+docker run --rm --volume "$dist/$rpm:/tmp/omnimem.rpm:ro" \
+    --volume "$cache/package/rpm/RPMS/noarch/omnimem-1-1.noarch.rpm:/tmp/legacy.rpm:ro" fedora:43 sh -euc '
+    dnf -qy install /tmp/legacy.rpm shadow-utils util-linux
+    useradd --system --user-group --home-dir /var/lib/omnimem --no-create-home omnimem
+    chown root:omnimem /etc/omnimem
+    chmod 0770 /etc/omnimem
+    su -s /bin/sh omnimem -c "umask 077; echo MCP_PORT=9090 >/etc/omnimem/panel && mv /etc/omnimem/panel /etc/omnimem/omnimem.env"
+    dnf -qy install /tmp/omnimem.rpm
+    file=/var/lib/omnimem/settings/omnimem.env
+    grep -qx MCP_PORT=9090 "$file"
+    test "$(readlink /etc/omnimem/omnimem.env)" = "$file"
+    su -s /bin/sh omnimem -c "echo OMNIMEM_LOG=debug >>$file"
+    rpm -U --replacepkgs /tmp/omnimem.rpm
+    grep -qx OMNIMEM_LOG=debug /etc/omnimem/omnimem.env
+    test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
+    su -s /bin/sh omnimem -c "test ! -w /etc/omnimem"
+'
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -223,10 +291,23 @@ bundle="omnimem-$version-linux-$arch"
 mkdir "$work/$bundle"
 cp "$headless" "$work/$bundle/omnimem"
 cp "$repo/LICENSE" "$repo/packaging/linux/omnimem.service" "$repo/packaging/linux/omnimem.env" \
+    "$repo/packaging/linux/preinst.sh" "$repo/packaging/linux/setup-settings.sh" \
     "$work/$bundle/"
 install -m 0755 "$repo/packaging/linux/install.sh" "$work/$bundle/install.sh"
 # Run on a Mac, tar would add ._ files and extended attributes otherwise.
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$dist/$bundle.tar.gz" -C "$work" "$bundle"
+docker run --rm --volume "$dist/$bundle.tar.gz:/bundle.tar.gz:ro" debian:13-slim sh -euc '
+    tar -xf /bundle.tar.gz -C /tmp
+    cd /tmp/omnimem-*-linux-*
+    ./install.sh
+    file=/var/lib/omnimem/settings/omnimem.env
+    su -s /bin/sh omnimem -c "echo OMNIMEM_LOG=debug >>$file"
+    ./install.sh
+    grep -qx OMNIMEM_LOG=debug "$file"
+    test "$(readlink /etc/omnimem/omnimem.env)" = "$file"
+    test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
+    su -s /bin/sh omnimem -c "test ! -w /etc/omnimem"
+'
 
 # The tray app: the binary and the licence, as the macOS tarball has them.
 desktop_bundle="omnimem-desktop-$version-linux-$arch"

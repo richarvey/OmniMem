@@ -1,0 +1,12 @@
+#!/bin/sh
+# Called by Packer on a new AMI, and by the package on an existing one.
+# All sources and destinations are administrator-owned.
+set -eu
+here=/usr/lib/omnimem/cloud
+install -d /etc/systemd/system/omnimem.service.d
+ln -sfT "$here/instance-setup" /usr/lib/omnimem/instance-setup
+ln -sfT "$here/omnimem-info" /usr/bin/omnimem-info
+ln -sfT "$here/omnimem-https" /usr/bin/omnimem-https
+install -m 0755 "$here/motd" /etc/update-motd.d/60-omnimem
+install -m 0644 "$here/omnimem-instance.service" /etc/systemd/system/omnimem-instance.service
+install -m 0644 "$here/omnimem.service.d-cloud.conf" /etc/systemd/system/omnimem.service.d/cloud.conf

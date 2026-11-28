@@ -9,6 +9,11 @@ Before=omnimem.service
 
 [Service]
 Type=oneshot
+User=omnimem
+Group=omnimem
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/omnimem
 RemainAfterExit=yes
 ExecStart=/usr/lib/omnimem/instance-setup
 

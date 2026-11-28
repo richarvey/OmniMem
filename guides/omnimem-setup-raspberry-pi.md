@@ -39,7 +39,7 @@ It's the headless build: no desktop libraries and no tray icon. You configure it
 Open the environment file:
 
 ```bash
-sudo nano /etc/omnimem/omnimem.env
+sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
 
 By default OmniMem only listens on `127.0.0.1`, which is no good if your laptop is the thing connecting. To use it from other machines on your network, listen on everything and set an access token:

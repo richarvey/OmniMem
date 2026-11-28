@@ -18,7 +18,7 @@
 # The test launches one instance from the image, behind a security group
 # that lets in this machine's address and the group's own VPC, and checks what the image
 # promises: a token of its own made on first boot and printed nowhere, MCP
-# refused without it and answered with it at the instance's public address,
+# refused without it and answered with it over SSH to the loopback listener,
 # no key but the launch key, and the embedding model already there. A second
 # instance checks its token differs, then answers HTTPS on port 443 with a
 # certificate made on the spot. Then it removes everything it made.
@@ -29,9 +29,8 @@
 # dist/aws/images-<arch>.txt, a region and its image a line. A region that
 # already has an image of that name is not copied to again. A copy is the
 # same disk, so each one gets the short check and not the whole test: one
-# instance, with no key to sign in with, has to start, answer /healthz at
-# its public address (which it only does once first boot has made a token)
-# and refuse MCP without it. A region with no default VPC is checked only if
+# instance, with no key or inbound ports, checks its own loopback /healthz
+# and refusal of MCP without a token from cloud-init. A region with no default VPC is checked only if
 # $OMNIMEM_AMI_SUBNETS names a public subnet for it, as region=subnet pairs
 # with spaces between; otherwise the copy is made and the list says it was
 # not started there. A region whose EC2 API doesn't answer at all is listed as
@@ -125,39 +124,42 @@ boots() (
     trap cleanup EXIT
     sg="$(aws ec2 create-security-group --group-name "$tag" --vpc-id "$vpc" \
         --description "OmniMem image check, removed when it ends" --query GroupId --output text)"
-    let_in "$sg" 8765
+    # There is no public HTTP listener to test. cloud-init reports just a
+    # success marker on the serial console, never a response body or token.
+    probe='#!/bin/sh
+for i in $(seq 1 60); do
+    if [ "$(curl -fsS -m 3 http://127.0.0.1:8765/healthz 2>/dev/null)" = '\''{"status": "ok"}'\'' ] &&
+       [ "$(curl -s -m 3 -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:8765/mcp)" = 401 ]; then
+        echo "OmniMem loopback check passed" >/dev/console
+        exit 0
+    fi
+    sleep 3
+done
+exit 1'
     id="$(aws ec2 run-instances --image-id "$ami" --instance-type "$(instance_type "$ami")" \
+        --user-data "$probe" \
         --network-interfaces "DeviceIndex=0,SubnetId=$net,AssociatePublicIpAddress=true,Groups=$sg" \
         --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$tag}]" \
         --query 'Instances[0].InstanceId' --output text)"
     aws ec2 wait instance-running --instance-ids "$id"
-    # The public name, or the address in a VPC that gives no names: a
-    # machine with IPv6 only reaches a name through DNS64, never an address.
-    host="$(aws ec2 describe-instances --instance-ids "$id" --output text \
-        --query 'Reservations[0].Instances[0].[PublicDnsName,PublicIpAddress]' |
-        tr '\t' '\n' | grep -v -e '^$' -e '^None$' | head -n 1)"
     for _ in $(seq 1 60); do
-        [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] && break
+        if aws ec2 get-console-output --instance-id "$id" --latest --query Output --output text |
+            grep -F 'OmniMem loopback check passed' >/dev/null; then
+            exit 0
+        fi
         sleep 5
     done
-    [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] || {
-        echo "$ami in $here started and never answered /healthz" >&2
-        exit 1
-    }
-    status="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -X POST "http://$host:8765/mcp")"
-    [ "$status" = 401 ] || {
-        echo "$ami in $here answered /mcp without a token with $status" >&2
-        exit 1
-    }
+    echo "$ami in $here did not report a successful loopback check" >&2
+    exit 1
 )
 
 copy_image() {
-    local source="$1" name arch description regions out copies=() checks
-    read -r arch name < <(aws ec2 describe-images --image-ids "$source" \
-        --query 'Images[0].[Architecture,Name]' --output text)
+    local source="$1" name arch state description regions out copies=() checks
+    read -r arch name state < <(aws ec2 describe-images --image-ids "$source" \
+        --query 'Images[0].[Architecture,Name,State]' --output text)
     description="$(aws ec2 describe-images --image-ids "$source" --query 'Images[0].Description' --output text)"
-    [ -n "$name" ] && [ "$name" != None ] || {
-        echo "no image $source in $region" >&2
+    [ -n "$name" ] && [ "$state" = available ] || {
+        echo "no available image $source in $region" >&2
         exit 1
     }
     case "$arch" in x86_64) arch=amd64 ;; esac
@@ -178,12 +180,12 @@ copy_image() {
             --cli-connect-timeout 10 --query 'Images[0].ImageId' --output text 2>"$checks/$to.said")" || {
             if grep -Eiq 'timed? ?out|could not connect|connection' "$checks/$to.said"; then
                 echo "$to: EC2 there did not answer" >&2
-                echo "not reached: EC2 in $to did not answer" >"$checks/$to"
+                echo "not-reached EC2 did not answer" >"$checks/$to"
                 copies+=("$to:none")
             else
                 cat "$checks/$to.said" >&2
-                echo "FAILED: its images could not be listed" >"$checks/$to"
-                copies+=("$to:failed")
+                echo "failed images could not be listed" >"$checks/$to"
+                copies+=("$to:none")
             fi
             continue
         }
@@ -192,7 +194,8 @@ copy_image() {
                 --name "$name" --description "$description" --copy-image-tags \
                 --query ImageId --output text)" || {
                 echo "$to: the copy could not be started" >&2
-                copies+=("$to:failed")
+                echo "failed copy could not be started" >"$checks/$to"
+                copies+=("$to:none")
                 continue
             }
         fi
@@ -201,9 +204,9 @@ copy_image() {
 
     # Every region copies at once, and each is checked as soon as it is ready.
     local pair
-    for pair in "${copies[@]}"; do
+    for pair in ${copies[@]+"${copies[@]}"}; do
         to="${pair%%:*}" copy="${pair#*:}"
-        case "$copy" in failed | none) continue ;; esac
+        [ "$copy" != none ] || continue
         (
             export AWS_REGION="$to" AWS_DEFAULT_REGION="$to"
             # The waiter gives up after ten minutes; a copy across the world can take longer.
@@ -211,32 +214,37 @@ copy_image() {
                 aws ec2 wait image-available --image-ids "$copy" 2>/dev/null && break
             done
             [ "$(aws ec2 describe-images --image-ids "$copy" --query 'Images[0].State' --output text)" = available ] || {
-                echo "the copy never became available" >"$checks/$to"
-                exit 0
+                echo "failed copy did not reach available" >"$checks/$to"
+                exit 1
             }
             set +e
-            said="$(boots "$copy" 2>&1)"
+            said="$(set -e; boots "$copy" 2>&1)"
             case $? in
-                0) echo ok >"$checks/$to" ;;
-                3) echo "not started: ${said##*$'\n'}" >"$checks/$to" ;;
-                *) echo "FAILED: ${said##*$'\n'}" >"$checks/$to" ;;
+                0) echo boot-tested >"$checks/$to" ;;
+                3) echo "not-started ${said##*$'\n'}" >"$checks/$to" ;;
+                *) echo "failed boot check: ${said##*$'\n'}" >"$checks/$to" ;;
             esac
         ) &
     done
     wait
 
-    local failed=0 said
+    local failed=0 available=1 said
     {
         echo "$region $source built"
-        for pair in "${copies[@]}"; do
+        for pair in ${copies[@]+"${copies[@]}"}; do
             to="${pair%%:*}" copy="${pair#*:}"
-            said="$(cat "$checks/$to" 2>/dev/null || echo "FAILED: the copy could not be started")"
+            said="$(cat "$checks/$to" 2>/dev/null || echo "failed no check result")"
+            case "${said%% *}" in
+                boot-tested | not-started) available=$((available + 1)) ;;
+                not-reached) ;;
+                *) failed=1 ;;
+            esac
             echo "$to $copy $said"
         done
-    } | tee "$out/images-$arch.txt"
+    } >"$checks/manifest"
+    tee "$out/images-$arch.txt" <"$checks/manifest"
     rm -rf "$checks"
-    ! grep -q FAILED "$out/images-$arch.txt" || failed=1
-    echo "$name is in $(grep -c ' ami-' "$out/images-$arch.txt") regions: $out/images-$arch.txt"
+    echo "$name is in $available regions: $out/images-$arch.txt"
     return "$failed"
 }
 
@@ -277,7 +285,7 @@ test_image() {
         --description "OmniMem image test, removed when it ends" --query GroupId --output text)"
     net+=("$sg")
     [ -z "$subnet" ] || net=(--network-interfaces "DeviceIndex=0,SubnetId=$subnet,AssociatePublicIpAddress=true,Groups=$sg")
-    let_in "$sg" 22 443 8765
+    let_in "$sg" 22 443
 
     launch() {
         aws ec2 run-instances --image-id "$ami" --instance-type "$type" --key-name "$tag" \
@@ -294,7 +302,7 @@ test_image() {
     on() {
         local host="$1" options
         shift
-        options=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+        options=(-i "$key" -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=$work/known_hosts"
             -o LogLevel=ERROR -o ConnectTimeout=8 -o ServerAliveInterval=15
             -o ControlMaster=auto -o "ControlPath=/tmp/omnimem-ami-$$-%C" -o ControlPersist=300)
         for _ in 1 2 3; do
@@ -312,7 +320,7 @@ test_image() {
     token_of() {
         local host="$1" token=""
         for _ in $(seq 1 60); do
-            token="$(on "$host" "sudo sed -n 's/^MCP_AUTH_TOKEN=//p' /etc/omnimem/omnimem.env" 2>/dev/null)" && [ -n "$token" ] && break
+            token="$(on "$host" "sudo -u omnimem sed -n 's/^MCP_AUTH_TOKEN=//p' /etc/omnimem/omnimem.env" 2>/dev/null)" && [ -n "$token" ] && break
             sleep 5
         done
         printf %s "$token"
@@ -333,18 +341,22 @@ test_image() {
     [ "$token" != "$second" ] || fail "two instances have the same token"
 
     for _ in $(seq 1 40); do
-        [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] && break
+        [ "$(on "$host" curl -s -m 5 http://127.0.0.1:8765/healthz)" = '{"status": "ok"}' ] && break
         sleep 3
     done
-    [ "$(curl -s -m 5 "http://$host:8765/healthz")" = '{"status": "ok"}' ] ||
-        fail "/healthz at the public address: $(on "$host" 'sudo journalctl -u omnimem -n 20 --no-pager' 2>&1 | tail -n 20)"
+    [ "$(on "$host" curl -s -m 5 http://127.0.0.1:8765/healthz)" = '{"status": "ok"}' ] ||
+        fail "/healthz on loopback"
     local status reply initialize
-    status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://$host:8765/mcp")"
+    status="$(on "$host" "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8765/mcp")"
     [ "$status" = 401 ] || fail "/mcp without the token answered $status"
     initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"image-test","version":"1"}}}'
-    reply="$(curl -sf -X POST "http://$host:8765/mcp" -H "Authorization: Bearer $token" \
-        -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-        -d "$initialize")" || fail "MCP initialize with the token"
+    reply="$(on "$host" "sudo -u omnimem sh -s" <<'REMOTE'
+token=$(sed -n 's/^MCP_AUTH_TOKEN=//p' /etc/omnimem/omnimem.env)
+printf 'Authorization: Bearer %s\n' "$token" | curl -sf http://127.0.0.1:8765/mcp -H @- \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"image-test","version":"1"}}}'
+REMOTE
+    )" || fail "MCP initialize over SSH"
     printf %s "$reply" | grep -q '"serverInfo"' || fail "MCP initialize answered: $reply"
 
     [ "$(on "$host" omnimem --version)" = "omnimem $version" ] || fail "wrong version"
@@ -356,8 +368,8 @@ test_image() {
     local info
     info="$(on "$host" "sudo omnimem-info")" || fail "omnimem-info could not be run"
     case "$info" in
-        *"http://$host:8765/mcp"*) ;;
-        *) fail "omnimem-info doesn't give the public address, http://$host:8765/mcp: $(printf %s "$info" | grep -v "$token" | grep -i 'http' | head -n 3)" ;;
+        *"ExitOnForwardFailure=yes -N -L 127.0.0.1:8765:127.0.0.1:8765"*"http://127.0.0.1:8765/mcp"*) ;;
+        *) fail "omnimem-info doesn't give the SSH tunnel and loopback endpoint" ;;
     esac
     # The token must not be in anything readable without signing in.
     aws ec2 get-console-output --instance-id "${ids[0]}" --latest --query Output --output text 2>/dev/null |
@@ -376,13 +388,15 @@ test_image() {
         sleep 3
     done
     on "$other" 'sudo sh -eu' <<'REMOTE' || fail "setting up HTTPS on the second instance"
-install -d -o omnimem -g omnimem -m 700 /etc/omnimem/tls
+install -d -o root -g omnimem -m 0750 /etc/omnimem/image-test-tls
+cd /etc/omnimem/image-test-tls
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-    -subj /CN=image-test -keyout /etc/omnimem/tls/key.pem -out /etc/omnimem/tls/cert.pem 2>/dev/null
-chown omnimem:omnimem /etc/omnimem/tls/key.pem /etc/omnimem/tls/cert.pem
-chmod 600 /etc/omnimem/tls/key.pem
-sed -i '/^MCP_PORT=/d' /etc/omnimem/omnimem.env
-printf 'MCP_PORT=443\nMCP_TLS_CERT=/etc/omnimem/tls/cert.pem\nMCP_TLS_KEY=/etc/omnimem/tls/key.pem\n' >>/etc/omnimem/omnimem.env
+    -subj /CN=image-test -addext subjectAltName=DNS:image-test -keyout key.pem -out cert.pem 2>/dev/null
+chgrp omnimem key.pem
+chmod 0640 key.pem
+runuser -u omnimem -- sh /usr/lib/omnimem/cloud/write-settings /var/lib/omnimem/settings/omnimem.env \
+    MCP_PORT=443 MCP_HOST=0.0.0.0 MCP_ALLOWED_HOSTS=image-test \
+    MCP_TLS_CERT=/etc/omnimem/image-test-tls/cert.pem MCP_TLS_KEY=/etc/omnimem/image-test-tls/key.pem
 systemctl restart omnimem
 REMOTE
     for _ in $(seq 1 20); do
@@ -393,7 +407,9 @@ REMOTE
         fail "HTTPS on port 443: $(on "$other" 'sudo journalctl -u omnimem -n 20 --no-pager' 2>&1 | tail -n 20)"
     status="$(curl -sk -o /dev/null -w '%{http_code}' -X POST "https://$other/mcp")"
     [ "$status" = 401 ] || fail "/mcp over HTTPS without the token answered $status"
-    curl -sk -m 5 -X POST "https://$other/mcp" -H "Authorization: Bearer $second" \
+    on "$other" "sudo cat /etc/omnimem/image-test-tls/cert.pem" >"$work/cert.pem"
+    curl -sf --cacert "$work/cert.pem" --connect-to "image-test:443:$other:443" \
+        -m 5 -X POST "https://image-test/mcp" -H "Authorization: Bearer $second" \
         -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
         -d "$initialize" | grep '"serverInfo"' >/dev/null || fail "MCP initialize over HTTPS"
     # The helper's own part, without asking Let's Encrypt for anything: the
@@ -402,7 +418,7 @@ REMOTE
     local said
     said="$(on "$other" 'sudo sh -eux' 2>&1 <<'REMOTE'
 
-sed -i -e '/^MCP_TLS_/d' /etc/omnimem/omnimem.env
+runuser -u omnimem -- sh /usr/lib/omnimem/cloud/write-settings /var/lib/omnimem/settings/omnimem.env MCP_TLS_CERT= MCP_TLS_KEY=
 OMNIMEM_NO_RESTART=1 omnimem-https image-test.example.com >/dev/null
 grep -qx 'MCP_ACME_DOMAIN=image-test.example.com' /etc/omnimem/omnimem.env
 grep -qx 'MCP_PORT=443' /etc/omnimem/omnimem.env
@@ -457,7 +473,7 @@ packer() {
 packer init /packaging/aws/omnimem.pkr.hcl >/dev/null
 packer build -color=false -machine-readable \
     -var "version=$version" -var "arch=$arch" -var "region=$region" \
-    -var deb=/omnimem.deb -var cloud_dir=/packaging/cloud -var "subnet=$subnet" \
+    -var deb=/omnimem.deb -var "subnet=$subnet" \
     /packaging/aws/omnimem.pkr.hcl | tee "$out/packer-$arch.log" |
     awk -F, '$3 == "ui" { gsub(/%!\(PACKER_COMMA\)/, ",", $5); print $5 }' | tail -n +1
 ami="$(awk -F, '$3 == "artifact" && $5 == "id" { split($6, a, ":"); print a[2] }' "$out/packer-$arch.log" | tail -n 1)"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run as root on the instance Packer builds the image from, with the .deb and
-# packaging/cloud in /tmp/omnimem-ami. It ends by removing everything that
+# its helper scripts in /tmp/omnimem-ami. It ends by removing everything that
 # must differ between two instances of the image: the database, any token,
 # SSH host keys and sign-in keys, the machine id and the logs.
 set -eu
@@ -26,19 +26,13 @@ sudo -u omnimem omnimem embed "warm the cache" >/dev/null
 }
 # Everything else the service made belongs to one instance: the database
 # holds its keys and sign-in sessions.
-find /var/lib/omnimem -mindepth 1 -maxdepth 1 ! -name huggingface -exec rm -rf {} +
+sudo -u omnimem find /var/lib/omnimem -mindepth 1 -maxdepth 1 ! -name huggingface ! -name settings -exec rm -rf {} +
 
-install -d /usr/lib/omnimem /etc/systemd/system/omnimem.service.d
-install -m 0755 "$here/cloud/instance-setup" /usr/lib/omnimem/instance-setup
-install -m 0755 "$here/cloud/omnimem-info" /usr/bin/omnimem-info
-install -m 0755 "$here/cloud/omnimem-https" /usr/bin/omnimem-https
-install -m 0755 "$here/cloud/motd" /etc/update-motd.d/60-omnimem
-install -m 0644 "$here/cloud/omnimem-instance.service" /etc/systemd/system/omnimem-instance.service
-install -m 0644 "$here/cloud/omnimem.service.d-cloud.conf" /etc/systemd/system/omnimem.service.d/cloud.conf
+sh /usr/lib/omnimem/cloud/install
 systemctl daemon-reload
 systemctl enable omnimem-instance.service omnimem.service >/dev/null 2>&1
 
-if grep -q '^[[:space:]]*MCP_AUTH_TOKEN=' /etc/omnimem/omnimem.env; then
+if sudo -u omnimem grep -q '^[[:space:]]*MCP_AUTH_TOKEN=' /etc/omnimem/omnimem.env; then
     echo "the image's settings file has a token in it" >&2
     exit 1
 fi

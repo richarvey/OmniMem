@@ -1,14 +1,13 @@
 #!/bin/sh
-# Run as root on every boot of a cloud image, before the omnimem service
-# (omnimem-instance.service). Two jobs:
+# Both jobs run as omnimem:
 #
 # 1. Once, on an instance whose settings file has no MCP_AUTH_TOKEN: make a
-#    token from the kernel's random source and listen on every interface.
+#    token from the kernel's random source. Keep the package's loopback bind.
 #    The image is built without a token, so each instance launched from it
 #    gets its own, and none exists before first boot. An image someone makes
 #    of their own configured instance keeps the token it has.
 #
-# 2. Every boot: ask the cloud's metadata service which names and addresses
+# 2. When starting the server, ask the metadata service which names and addresses
 #    this instance answers to and hand them to the service as extra allowed
 #    hosts, since OmniMem refuses a Host it wasn't told about and a stopped
 #    and started instance comes back with a new address. Whatever
@@ -19,15 +18,12 @@
 # shows it to whoever can sign in.
 set -eu
 
-settings="${OMNIMEM_ENV_FILE:-/etc/omnimem/omnimem.env}"
-run="${OMNIMEM_RUN_DIR:-/run/omnimem}"
+settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
 imds="${OMNIMEM_IMDS:-http://169.254.169.254}"
+[ "$(id -u)" != 0 ] || { echo "Run instance-setup as omnimem." >&2; exit 1; }
 
-# The value of an uncommented KEY= line, without a trailing comment or quotes.
-setting() {
-    sed -n "s/^[[:space:]]*$1=//p" "$settings" | tail -n 1 |
-        sed -e 's/[[:space:]]#.*$//' -e 's/^"\(.*\)"$/\1/' -e 's/[[:space:]]*$//'
-}
+here="$(dirname "$(realpath "$0")")"
+setting() { awk -v key="$1" -f "$here/read-setting.awk" "$settings"; }
 
 if [ -z "$(setting MCP_AUTH_TOKEN)" ]; then
     token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
@@ -36,20 +32,22 @@ if [ -z "$(setting MCP_AUTH_TOKEN)" ]; then
         exit 1
     }
     new="$(mktemp "$settings.XXXXXX")"
-    # The token replaces the commented-out line the package ships, or is added
-    # at the end of a file that has lost it; the host only moves off the
-    # package's default.
-    awk -v token="$token" '
-        /^[[:space:]]*#?[[:space:]]*MCP_AUTH_TOKEN=/ && !done { print "MCP_AUTH_TOKEN=" token; done = 1; next }
-        /^[[:space:]]*MCP_HOST=127\.0\.0\.1[[:space:]]*$/ { print "MCP_HOST=0.0.0.0"; next }
+    trap 'rm -f "$new"' EXIT
+    # Read the token on stdin, so it isn't a process argument.
+    printf '%s\n' "$token" | awk '
+        NR == 1 { token = $0; next }
+        /^[[:space:]]*#?[[:space:]]*(export[[:space:]]+)?MCP_AUTH_TOKEN[[:space:]]*=/ {
+            if (!done++) print "MCP_AUTH_TOKEN=" token
+            next
+        }
         { print }
         END { if (!done) print "MCP_AUTH_TOKEN=" token }
-    ' "$settings" >"$new"
-    chown --reference="$settings" "$new"
-    chmod --reference="$settings" "$new"
-    mv "$new" "$settings"
+    ' - "$settings" >"$new"
+    mv -T "$new" "$settings"
+    trap - EXIT
     echo "made this instance's MCP token"
 fi
+[ "$#" != 0 ] || exit 0
 
 # AWS, by IMDSv2. Each answer is one line, or nothing when the instance has
 # no such address.
@@ -65,17 +63,13 @@ aws_names() {
 
 names="$(
     {
-        setting MCP_ALLOWED_HOSTS | tr ',' '\n'
+        printf '%s\n' "${MCP_ALLOWED_HOSTS-$(setting MCP_ALLOWED_HOSTS)}" | tr ',' '\n'
         aws_names
     } | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
-        # A name or an address and nothing else: this is written to a file
-        # systemd reads as environment.
-        grep -E '^[A-Za-z0-9.:*_-]+$' | awk '!seen[$0]++' | paste -sd, -
+        awk 'NF && !seen[$0]++' | paste -sd, -
 )" || names=""
 
-mkdir -p "$run"
-if [ -n "$names" ]; then
-    printf 'MCP_ALLOWED_HOSTS=%s\n' "$names" >"$run/instance.env"
-else
-    : >"$run/instance.env"
-fi
+# Pass only this one value to our child. systemd never loads an environment
+# file from a directory the service can write.
+export MCP_ALLOWED_HOSTS="$names"
+exec "$@"
