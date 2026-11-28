@@ -15,7 +15,7 @@ Changes apply the next time OmniMem starts, and the page tells you so. Anything 
 
 **Headless installs** (`omnimem serve`, the packages, the Docker image) read environment variables, and a settings file if there is one. The packages' file is `/etc/omnimem/omnimem.env`, which lists every setting on this page with the unused ones commented out; [`.env.example`](../.env.example) in the repo is the same list. OmniMem reads that file itself rather than through systemd, so a comment can follow a value (`MCP_PORT=8765  # the default`); quote a value that itself holds ` #`.
 
-**The settings file** is the one `OMNIMEM_ENV_FILE` names (the service unit points it at `/etc/omnimem/omnimem.env`, and a file named this way that can't be read stops OmniMem starting). Without it, OmniMem looks for `/etc/omnimem/omnimem.env` on Linux, then `omnimem.env` in the desktop app's data folder. So `omnimem import`, `stats`, `export` and the hooks use the same settings and the same database as the install they're run on. On a server that means running them as the service's user, `sudo -u omnimem omnimem stats`, since the file is readable by root and the `omnimem` group only.
+**The settings file** is the one `OMNIMEM_ENV_FILE` names. The service unit uses `/var/lib/omnimem/settings/omnimem.env`; a file named explicitly that can't be read stops OmniMem starting. Without it, OmniMem looks for `/etc/omnimem/omnimem.env` on Linux (the packages make this a link to the service's file), then `omnimem.env` in the desktop app's data folder. Run commands as the service user, for example `sudo -u omnimem omnimem stats`, to use the same private settings and database.
 
 **Either way, a real environment variable wins.** If `MCP_PORT` is set in the environment, the desktop app uses it over whatever the Configuration page saved, and the page points that out.
 
@@ -63,7 +63,7 @@ For claude.ai and other clients that sign in rather than send a token. The admin
 | `OAUTH_LOGIN_MAX_ATTEMPTS` | `10` | Failed logins from one address before the login page refuses it for a while. `0` turns the limit off. The settings panel's login uses the same number, with its own count |
 | `OAUTH_LOGIN_WINDOW_SECONDS` | `900` | How long a failed login counts towards that limit |
 
-Clients, codes and tokens are kept in the database (tokens only as hashes), so a restart signs nobody out.
+Clients, codes and tokens are kept in the database, so a restart keeps clients signed in. Each code and token is bound to the advertised MCP URL for its host. [Staying signed in](remote-access.md#staying-signed-in) covers rotation and upgrading from older tokens.
 
 ## Claude
 
@@ -195,7 +195,8 @@ The pages at `/admin`. See [the settings panel](settings-panel.md) for how sign-
 |---|---|---|
 | `ADMIN_PANEL` | `true` | Serve the settings panel at `/admin`. `false` leaves the HTTP surface as `/mcp`, the OAuth routes and `/healthz`, as OmniMem Cloud runs it. Turning it off from the panel closes the panel, so change it back in the settings file |
 | `ADMIN_SESSION_HOURS` | `12` | How long a browser stays signed in to the panel. 1 to 2160 |
-| `ADMIN_ALLOW_HTTP` | off | Open the panel over plain HTTP to other machines. It normally needs HTTPS through a proxy (`X-Forwarded-Proto: https`) or a browser on the same machine. For a network that's private already, such as WireGuard, Tailscale or a container port published to localhost only |
+| `ADMIN_ALLOW_HTTP` | off | Open the panel over plain HTTP to other machines. It normally needs HTTPS (direct or through a trusted proxy) or a browser on the same machine. For a network that's private already, such as WireGuard, Tailscale or a container port published to localhost only |
+| `ADMIN_TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated IP addresses of the proxies that connect directly to OmniMem. Only these peers may report HTTPS using `X-Forwarded-Proto` or `Forwarded`. An explicit list replaces the default. Configure the proxy to strip incoming forwarding headers and report the browser's protocol itself |
 | `DASHBOARD_STATS_TTL` | `60` | Seconds the dashboard caches its counts. `0` recounts on every visit |
 | `TELEMETRY_COLD_DAYS` | `60` | Days without a recall before the Telemetry page calls a memory gone cold |
 

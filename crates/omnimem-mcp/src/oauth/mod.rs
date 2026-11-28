@@ -226,6 +226,9 @@ impl Urls {
         if url.query().is_some() {
             return Err("must not have a query string".into());
         }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err("must not contain user credentials".into());
+        }
         let issuer = url.to_string();
         let prefix = issuer.trim_end_matches('/').to_owned();
         let resource = format!("{prefix}/mcp");
@@ -288,8 +291,15 @@ impl UrlSet {
 
     /// The URLs to answer a request for `host` with.
     fn for_host(&self, host: &str) -> Urls {
-        let host = strip_default_port(&host.trim().to_ascii_lowercase());
-        if let Some((_, urls)) = self.listed.iter().find(|(h, _)| *h == host) {
+        let host = host.trim().to_ascii_lowercase();
+        if let Some((_, urls)) = self.listed.iter().find(|(h, urls)| {
+            let default_port = if urls.issuer.starts_with("https:") {
+                ":443"
+            } else {
+                ":80"
+            };
+            *h == host || host.strip_suffix(default_port) == Some(h.as_str())
+        }) {
             return urls.clone();
         }
         if self.any_host && !host.is_empty() {
@@ -339,13 +349,6 @@ fn authority(url: &str) -> String {
             }
         },
     )
-}
-
-fn strip_default_port(host: &str) -> String {
-    host.strip_suffix(":443")
-        .or_else(|| host.strip_suffix(":80"))
-        .unwrap_or(host)
-        .to_owned()
 }
 
 fn is_loopback_authority(host: &str) -> bool {
@@ -409,6 +412,13 @@ fn normalise_url(raw: &str) -> Option<String> {
         return None;
     }
     Url::parse(raw).ok().map(|u| u.to_string())
+}
+
+/// Compare with the URL in this host's discovery document. A default port,
+/// host case or the trailing slash on `/mcp/` doesn't change the endpoint.
+fn matches_resource(raw: &str, canonical: &str) -> bool {
+    normalise_url(raw)
+        .is_some_and(|url| url == canonical || url.strip_suffix('/') == Some(canonical))
 }
 
 /// A redirect URI a client may register: any scheme a browser will leave the
@@ -520,6 +530,15 @@ impl Params {
             .rev()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Omission means the one resource this issuer advertises. RFC 8707
+    /// allows repeated indicators: every one must identify that resource.
+    fn requests_resource(&self, canonical: &str) -> bool {
+        self.0
+            .iter()
+            .filter(|(name, _)| name == "resource")
+            .all(|(_, value)| matches_resource(value, canonical))
     }
 }
 
@@ -890,7 +909,7 @@ struct Pending {
     code_challenge: String,
     redirect_uri: String,
     redirect_uri_provided_explicitly: bool,
-    resource: Option<String>,
+    resource: String,
     created_at: f64,
 }
 
@@ -1233,6 +1252,17 @@ impl OAuth {
             }
         };
         let scopes = client.granted_scopes(params.get("scope"));
+        let urls = self.urls.for_host(host);
+        if !params.requests_resource(&urls.resource) {
+            return self.authorize_error(
+                params,
+                Some(client),
+                Some(redirect),
+                "invalid_target",
+                "The requested resource is not this MCP endpoint".into(),
+                false,
+            );
+        }
         if self.unauthenticated_flood(ip) {
             warn!(ip, "OAuth authorisation rate limit hit");
             return self.authorize_error(
@@ -1252,12 +1282,12 @@ impl OAuth {
             code_challenge: code_challenge.to_owned(),
             redirect_uri: redirect,
             redirect_uri_provided_explicitly: redirect_uri.is_some(),
-            resource: params.get("resource").map(str::to_owned),
+            resource: urls.resource,
             created_at: now(),
         });
         Ok(Authorize::Redirect(format!(
             "{}/oauth/login?session={session}",
-            self.urls.for_host(host).prefix
+            urls.prefix
         )))
     }
 
@@ -1337,9 +1367,11 @@ impl OAuth {
     /// While a sign-in is waiting for its login form: who is asking (the
     /// client's registered name, or its ID) and where the browser goes
     /// afterwards, so the page can say what the user is about to allow.
-    fn sign_in_pending(&self, session: &str) -> Option<SignInPrompt> {
+    fn sign_in_pending(&self, host: &str, session: &str) -> Option<SignInPrompt> {
+        let resource = self.urls.for_host(host).resource;
         let mut pending = self.pending();
         match pending.get(session) {
+            Some(p) if p.resource != resource => None,
             Some(p) if now() - p.created_at <= AUTH_CODE_SECONDS => Some(SignInPrompt {
                 client: p
                     .client_name
@@ -1504,7 +1536,13 @@ impl OAuth {
 
     /// The token endpoint: an authorisation code or a refresh token for a
     /// fresh access and refresh token pair.
-    fn token(&self, form: &Params, authorization: Option<&str>) -> Result<Value, Failure> {
+    fn token(
+        &self,
+        host: &str,
+        form: &Params,
+        authorization: Option<&str>,
+    ) -> Result<Value, Failure> {
+        let resource = self.urls.for_host(host).resource;
         self.store.with_oauth(|o| {
             let client = Self::authenticate_client(o, form, authorization)?;
             let grant_type = match form.get("grant_type") {
@@ -1551,9 +1589,16 @@ impl OAuth {
                     ),
                 ));
             }
+            if !form.requests_resource(&resource) {
+                return Err(Failure::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_target",
+                    "The requested resource is not this MCP endpoint",
+                ));
+            }
             match grant_type {
-                "authorization_code" => self.exchange_code(o, &client, form),
-                "refresh_token" => self.exchange_refresh(o, &client, form),
+                "authorization_code" => self.exchange_code(o, &client, form, &resource),
+                "refresh_token" => self.exchange_refresh(o, &client, form, &resource),
                 _ => Err(Failure::new(
                     StatusCode::BAD_REQUEST,
                     "unsupported_grant_type",
@@ -1568,12 +1613,20 @@ impl OAuth {
         o: &OAuthStore<'_>,
         client: &Client,
         form: &Params,
+        resource: &str,
     ) -> Result<Value, Failure> {
         let code = form.get("code").unwrap_or_default();
         // A code issued to another client is treated as one that doesn't exist.
         let Some(grant) = o
             .code(code)?
             .filter(|g| g["client_id"].as_str() == Some(client.id()))
+            // Earlier versions stored the client's indicator verbatim. Accept
+            // those codes only when their recorded resource matches ours.
+            .filter(|g| {
+                g["resource"]
+                    .as_str()
+                    .is_some_and(|r| matches_resource(r, resource))
+            })
         else {
             return Err(Failure::invalid_grant("authorization code does not exist"));
         };
@@ -1602,7 +1655,7 @@ impl OAuth {
         if !o.delete_code(code)? {
             return Err(Failure::invalid_grant("authorization code does not exist"));
         }
-        let tokens = self.issue(o, client.id(), &strings(&grant["scopes"]), None)?;
+        let tokens = self.issue(o, client.id(), &strings(&grant["scopes"]), resource, None)?;
         info!(client_id = client.id(), "issued OAuth tokens");
         Ok(tokens)
     }
@@ -1612,11 +1665,13 @@ impl OAuth {
         o: &OAuthStore<'_>,
         client: &Client,
         form: &Params,
+        resource: &str,
     ) -> Result<Value, Failure> {
         let presented = form.get("refresh_token").unwrap_or_default();
         let Some(mut record) = o
             .token(TokenKind::Refresh, presented)?
             .filter(|r| r["client_id"].as_str() == Some(client.id()))
+            .filter(|r| r["resource"].as_str() == Some(resource))
         else {
             return Err(Failure::invalid_grant("refresh token does not exist"));
         };
@@ -1655,7 +1710,7 @@ impl OAuth {
         let chain_expires_at = record["absolute_expires_at"]
             .as_f64()
             .unwrap_or_else(|| now() + self.config.refresh_max_seconds as f64);
-        let tokens = self.issue(o, client.id(), &scopes, Some(chain_expires_at))?;
+        let tokens = self.issue(o, client.id(), &scopes, resource, Some(chain_expires_at))?;
         let grace = self.config.refresh_grace_seconds;
         if grace == 0 {
             o.delete_token(TokenKind::Refresh, presented)?;
@@ -1677,6 +1732,7 @@ impl OAuth {
         o: &OAuthStore<'_>,
         client_id: &str,
         scopes: &[String],
+        resource: &str,
         chain_expires_at: Option<f64>,
     ) -> Result<Value, StoreError> {
         o.purge_expired()?;
@@ -1693,6 +1749,7 @@ impl OAuth {
             &access,
             &json!({
                 "client_id": client_id,
+                "resource": resource,
                 "scopes": scopes,
                 "created_at": at,
                 "expires_in": ACCESS_TOKEN_SECONDS,
@@ -1704,6 +1761,7 @@ impl OAuth {
             &refresh,
             &json!({
                 "client_id": client_id,
+                "resource": resource,
                 "scopes": scopes,
                 "created_at": at,
                 "expires_in": refresh_seconds,
@@ -1718,7 +1776,7 @@ impl OAuth {
     /// True for a live access token.
     #[cfg(test)]
     pub(crate) fn verify_access(&self, token: &str) -> Result<bool, StoreError> {
-        Ok(self.access_client(token)?.is_some())
+        Ok(self.access_client("", token)?.is_some())
     }
 
     /// The client a live access token belongs to, or `None` for a token that
@@ -1726,12 +1784,17 @@ impl OAuth {
     /// expired rows are left for the next issue or revocation to purge. A
     /// store error is reported as such rather than as a bad token, which
     /// would have clients throw their tokens away.
-    pub(crate) fn access_client(&self, token: &str) -> Result<Option<String>, StoreError> {
+    pub(crate) fn access_client(
+        &self,
+        host: &str,
+        token: &str,
+    ) -> Result<Option<String>, StoreError> {
         if token.is_empty() {
             return Ok(None);
         }
+        let resource = self.urls.for_host(host).resource;
         self.store
-            .read_oauth(|o| o.live_token_client(TokenKind::Access, token))
+            .read_oauth(|o| o.live_token_client(TokenKind::Access, token, &resource))
     }
 
     /// Token revocation (RFC 7009). A token that doesn't exist, or belongs to
@@ -1839,7 +1902,9 @@ mod tests {
             panic!("expected the login page");
         };
         let session = login.split("session=").nth(1).unwrap();
-        let prompt = oauth.sign_in_pending(session).expect("a pending sign-in");
+        let prompt = oauth
+            .sign_in_pending("", session)
+            .expect("a pending sign-in");
         assert_eq!(prompt.redirect_host, "claude.ai");
         let back = oauth.complete_sign_in(session).unwrap().unwrap();
         assert!(back.starts_with(&format!("{CALLBACK}?code=")), "{back}");
@@ -1867,11 +1932,12 @@ mod tests {
         if let Some(secret) = client["client_secret"].as_str() {
             pairs.push(("client_secret", secret));
         }
-        oauth.token(&params(&pairs), None)
+        oauth.token("", &params(&pairs), None)
     }
 
     fn refresh(oauth: &OAuth, client: &Value, token: &str) -> Result<Value, Failure> {
         oauth.token(
+            "",
             &params(&[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", token),
@@ -1933,7 +1999,7 @@ mod tests {
         let id = client["client_id"].as_str().unwrap();
         assert_eq!(
             oauth
-                .access_client(tokens["access_token"].as_str().unwrap())
+                .access_client("", tokens["access_token"].as_str().unwrap())
                 .unwrap()
                 .as_deref(),
             Some(id)
@@ -1941,11 +2007,128 @@ mod tests {
         // A refresh token isn't an access token, and a made-up one is nobody's.
         assert_eq!(
             oauth
-                .access_client(tokens["refresh_token"].as_str().unwrap())
+                .access_client("", tokens["refresh_token"].as_str().unwrap())
                 .unwrap(),
             None
         );
-        assert_eq!(oauth.access_client("bogus").unwrap(), None);
+        assert_eq!(oauth.access_client("", "bogus").unwrap(), None);
+    }
+
+    #[test]
+    fn a_resource_stays_bound_through_exchange_rotation_replay_and_access() {
+        let oauth = OAuth::new(
+            OAuthConfig::new(
+                "https://one.example/base,https://two.example",
+                "admin",
+                password(),
+            ),
+            Arc::new(Store::open_in_memory().unwrap()),
+        )
+        .unwrap();
+        let client = register(
+            &oauth,
+            r#"{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"token_endpoint_auth_method":"none"}"#,
+        );
+        let canonical = "https://one.example/base/mcp";
+        let other = "https://two.example/mcp";
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+        let mut authorize = params(&[
+            ("client_id", id(&client)),
+            ("response_type", "code"),
+            ("code_challenge", &challenge),
+            ("resource", other),
+            ("resource", canonical),
+        ]);
+        let redirect = |form: &Params| match oauth.authorize_at(IP, "one.example", form).unwrap() {
+            Authorize::Redirect(url) => url,
+            Authorize::BadRequest(_) => panic!("expected a redirect for a registered client"),
+        };
+        assert!(redirect(&authorize).contains("error=invalid_target"));
+        authorize.0.retain(|(_, value)| value != other);
+        let login = redirect(&authorize);
+        let (_, session) = login.split_once("session=").unwrap();
+        assert!(oauth.sign_in_pending("two.example", session).is_none());
+        assert!(oauth.sign_in_pending("one.example", session).is_some());
+        let callback = oauth.complete_sign_in(session).unwrap().unwrap();
+        let (_, code) = callback.split_once("code=").unwrap();
+
+        let mut form = params(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", id(&client)),
+            ("code_verifier", VERIFIER),
+        ]);
+        let token = |host, form: &Params| oauth.token(host, form, None);
+        assert_eq!(error_of(token("two.example", &form)).1, "invalid_grant");
+        form.0.push(("resource".into(), other.into()));
+        assert_eq!(error_of(token("one.example", &form)).1, "invalid_target");
+        form.0.last_mut().unwrap().1 = "https://ONE.example:443/base/mcp/".into();
+        let pair = token("one.example", &form).unwrap();
+        let original = pair["refresh_token"].as_str().unwrap();
+        let mut refresh = params(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", original),
+            ("client_id", id(&client)),
+        ]);
+        let rotated = token("one.example", &refresh).unwrap();
+        assert_eq!(error_of(token("two.example", &refresh)).1, "invalid_grant");
+        refresh.0.push(("resource".into(), canonical.into()));
+        assert_eq!(token("one.example", &refresh).unwrap(), rotated);
+        refresh.0.push(("resource".into(), other.into()));
+        assert_eq!(error_of(token("one.example", &refresh)).1, "invalid_target");
+        for pair in [&pair, &rotated] {
+            let access = pair["access_token"].as_str().unwrap();
+            assert_eq!(
+                oauth
+                    .access_client("one.example", access)
+                    .unwrap()
+                    .as_deref(),
+                Some(id(&client))
+            );
+            assert_eq!(oauth.access_client("two.example", access).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn older_records_need_evidence_of_their_resource() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 120);
+        let client = confidential(&oauth);
+        let expiry = now() + 60.0;
+        let code = sign_in(&oauth, &client);
+        let mut grant = store.with_oauth(|o| o.code(&code)).unwrap().unwrap();
+        for old in [Value::Null, json!("https://other.example/mcp")] {
+            grant["resource"] = old;
+            store
+                .with_oauth(|o| o.save_code(&code, &grant, expiry))
+                .unwrap();
+            assert_eq!(
+                error_of(exchange(&oauth, &client, &code, VERIFIER)).1,
+                "invalid_grant"
+            );
+        }
+        grant["resource"] = json!("https://MCP.example.com:443/mcp");
+        store
+            .with_oauth(|o| o.save_code(&code, &grant, expiry))
+            .unwrap();
+        exchange(&oauth, &client, &code, VERIFIER).unwrap();
+
+        let unbound = json!({"client_id": id(&client)});
+        let rotated = json!({
+            "client_id": id(&client),
+            "rotated_to": {"access_token": "access", "refresh_token": "refresh"}
+        });
+        store
+            .with_oauth(|o| {
+                o.save_token(TokenKind::Access, "access", &unbound, expiry)?;
+                o.save_token(TokenKind::Refresh, "refresh", &unbound, expiry)?;
+                o.save_token(TokenKind::Refresh, "old", &rotated, expiry)
+            })
+            .unwrap();
+        assert!(!oauth.verify_access("access").unwrap());
+        for token in ["refresh", "old"] {
+            assert_eq!(error_of(refresh(&oauth, &client, token)).1, "invalid_grant");
+        }
     }
 
     #[test]
@@ -2046,6 +2229,7 @@ mod tests {
         let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
         let (client, tokens) = issue(&oauth);
         let result = oauth.token(
+            "",
             &params(&[
                 ("grant_type", "refresh_token"),
                 ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
@@ -2125,15 +2309,16 @@ mod tests {
         ]);
         let secret = client["client_secret"].as_str().unwrap();
         let header = |user: &str| format!("Basic {}", STANDARD.encode(format!("{user}:{secret}")));
-        let (_, error, description) = error_of(oauth.token(&form, Some(&header("someone-else"))));
+        let (_, error, description) =
+            error_of(oauth.token("", &form, Some(&header("someone-else"))));
         assert_eq!(error, "invalid_client");
         assert_eq!(description, "Client ID mismatch in Basic auth");
-        let (_, _, description) = error_of(oauth.token(&form, None));
+        let (_, _, description) = error_of(oauth.token("", &form, None));
         assert_eq!(
             description,
             "Missing or invalid Basic authentication in Authorization header"
         );
-        oauth.token(&form, Some(&header(id(&client)))).unwrap();
+        oauth.token("", &form, Some(&header(id(&client)))).unwrap();
     }
 
     #[test]
@@ -2162,11 +2347,11 @@ mod tests {
             code_challenge: "x".into(),
             redirect_uri: CALLBACK.into(),
             redirect_uri_provided_explicitly: true,
-            resource: None,
+            resource: "https://mcp.example.com/mcp".into(),
             created_at,
         };
         let stale = oauth.begin_sign_in(sign_in(now() - AUTH_CODE_SECONDS - 1.0));
-        assert!(oauth.sign_in_pending(&stale).is_none());
+        assert!(oauth.sign_in_pending("", &stale).is_none());
         for _ in 0..PENDING_LIMIT + 5 {
             oauth.begin_sign_in(sign_in(now()));
         }
@@ -2193,7 +2378,7 @@ mod tests {
         };
         let session = login.split("session=").nth(1).unwrap();
         assert_eq!(
-            oauth.sign_in_pending(session),
+            oauth.sign_in_pending("", session),
             Some(SignInPrompt {
                 client: "test".into(),
                 redirect_host: "claude.ai".into(),
@@ -2417,6 +2602,27 @@ mod tests {
         assert!(Urls::parse("https://mcp.example.com/?a=1").is_err());
         assert!(Urls::parse("https://mcp.example.com/#x").is_err());
         assert!(Urls::parse("not a url").is_err());
+    }
+
+    #[test]
+    fn resource_comparison_keeps_the_origin_and_the_whole_path() {
+        let target = "https://mcp.example.com/team/mcp";
+        assert!(matches_resource(
+            "https://MCP.example.com:443/team/mcp",
+            target
+        ));
+        for other in [
+            "http://mcp.example.com/team/mcp",
+            "https://mcp.example.com:8443/team/mcp",
+            "https://mcp.example.com/mcp",
+            "https://mcp.example.com/team/mcp?tenant=2",
+            "https://mcp.example.com/team/mcp#part",
+            "https://other.example.com/team/mcp",
+            "/team/mcp",
+            "",
+        ] {
+            assert!(!matches_resource(other, target), "{other}");
+        }
     }
 
     #[test]

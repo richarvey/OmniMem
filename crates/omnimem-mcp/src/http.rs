@@ -312,6 +312,7 @@ async fn require_auth(State(auth): State<McpAuth>, mut request: Request, next: N
         );
     };
 
+    let host = oauth::host_of(request.headers(), request.uri());
     let Some(value) = presented_header else {
         // RFC 6750 §3.1: a request with no credentials gets no error
         // attribute, only where to find out how to get some.
@@ -324,7 +325,7 @@ async fn require_auth(State(auth): State<McpAuth>, mut request: Request, next: N
         let mut response = StatusCode::UNAUTHORIZED.into_response();
         if let Ok(challenge) = HeaderValue::from_str(&format!(
             r#"Bearer resource_metadata="{}""#,
-            oauth.resource_metadata_url(&oauth::host_of(request.headers()))
+            oauth.resource_metadata_url(&host)
         )) {
             response
                 .headers_mut()
@@ -343,7 +344,10 @@ async fn require_auth(State(auth): State<McpAuth>, mut request: Request, next: N
         }
         // The token lookup reads SQLite, so it runs off the async runtime.
         let checker = oauth.clone();
-        let verified = tokio::task::spawn_blocking(move || checker.access_client(&presented)).await;
+        let target_host = host.clone();
+        let verified =
+            tokio::task::spawn_blocking(move || checker.access_client(&target_host, &presented))
+                .await;
         match verified {
             Ok(Ok(Some(client_id))) => {
                 // The audit log names the client a change came from.
@@ -367,7 +371,7 @@ async fn require_auth(State(auth): State<McpAuth>, mut request: Request, next: N
         format!(r#"{{"error": "invalid_token", "error_description": "{INVALID_TOKEN}"}}"#),
         &format!(
             r#"Bearer error="invalid_token", error_description="{INVALID_TOKEN}", resource_metadata="{}""#,
-            oauth.resource_metadata_url(&oauth::host_of(request.headers()))
+            oauth.resource_metadata_url(&host)
         ),
     )
 }

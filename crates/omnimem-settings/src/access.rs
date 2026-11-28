@@ -14,7 +14,7 @@
 //! expiry, so a restart keeps people signed in, signing out ends a session
 //! everywhere, and the command that prints a link can be another process.
 //!
-//! Every request also has to arrive over HTTPS (a proxy saying
+//! Every request also has to arrive over HTTPS (ours, or a trusted proxy saying
 //! `X-Forwarded-Proto: https`) or straight from this machine, unless
 //! `ADMIN_ALLOW_HTTP` says otherwise, and a request that changes something
 //! has to come from the panel's own pages (`Sec-Fetch-Site`, or `Origin`
@@ -72,6 +72,8 @@ pub struct AccessConfig {
     /// for a private network that encrypts on its own (WireGuard, Tailscale)
     /// or a container whose port is only published to localhost.
     pub allow_http: bool,
+    /// `ADMIN_TRUSTED_PROXIES`: socket peers allowed to report browser HTTPS.
+    pub trusted_proxies: Vec<IpAddr>,
     /// The server answers HTTPS itself (`MCP_TLS_CERT` and `MCP_TLS_KEY`), so
     /// every request that got here came over it, whatever its headers say.
     pub tls: bool,
@@ -85,6 +87,7 @@ impl std::fmt::Debug for AccessConfig {
             .field("max_attempts", &self.max_attempts)
             .field("window_seconds", &self.window_seconds)
             .field("allow_http", &self.allow_http)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("tls", &self.tls)
             .finish_non_exhaustive()
     }
@@ -98,6 +101,10 @@ impl Default for AccessConfig {
             max_attempts: 10,
             window_seconds: 900,
             allow_http: false,
+            trusted_proxies: vec![
+                std::net::Ipv4Addr::LOCALHOST.into(),
+                std::net::Ipv6Addr::LOCALHOST.into(),
+            ],
             tls: false,
         }
     }
@@ -136,15 +143,33 @@ impl AccessConfig {
             max_attempts: number("OAUTH_LOGIN_MAX_ATTEMPTS", 10, 0, 1_000_000) as usize,
             window_seconds: number("OAUTH_LOGIN_WINDOW_SECONDS", 900, 0, 31_536_000),
             allow_http: flag("ADMIN_ALLOW_HTTP").unwrap_or(defaults.allow_http),
+            trusted_proxies: omnimem_core::env::var("ADMIN_TRUSTED_PROXIES")
+                .map_or(defaults.trusted_proxies, |raw| proxy_addresses(&raw)),
             tls: omnimem_core::env::serves_tls(),
         }
     }
 
     /// Whether the browser's connection is HTTPS: ours, or a proxy's in
     /// front. It decides the cookie's `Secure`.
-    fn https(&self, headers: &HeaderMap) -> bool {
-        self.tls || forwarded_https(headers)
+    fn https(&self, request: &Request) -> bool {
+        self.tls
+            || (peer(request).is_some_and(|ip| self.trusted_proxies.contains(&ip))
+                && forwarded_https(request.headers()))
     }
+}
+
+fn proxy_addresses(raw: &str) -> Vec<IpAddr> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| match s.parse::<IpAddr>() {
+            Ok(ip) => Some(ip.to_canonical()),
+            Err(_) => {
+                warn!("ignoring a non-IP entry in ADMIN_TRUSTED_PROXIES");
+                None
+            }
+        })
+        .collect()
 }
 
 /// `ADMIN_PANEL`: whether the server serves the panel at all. On unless set
@@ -292,31 +317,58 @@ fn peer(request: &Request) -> Option<IpAddr> {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip())
+        .map(|info| info.0.ip().to_canonical())
 }
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// Whether a proxy in front says the browser used HTTPS.
+/// A trusted proxy must replace incoming protocol headers. Accept a single
+/// hop, and when it supplies both header formats they must agree.
 fn forwarded_https(headers: &HeaderMap) -> bool {
-    let proto = header_str(headers, "x-forwarded-proto")
-        .and_then(|v| v.split(',').next())
-        .map(str::trim);
-    if proto.is_some_and(|p| p.eq_ignore_ascii_case("https")) {
-        return true;
+    let protocols = headers.get_all("x-forwarded-proto");
+    let forwarded = headers.get_all("forwarded");
+    let (mut protocols, mut forwarded) = (protocols.iter(), forwarded.iter());
+    let protocol = protocols.next();
+    let hop = forwarded.next();
+    if protocols.next().is_some()
+        || forwarded.next().is_some()
+        || (protocol.is_none() && hop.is_none())
+    {
+        return false;
     }
-    header_str(headers, "forwarded").is_some_and(|v| {
-        v.split(',').next().is_some_and(|first| {
-            first.split(';').any(|part| {
-                part.trim().split_once('=').is_some_and(|(k, v)| {
-                    k.trim().eq_ignore_ascii_case("proto")
-                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
-                })
-            })
-        })
-    })
+    protocol.is_none_or(|v| {
+        v.to_str()
+            .is_ok_and(|s| s.trim().eq_ignore_ascii_case("https"))
+    }) && hop.is_none_or(|v| v.to_str().is_ok_and(forwarded_proto_https))
+}
+
+fn forwarded_proto_https(value: &str) -> bool {
+    if value.contains(',') {
+        return false;
+    }
+    let mut https = false;
+    for parameter in value.split(';') {
+        let Some((key, value)) = parameter.trim().split_once('=') else {
+            return false;
+        };
+        let raw = value.trim();
+        let value = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        if value.contains(['"', '\\']) || key.contains('"') {
+            return false;
+        }
+        if key.trim().eq_ignore_ascii_case("proto") {
+            if https || !value.eq_ignore_ascii_case("https") {
+                return false;
+            }
+            https = true;
+        }
+    }
+    https
 }
 
 fn proxied(headers: &HeaderMap) -> bool {
@@ -328,15 +380,6 @@ fn proxied(headers: &HeaderMap) -> bool {
     ]
     .iter()
     .any(|name| headers.contains_key(*name))
-}
-
-/// HTTPS (ours or a proxy's), or straight from this machine: anything else
-/// would carry the password and the session cookie in the clear.
-fn transport_allowed(request: &Request, config: &AccessConfig) -> bool {
-    let headers = request.headers();
-    config.allow_http
-        || config.https(headers)
-        || (!proxied(headers) && peer(request).is_some_and(|ip| ip.is_loopback()))
 }
 
 /// A request that changes something must come from the panel's own pages.
@@ -443,19 +486,18 @@ async fn handle(State(access): State<Access>, request: Request) -> Response {
 }
 
 async fn route(access: &Access, request: Request, inner: &str) -> Response {
-    if !transport_allowed(&request, &access.config) {
+    let secure = access.config.https(&request);
+    let local = !proxied(request.headers()) && peer(&request).is_some_and(|ip| ip.is_loopback());
+    if !secure && !local && !access.config.allow_http {
         warn!(
             peer = ?peer(&request),
             "refused the settings panel over plain HTTP from another machine"
         );
-        return login_page(
-            access,
+        // A refusal over plain HTTP must not offer a password form.
+        return (
             StatusCode::FORBIDDEN,
-            "",
-            Some(
-                "The settings panel only opens over HTTPS, or from this machine. Put OmniMem behind a proxy that serves HTTPS, or set ADMIN_ALLOW_HTTP=true if the network between you and OmniMem is already private.",
-            ),
-        );
+            "The settings panel only opens over HTTPS, or from this machine. If your proxy serves HTTPS, list its address in ADMIN_TRUSTED_PROXIES. Set ADMIN_ALLOW_HTTP=true only if the network between you and OmniMem is already private.",
+        ).into_response();
     }
     let changes = !matches!(
         *request.method(),
@@ -481,9 +523,9 @@ async fn route(access: &Access, request: Request, inner: &str) -> Response {
             let error = query_param(&request, "error");
             login_page(access, StatusCode::OK, &next, error.as_deref())
         }
-        (Method::POST, "/login") => login(access, request).await,
-        (Method::GET, "/sign-in") => sign_in(access, request).await,
-        (Method::POST, "/logout") => logout(access, request.headers().clone()).await,
+        (Method::POST, "/login") => login(access, request, secure).await,
+        (Method::GET, "/sign-in") => sign_in(access, request, secure).await,
+        (Method::POST, "/logout") => logout(access, request.headers(), secure).await,
         _ => {
             if signed_in(access, request.headers()).await {
                 forward(access, request, inner).await
@@ -562,7 +604,7 @@ async fn signed_in(access: &Access, headers: &HeaderMap) -> bool {
 }
 
 /// Start a session and send the browser to `next`.
-async fn start_session(access: &Access, request_headers: &HeaderMap, next: &str) -> Response {
+async fn start_session(access: &Access, secure: bool, next: &str) -> Response {
     let token = random_token();
     let store = access.store.clone();
     let lifetime = access.config.session_seconds;
@@ -579,7 +621,6 @@ async fn start_session(access: &Access, request_headers: &HeaderMap, next: &str)
         return crate::render::failure("could not store the session");
     }
     let mut response = redirect(&format!("{ADMIN_ROOT}{next}"));
-    let secure = access.config.https(request_headers);
     if let Ok(value) = HeaderValue::from_str(&cookie(&token, lifetime, secure)) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
@@ -604,9 +645,8 @@ fn client_key(request: &Request) -> String {
     peer(request).map_or_else(|| "unknown".to_owned(), |ip| ip.to_string())
 }
 
-async fn login(access: &Access, request: Request) -> Response {
+async fn login(access: &Access, request: Request, secure: bool) -> Response {
     let ip = client_key(&request);
-    let headers = request.headers().clone();
     let Ok(Form(form)) = Form::<HashMap<String, String>>::from_request(request, &()).await else {
         return (
             StatusCode::BAD_REQUEST,
@@ -648,10 +688,10 @@ async fn login(access: &Access, request: Request) -> Response {
         ip,
         "signed in to the settings panel with the admin password"
     );
-    start_session(access, &headers, &next).await
+    start_session(access, secure, &next).await
 }
 
-async fn sign_in(access: &Access, request: Request) -> Response {
+async fn sign_in(access: &Access, request: Request, secure: bool) -> Response {
     let ip = client_key(&request);
     let Some(code) = query_param(&request, "code").filter(|c| !c.is_empty()) else {
         return redirect(&format!("{ADMIN_ROOT}/login"));
@@ -673,18 +713,18 @@ async fn sign_in(access: &Access, request: Request) -> Response {
         ));
     }
     info!(ip, "signed in to the settings panel with a sign-in link");
-    start_session(access, request.headers(), "/").await
+    start_session(access, secure, "/").await
 }
 
-async fn logout(access: &Access, headers: HeaderMap) -> Response {
-    if let Some(token) = session_token(&headers) {
+async fn logout(access: &Access, headers: &HeaderMap, secure: bool) -> Response {
+    if let Some(token) = session_token(headers) {
         let store = access.store.clone();
         let _ =
             tokio::task::spawn_blocking(move || store.kv_delete(&hashed(SESSION_PREFIX, &token)))
                 .await;
     }
     let mut response = redirect(&format!("{ADMIN_ROOT}/login"));
-    if let Ok(value) = HeaderValue::from_str(&cookie("", 0, access.config.https(&headers))) {
+    if let Ok(value) = HeaderValue::from_str(&cookie("", 0, secure)) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
     response
@@ -749,6 +789,28 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));
         assert!(!forwarded_https(&headers));
+        headers.insert("forwarded", HeaderValue::from_static("proto=https"));
+        assert!(!forwarded_https(&headers), "the protocols disagree");
+        headers.remove("x-forwarded-proto");
+        headers.append("forwarded", HeaderValue::from_static("proto=https"));
+        assert!(!forwarded_https(&headers), "two header lines");
+        for ambiguous in [
+            "proto=https, proto=http",
+            "proto=http;proto=https",
+            "for=\"a;proto=https;b\"",
+        ] {
+            assert!(!forwarded_proto_https(ambiguous), "{ambiguous}");
+        }
+        assert!(forwarded_proto_https("for=\"[::1]\"; proto=\"HTTPS\""));
+    }
+
+    #[test]
+    fn only_literal_proxy_addresses_are_trusted() {
+        assert_eq!(
+            proxy_addresses("192.0.2.4, ::1, ::ffff:192.0.2.5, * , localhost"),
+            ["192.0.2.4", "::1", "192.0.2.5"].map(|s| s.parse::<IpAddr>().unwrap())
+        );
+        assert!(proxy_addresses("").is_empty());
     }
 
     #[test]

@@ -77,6 +77,8 @@ Every OAuth request is logged with its path, status, `Origin` and `User-Agent`, 
 
 Access tokens last an hour. Refresh tokens rotate every time they're used, and a chain of them lasts `OAUTH_REFRESH_MAX_DAYS` (30 by default, 90 at most) before you have to sign in again.
 
+Codes and both tokens are for the `/mcp` URL in the protected-resource document. Clients may omit `resource` at authorisation, exchange or refresh: the advertised URL is used. A token for one advertised URL cannot open or refresh at another. If you list several public addresses, have the proxy preserve `Host` so OmniMem can tell them apart. Upgrading from a version that stored tokens without a resource takes one new sign-in; the client registrations are kept.
+
 A rotated refresh token isn't thrown away straight off. For `OAUTH_REFRESH_GRACE_SECONDS` (120) it still works, and using it returns the same new pair. claude.ai keeps several connections open and can refresh the same token from more than one at once; without that window every refresh but the first would fail and it would sign you out.
 
 Clients and tokens live in the database, so restarting OmniMem signs nobody out. Tokens are stored as SHA-256 hashes, never the tokens themselves.

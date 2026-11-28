@@ -191,7 +191,16 @@ impl Allowlists {
     /// any name under example.com (not example.com itself), for a tunnel
     /// whose address changes, such as a Cloudflare quick tunnel.
     fn host_allowed(&self, host: &str) -> bool {
-        let host = host_name(host);
+        // Check the same authority discovery will use to construct a URL.
+        // An HTTP Host carries a hostname and optional numeric port, never
+        // URL userinfo, a path, or a second authority.
+        let Ok(authority) = host.parse::<axum::http::uri::Authority>() else {
+            return false;
+        };
+        if host.contains('@') || (authority.host() != host && authority.port_u16().is_none()) {
+            return false;
+        }
+        let host = host_name(authority.host());
         self.hosts.iter().any(|h| {
             h == "*"
                 || *h == host
@@ -236,18 +245,7 @@ fn is_loopback(host: &str) -> bool {
 }
 
 fn request_host(request: &Request) -> String {
-    request
-        .headers()
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_owned)
-        .or_else(|| {
-            request
-                .uri()
-                .authority()
-                .map(std::string::ToString::to_string)
-        })
-        .unwrap_or_default()
+    host_of(request.headers(), request.uri())
 }
 
 fn misdirected(host: &str) -> Response {
@@ -508,10 +506,11 @@ fn client_ip(request: &Request) -> String {
 
 /// The `Host` a request was made to, which picks the `OAUTH_BASE_URL` entry
 /// it is answered with.
-pub(crate) fn host_of(headers: &HeaderMap) -> String {
+pub(crate) fn host_of(headers: &HeaderMap, uri: &Uri) -> String {
     headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
         .unwrap_or_default()
         .to_owned()
 }
@@ -520,25 +519,33 @@ pub(crate) fn host_of(headers: &HeaderMap) -> String {
 const METADATA_CACHE: &[(&str, &str)] =
     &[("cache-control", "public, max-age=3600"), ("vary", "Host")];
 
-async fn server_metadata(State(oauth): State<Arc<OAuth>>, headers: HeaderMap) -> Response {
+async fn server_metadata(
+    State(oauth): State<Arc<OAuth>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     json_response(
         StatusCode::OK,
-        &oauth.server_metadata(&host_of(&headers)),
+        &oauth.server_metadata(&host_of(&headers, &uri)),
         METADATA_CACHE,
     )
 }
 
-async fn resource_metadata(State(oauth): State<Arc<OAuth>>, headers: HeaderMap) -> Response {
+async fn resource_metadata(
+    State(oauth): State<Arc<OAuth>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
     json_response(
         StatusCode::OK,
-        &oauth.resource_metadata(&host_of(&headers)),
+        &oauth.resource_metadata(&host_of(&headers, &uri)),
         METADATA_CACHE,
     )
 }
 
 async fn authorize(State(oauth): State<Arc<OAuth>>, request: Request) -> Response {
     let ip = client_ip(&request);
-    let host = host_of(request.headers());
+    let host = request_host(&request);
     let (parts, body) = request.into_parts();
     let params = if parts.method == Method::POST {
         let Ok(body) = axum::body::to_bytes(body, BODY_LIMIT).await else {
@@ -560,10 +567,17 @@ async fn authorize(State(oauth): State<Arc<OAuth>>, request: Request) -> Respons
     }
 }
 
-async fn token(State(oauth): State<Arc<OAuth>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn token(
+    State(oauth): State<Arc<OAuth>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
     let authorization = authorization(&headers).map(str::to_owned);
+    let host = host_of(&headers, &uri);
     let result =
-        off_runtime(move || oauth.token(&Params::parse(&body), authorization.as_deref())).await;
+        off_runtime(move || oauth.token(&host, &Params::parse(&body), authorization.as_deref()))
+            .await;
     match result {
         Ok(Ok(tokens)) => json_response(StatusCode::OK, &tokens, NO_STORE),
         Ok(Err(failure)) => failure_response(failure, NO_STORE),
@@ -598,10 +612,10 @@ async fn revoke(State(oauth): State<Arc<OAuth>>, headers: HeaderMap, body: Bytes
     }
 }
 
-async fn login_page(State(oauth): State<Arc<OAuth>>, uri: Uri) -> Response {
+async fn login_page(State(oauth): State<Arc<OAuth>>, headers: HeaderMap, uri: Uri) -> Response {
     let params = Params::parse(uri.query().unwrap_or_default().as_bytes());
     let session = params.get("session").unwrap_or_default();
-    match oauth.sign_in_pending(session) {
+    match oauth.sign_in_pending(&host_of(&headers, &uri), session) {
         Some(prompt) => html(StatusCode::OK, render_login(session, Some(&prompt), None)),
         None => html(
             StatusCode::BAD_REQUEST,
@@ -612,6 +626,7 @@ async fn login_page(State(oauth): State<Arc<OAuth>>, uri: Uri) -> Response {
 
 async fn login_submit(State(oauth): State<Arc<OAuth>>, request: Request) -> Response {
     let ip = client_ip(&request);
+    let host = request_host(&request);
     let Ok(body) = axum::body::to_bytes(request.into_body(), BODY_LIMIT).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Request body too large").into_response();
     };
@@ -628,7 +643,7 @@ async fn login_submit(State(oauth): State<Arc<OAuth>>, request: Request) -> Resp
             ),
         );
     }
-    let Some(prompt) = oauth.sign_in_pending(session) else {
+    let Some(prompt) = oauth.sign_in_pending(&host, session) else {
         return html(
             StatusCode::BAD_REQUEST,
             render_login("", None, Some("Session expired. Please try again.")),
@@ -711,6 +726,8 @@ mod tests {
         assert!(allow.host_allowed("[::1]:8765"));
         assert!(!allow.host_allowed("evil.example"));
         assert!(!allow.host_allowed(""));
+        assert!(!allow.host_allowed("mcp.example.com:not-a-port"));
+        assert!(!allow.host_allowed("name@mcp.example.com"));
     }
 
     #[test]

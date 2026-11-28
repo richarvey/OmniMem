@@ -174,8 +174,8 @@ impl OAuthStore<'_> {
         parse("oauth token", &raw).map(Some)
     }
 
-    /// True for a token that exists and hasn't expired, without touching the
-    /// table: the check every `/mcp` request makes.
+    /// True for a token that exists and hasn't expired. This does not check
+    /// its resource and is not an authorisation decision.
     pub fn token_is_live(&self, kind: TokenKind, token: &str) -> Result<bool> {
         let expires_at: Option<f64> = self
             .conn
@@ -188,9 +188,14 @@ impl OAuthStore<'_> {
         Ok(expires_at.is_some_and(|t| t > now()))
     }
 
-    /// The client a live token was issued to (empty if the record names
-    /// none), or `None` for a token that is absent or expired.
-    pub fn live_token_client(&self, kind: TokenKind, token: &str) -> Result<Option<String>> {
+    /// The client named by a live token for this resource. Older token
+    /// records carry no audience, so cannot authorise a request.
+    pub fn live_token_client(
+        &self,
+        kind: TokenKind,
+        token: &str,
+        resource: &str,
+    ) -> Result<Option<String>> {
         let row: Option<(String, f64)> = self
             .conn
             .query_row(
@@ -202,12 +207,14 @@ impl OAuthStore<'_> {
         let Some((record, _)) = row.filter(|(_, t)| *t > now()) else {
             return Ok(None);
         };
-        Ok(Some(
-            parse("a token record", &record)?["client_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        ))
+        let record = parse("a token record", &record)?;
+        if record["resource"].as_str() != Some(resource) {
+            return Ok(None);
+        }
+        Ok(record["client_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned))
     }
 
     /// True when the token was there to delete.

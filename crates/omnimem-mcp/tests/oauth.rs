@@ -756,7 +756,7 @@ async fn a_change_made_with_an_oauth_token_names_the_client_it_was_issued_to() {
     ));
     let config = ServerConfig {
         oauth: OAuthSetup::On(OAuthConfig::new(
-            "https://mcp.example.com",
+            "https://other.example,https://mcp.example.com",
             "admin",
             "secret123",
         )),
@@ -773,11 +773,24 @@ async fn a_change_made_with_an_oauth_token_names_the_client_it_was_issued_to() {
             o.save_token(
                 omnimem_store::TokenKind::Access,
                 "live-access-token",
-                &serde_json::json!({"client_id": "client-abc"}),
+                &serde_json::json!({
+                    "client_id": "client-abc",
+                    "resource": "https://mcp.example.com/mcp"
+                }),
                 expires,
             )
         })
         .unwrap();
+
+    let other_resource = Request::post("/mcp")
+        .header(header::HOST, "other.example")
+        .header(header::AUTHORIZATION, "Bearer live-access-token")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&app, other_resource).await.status,
+        StatusCode::UNAUTHORIZED
+    );
 
     let post = |body: &str, session: Option<&str>| {
         let mut request = Request::post("/mcp")

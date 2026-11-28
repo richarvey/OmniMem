@@ -300,6 +300,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "false",
                 "The panel only opens over HTTPS or from this machine. Turn this on for a network that is already private, such as WireGuard or Tailscale, or a container whose port is published to localhost only.",
             ),
+            setting(
+                "ADMIN_TRUSTED_PROXIES",
+                "Trusted proxy addresses",
+                Kind::Text,
+                "127.0.0.1,::1",
+                "IP addresses of the proxies that connect directly to OmniMem, comma separated. The panel accepts forwarded HTTPS only from these peers. Each proxy must replace the forwarding headers it receives.",
+            ),
         ],
     ),
     (

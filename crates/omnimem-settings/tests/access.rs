@@ -210,7 +210,9 @@ async fn plain_http_from_another_machine_is_refused_unless_allowed() {
     )
     .await;
     assert_eq!(remote.status(), StatusCode::FORBIDDEN);
-    assert!(text(remote).await.contains("ADMIN_ALLOW_HTTP"));
+    let refusal = text(remote).await;
+    assert!(refusal.contains("ADMIN_ALLOW_HTTP"));
+    assert!(!refusal.contains("<form"));
 
     // A proxy on this machine forwarding plain HTTP is still plain HTTP.
     let proxied = send(
@@ -223,15 +225,22 @@ async fn plain_http_from_another_machine_is_refused_unless_allowed() {
     .await;
     assert_eq!(proxied.status(), StatusCode::FORBIDDEN);
 
-    let https = send(
+    let untrusted = send(
         &f,
         request("GET", "/admin/login", REMOTE)
             .header("x-forwarded-proto", "https")
+            .header("x-forwarded-for", "127.0.0.1")
             .body(Body::empty())
             .unwrap(),
     )
     .await;
-    assert_eq!(https.status(), StatusCode::OK);
+    assert_eq!(untrusted.status(), StatusCode::FORBIDDEN);
+
+    let unknown_peer = Request::get("/admin/login")
+        .header("forwarded", "proto=https")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&f, unknown_peer).await.status(), StatusCode::FORBIDDEN);
 
     let allowed = fixture(AccessConfig {
         allow_http: true,
@@ -245,6 +254,13 @@ async fn plain_http_from_another_machine_is_refused_unless_allowed() {
     )
     .await;
     assert_eq!(remote.status(), StatusCode::OK);
+    let session = send(&allowed, login(REMOTE, "admin", "hunter2")).await;
+    assert!(
+        !session.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("; Secure")
+    );
 }
 
 #[tokio::test]
@@ -293,7 +309,13 @@ fn login(peer: &str, user: &str, password: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn the_admin_password_signs_in_and_too_many_failures_lock_the_address_out() {
-    let f = fixture(with_password());
+    let f = fixture(AccessConfig {
+        trusted_proxies: vec![
+            "203.0.113.9".parse().unwrap(),
+            "198.51.100.4".parse().unwrap(),
+        ],
+        ..with_password()
+    });
     let wrong = send(&f, login(REMOTE, "admin", "nope")).await;
     assert_eq!(wrong.status(), StatusCode::SEE_OTHER);
     assert!(
