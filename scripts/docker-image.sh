@@ -119,19 +119,20 @@ docker exec "$name" test -s /data/omnimem.db || fail "no database in /data"
 echo "The image ($arch) refuses to start without a token, and with one serves MCP from /data"
 
 docker rm -fv "$name" >/dev/null
-# Only the mounted file names HTTPS and the non-default port. The probe must
-# read quotes and trailing comments exactly as serve does. The certificate
-# is made privately inside the throwaway container, for a non-loopback name.
-cat >"$context/https.env" <<'EOF'
+# Only the settings file names HTTPS and the non-default port. The probe must
+# read quotes and trailing comments exactly as serve does. The file and the
+# certificate (for a non-loopback name) are made inside the throwaway
+# container: a bind mount of a file from here becomes an empty directory
+# when the Docker daemon doesn't share this runner's filesystem.
+docker run -d --name "$name" --health-interval=2s \
+    -e MCP_AUTH_TOKEN="$token" -e OMNIMEM_ENV_FILE=/data/https.env \
+    -v omnimem-image-test-hf:/data/hf-cache \
+    -p 127.0.0.1::8876 --entrypoint sh "$image" -ec '
+        cat >/data/https.env <<EOF
 export MCP_PORT="8876" # not the default
 MCP_TLS_CERT=/data/identity.pem
 MCP_TLS_KEY=/data/identity.pem
 EOF
-chmod 644 "$context/https.env"
-docker run -d --name "$name" --health-interval=2s \
-    -e MCP_AUTH_TOKEN="$token" -e OMNIMEM_ENV_FILE=/https.env \
-    -v "$context/https.env:/https.env:ro" -v omnimem-image-test-hf:/data/hf-cache \
-    -p 127.0.0.1::8876 --entrypoint sh "$image" -ec '
         umask 077
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=omnimem.test \
             -keyout /data/key.pem -out /data/cert.pem 2>/dev/null
