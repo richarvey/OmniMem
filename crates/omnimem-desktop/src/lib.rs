@@ -323,6 +323,11 @@ fn is_openable(url: &str) -> bool {
         && !url.chars().any(char::is_control)
 }
 
+fn oauth_enabled() -> bool {
+    omnimem_core::env::var("OAUTH_ENABLED")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+}
+
 impl App {
     fn create_tray(&mut self) -> Result<()> {
         // The macOS menu bar gets the wide `<o>`, 18 points tall at 2x;
@@ -468,8 +473,7 @@ impl App {
         let url = model::mcp_url(&self.state).map(str::to_owned);
         // What an entry has to send to get in, as the services check it.
         let token = omnimem_core::env::var("MCP_AUTH_TOKEN").filter(|t| !t.is_empty());
-        let oauth = omnimem_core::env::var("OAUTH_ENABLED")
-            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"));
+        let oauth = oauth_enabled();
         let server = url.as_deref().map(|url| clients::Server {
             url,
             token: token.as_deref(),
@@ -650,6 +654,7 @@ impl App {
         self.relabel(client);
         // The token the services check, if one is set, so the client can get in.
         let token = omnimem_core::env::var("MCP_AUTH_TOKEN").filter(|t| !t.is_empty());
+        let oauth = oauth_enabled();
         let plugin = self.opencode_plugin.clone();
         let hook_base = self.hook_base.clone();
         let proxy = self.proxy.clone();
@@ -666,7 +671,16 @@ impl App {
                 Client::OpenCode => {
                     clients::opencode_config_target(&clients::opencode_config_paths())
                         .ok_or_else(|| "no home folder to find OpenCode's config in".to_owned())
-                        .and_then(|path| clients::write_opencode(&path, &url, token.as_deref()))
+                        .and_then(|path| {
+                            clients::write_opencode(
+                                &path,
+                                &clients::Server {
+                                    url: &url,
+                                    token: token.as_deref(),
+                                    oauth,
+                                },
+                            )
+                        })
                 }
                 Client::OpenCodeHooks => plugin
                     .ok_or_else(|| "this program wasn't found".to_owned())

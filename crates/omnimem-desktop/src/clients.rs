@@ -208,12 +208,12 @@ fn credential_of(entry: &Value) -> Credential<'_> {
 /// Whether an entry would get into `server`. One whose credentials can't be
 /// read is given the benefit of the doubt.
 fn gets_in(entry: &Value, server: &Server) -> bool {
-    let Some(token) = server.token else {
+    if server.token.is_none() && !server.oauth {
         return true;
-    };
+    }
     match credential_of(entry) {
-        Credential::Bearer(sent) => sent == token,
-        Credential::Missing => server.oauth,
+        Credential::Bearer(sent) => server.token.is_none_or(|token| sent == token),
+        Credential::Missing => server.oauth && entry.get("oauth") != Some(&Value::Bool(false)),
         Credential::Unknown => true,
     }
 }
@@ -502,11 +502,13 @@ fn opencode_presence_in(config: &Value, server: &Server) -> Presence {
     found
 }
 
-/// OpenCode's entry for this server, as guides/opencode.md gives it.
-/// `oauth: false` stops OpenCode trying OAuth when it meets a 401.
-pub fn opencode_entry(mcp_url: &str, token: Option<&str>) -> Value {
-    let mut entry = json!({"type": "remote", "url": mcp_url, "oauth": false});
-    if let Some(token) = token {
+/// OpenCode negotiates OAuth by default. Leave it on for an OAuth-only server.
+fn opencode_entry(server: &Server) -> Value {
+    let mut entry = json!({"type": "remote", "url": server.url});
+    if server.token.is_some() || !server.oauth {
+        entry["oauth"] = json!(false);
+    }
+    if let Some(token) = server.token {
         entry["headers"] = json!({"Authorization": format!("Bearer {token}")});
     }
     entry
@@ -515,22 +517,22 @@ pub fn opencode_entry(mcp_url: &str, token: Option<&str>) -> Value {
 /// Add this server to OpenCode's config file at `path`, or point its
 /// `omnimem` entry here. A file in 2.x's form, with `mcp.servers`, gets the
 /// entry there; any other gets it in `mcp`, which 1.x and 2.x both read.
-pub fn write_opencode(path: &Path, mcp_url: &str, token: Option<&str>) -> Result<(), String> {
+pub fn write_opencode(path: &Path, server: &Server) -> Result<(), String> {
     let native = read_json(path)?
         .is_some_and(|config| config.pointer("/mcp/servers").is_some_and(Value::is_object));
     if native {
         write_entry_at(
             path,
             &["mcp", "servers"],
-            opencode_entry(mcp_url, token),
-            token.is_some(),
+            opencode_entry(server),
+            server.token.is_some(),
         )
     } else {
         write_entry_at(
             path,
             &["mcp"],
-            opencode_entry(mcp_url, token),
-            token.is_some(),
+            opencode_entry(server),
+            server.token.is_some(),
         )
     }
 }
@@ -978,6 +980,25 @@ mod tests {
     }
 
     #[test]
+    fn opencode_can_switch_an_existing_entry_to_oauth() {
+        let dir = scratch("opencode-oauth");
+        let path = dir.join("opencode.json");
+        let server = Server {
+            oauth: true,
+            ..SERVER
+        };
+        write_opencode(&path, &SERVER).unwrap();
+        assert!(matches!(
+            opencode_presence(true, std::slice::from_ref(&path), &server),
+            Presence::OldToken { .. }
+        ));
+        write_opencode(&path, &server).unwrap();
+        let file = read_json(&path).unwrap().unwrap();
+        assert_eq!(file["mcp"]["omnimem"], json!({"type":"remote", "url":URL}));
+        assert_eq!(opencode_presence(true, &[path], &server), Presence::Here);
+    }
+
+    #[test]
     fn opencode_is_read_from_every_config_file_and_written_to_one() {
         let dir = scratch("opencode");
         let json = dir.join("opencode.json");
@@ -1000,11 +1021,15 @@ mod tests {
                 target: "https://cloudai.example.net/mcp".into()
             }
         );
-        write_opencode(&json, URL, Some("t0k")).unwrap();
+        let token_server = Server {
+            token: Some("t0k"),
+            ..SERVER
+        };
+        write_opencode(&json, &token_server).unwrap();
         let written: Value =
             serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
         assert_eq!(written["theme"], "tokyonight");
-        assert_eq!(written["mcp"]["OmniMem"], opencode_entry(URL, Some("t0k")));
+        assert_eq!(written["mcp"]["OmniMem"], opencode_entry(&token_server));
         assert_eq!(
             written["mcp"]["OmniMem"]["headers"]["Authorization"],
             "Bearer t0k"
@@ -1042,7 +1067,7 @@ mod tests {
             opencode_presence(true, std::slice::from_ref(&jsonc), &SERVER),
             Presence::Unreadable(_)
         ));
-        assert!(write_opencode(&jsonc, URL, None).is_err());
+        assert!(write_opencode(&jsonc, &SERVER).is_err());
 
         // The entry goes where OpenCode writes its own settings, and never
         // in config.json, which OpenCode 2 doesn't read.
@@ -1073,12 +1098,12 @@ mod tests {
             opencode_presence(true, std::slice::from_ref(&json), &SERVER),
             Presence::Absent
         );
-        write_opencode(&json, URL, None).unwrap();
+        write_opencode(&json, &SERVER).unwrap();
         let written: Value =
             serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
         assert_eq!(
             written["mcp"]["servers"]["omnimem"],
-            opencode_entry(URL, None)
+            opencode_entry(&SERVER)
         );
         assert_eq!(
             written["mcp"]["servers"]["forgejo"]["command"][0],

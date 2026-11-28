@@ -88,6 +88,9 @@ pub fn client_item(
             format!("Switch {name} here (now {})", host_of(target)),
             true,
         ),
+        Some(Presence::OldToken { .. }) if client == Client::OpenCode => {
+            (format!("Update authentication in {name}"), true)
+        }
         Some(Presence::OldToken { .. }) => (format!("Update the token in {name}"), true),
     };
     match error {

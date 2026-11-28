@@ -49,7 +49,7 @@ Set `OMNIMEM_TOKEN` in your shell. OpenCode uses `{env:VAR_NAME}`, single braces
 
 Coming from 6.x, change `/sse` to `/mcp`.
 
-On the desktop, the tray or menu bar menu can do this for you: **Add to OpenCode** appears once OpenCode is installed, writes the entry above (with your access token, if one is set) into OpenCode's config file and keeps a copy of the file as it was beside it, as `opencode.json.omnimem-backup`. Restart OpenCode afterwards.
+On the desktop, choose **Add to OpenCode** in the tray or menu bar. It writes OmniMem's entry in the global OpenCode config and keeps the previous file beside it with the suffix `.omnimem-backup`. If OmniMem uses a bearer token, the entry sends that token. If it uses only OAuth, open `/mcps` in OpenCode, select OmniMem and sign in. **Update authentication in OpenCode** repairs an older entry that disabled OAuth.
 
 ## Config file locations
 
