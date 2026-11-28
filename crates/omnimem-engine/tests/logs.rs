@@ -1,13 +1,17 @@
 //! Session logs through the engine: the adapter, the gate, the store and the
 //! detectors, against the Claude Code fixture.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::logs::{ImportOptions, scan_gate, scan_path};
+use omnimem_engine::logs::{
+    ImportOptions, MAX_LOG_BYTES, MAX_ZIP_ENTRY_BYTES, discover_log_sources, queue_session_log,
+    scan_gate, scan_path,
+};
 use omnimem_engine::{DaydreamMode, Engine, EngineConfig};
-use omnimem_store::{Origin, Store};
+use omnimem_store::{Origin, SourceKind, SourceState, Store};
 use omnimem_transcripts::Client;
 
 const SESSION_ID: &str = "dba0082e-c68e-42d4-afa9-26dcc91fb9b0";
@@ -877,4 +881,613 @@ fn sources_list_every_guide_client() {
     assert_eq!(claude.roots.len(), 1);
     let lumo = sources.iter().find(|s| s.client == "lumo").unwrap();
     assert!(!lumo.reads_files && !lumo.allowed && lumo.roots.is_empty());
+}
+
+/// Run one of these tests again in a child process with its own environment,
+/// so a setting can be given without touching this process's, and so nothing
+/// reads the developer's real client folders.
+fn in_a_child(test: &str, env: &[(&str, &str)]) -> std::process::Output {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test]);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+fn child_succeeded(out: &std::process::Output) {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+/// A zip of entries and folders, in memory, like the settings tests build.
+fn zip_of(entries: &[(&str, &[u8])], folders: &[&str]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for folder in folders {
+        writer.add_directory(*folder, options).unwrap();
+    }
+    for (name, data) in entries {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(data).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// A codex rollout with its `session_meta` line taken off: with no id in the
+/// events, the id comes from the file's name alone.
+fn codex_rollout_without_its_meta_line() -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../omnimem-transcripts/tests/fixtures/codex/sessions/2026/11/20/\
+         rollout-2026-11-20T10-15-02-01a1f873-d0d5-7c41-9f0e-3a6b1c2d4e5f.jsonl",
+    );
+    let text = std::fs::read_to_string(path).unwrap();
+    let first_line = text.find('\n').unwrap();
+    text.as_bytes()[first_line + 1..].to_vec()
+}
+
+/// A Cursor transcript: a whole file read again when it is saved again.
+fn cursor_transcript() -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../omnimem-transcripts/tests/fixtures/cursor/projects/home-dev-projects-ledger/\
+             agent-transcripts/7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c/\
+             7c2e9b14-5a3d-4f68-b0c1-9d8e7f6a5b4c.jsonl",
+    ))
+    .unwrap()
+}
+
+/// A private key block drops its whole segment; three of them hold a session
+/// for review. In pieces so the repository's own secret scan passes this file.
+const PEM: &str = concat!("-----BEGIN ", "PRIVATE KEY-----");
+
+#[test]
+fn naming_a_client_whose_files_omnimem_does_not_read_is_refused() {
+    let e = engine();
+    let options = ImportOptions {
+        client: Some(Client::Lumo),
+        ..ImportOptions::new(Origin::Upload)
+    };
+    let err = e
+        .import_log_bytes("x.jsonl", &fixture(), &options)
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("OmniMem doesn't read Lumo's files"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_client_omnimem_reads_no_files_for_cannot_be_queued_either() {
+    let dir = scratch("queue-lumo");
+    let env = claude_home(&dir);
+    let path = dir.join("x.jsonl");
+    std::fs::write(&path, fixture()).unwrap();
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    assert!(
+        !e.enqueue_session_log_in(&env, Client::Lumo, path.to_str(), None)
+            .unwrap()
+    );
+    assert_eq!(e.store().enrichment_pending().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_queued_log_from_a_client_omnimem_reads_no_files_for_is_only_reported() {
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    assert!(queue_session_log(e.store(), Client::Lumo, Some("/no/such/log.jsonl"), None).unwrap());
+    assert!(e.process_next_enrichment().unwrap());
+    assert_eq!(e.store().enrichment_pending().unwrap(), 0);
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+}
+
+#[test]
+fn a_queued_log_under_a_folder_the_person_switched_off_is_dropped() {
+    use omnimem_transcripts::Env;
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    // The root as this process sees it, switched off in the store. The job
+    // is dropped before the file is ever looked at, so it needn't exist.
+    let root = omnimem_transcripts::adapters()
+        .into_iter()
+        .find(|a| a.client() == Client::ClaudeCode)
+        .unwrap()
+        .roots(&Env::from_process())
+        .remove(0);
+    let shown = root.to_string_lossy().into_owned();
+    let source = e
+        .store()
+        .transcript_source_upsert("claude-code", &shown, SourceKind::Root, SourceState::Found)
+        .unwrap();
+    e.store()
+        .transcript_source_set_enabled(source.id, false)
+        .unwrap();
+    let path = format!("{shown}/-p/session.jsonl");
+    assert!(queue_session_log(e.store(), Client::ClaudeCode, Some(&path), None).unwrap());
+    assert!(e.process_next_enrichment().unwrap());
+    assert_eq!(e.store().enrichment_pending().unwrap(), 0);
+    assert_eq!(
+        e.store().transcript_session_count().unwrap(),
+        0,
+        "nothing under a switched-off folder is read"
+    );
+}
+
+#[test]
+fn a_pathless_queued_job_reads_the_clients_whole_folder() {
+    // Its own process environment, so even a regression cannot open the
+    // developer's real OpenCode database.
+    const CHILD: &str = "OMNIMEM_TEST_PATHLESS_PROCESS";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = scratch("pathless-process");
+        let out = in_a_child(
+            "a_pathless_queued_job_reads_the_clients_whole_folder",
+            &[
+                (CHILD, "1"),
+                ("HOME", dir.to_str().unwrap()),
+                ("XDG_DATA_HOME", dir.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", dir.to_str().unwrap()),
+                ("CLAUDE_CONFIG_DIR", dir.to_str().unwrap()),
+                ("OPENCODE_DB", dir.join("fixture.db").to_str().unwrap()),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        child_succeeded(&out);
+        return;
+    }
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    assert!(e.enqueue_session_log(Client::OpenCode, None, None).unwrap());
+    assert!(e.process_next_enrichment().unwrap(), "the job ran");
+    assert!(!e.process_next_enrichment().unwrap(), "it was removed");
+    // With no path the whole client is read: its root was recorded, even
+    // though it is missing, and nothing was read from it.
+    let sources = e.store().transcript_sources().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].client, "opencode");
+    assert_eq!(sources[0].state, SourceState::Missing);
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+}
+
+#[test]
+fn a_session_with_no_id_anywhere_is_skipped_not_recorded() {
+    let e = engine();
+    // The file's name ends in the id, and "rollout-" alone has none, so the
+    // session would be every other such session too.
+    let options = ImportOptions {
+        client: Some(Client::Codex),
+        ..ImportOptions::new(Origin::Upload)
+    };
+    let done = e
+        .import_log_bytes(
+            "rollout-.jsonl",
+            &codex_rollout_without_its_meta_line(),
+            &options,
+        )
+        .unwrap();
+    assert_eq!((done.sessions_new, done.skipped_lines), (0, 1));
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+}
+
+#[test]
+fn a_report_from_a_client_left_out_of_the_sources_is_refused() {
+    let e = engine_with(EngineConfig {
+        daydream_sources: Some(vec!["codex".to_owned()]),
+        ..EngineConfig::default()
+    });
+    let err = e
+        .submit_session_log(
+            "claude-code",
+            Some("s1"),
+            None,
+            None,
+            &[serde_json::json!({"role": "user", "text": "hi"})],
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("aren't being read"), "{err}");
+}
+
+#[test]
+fn a_held_report_cannot_be_replaced_by_a_later_one_with_the_same_id() {
+    let e = engine();
+    let turns = [
+        serde_json::json!({"role": "user", "text": PEM}),
+        serde_json::json!({"role": "assistant", "text": PEM}),
+        serde_json::json!({"role": "user", "text": PEM}),
+    ];
+    let held = e
+        .submit_session_log("claude-ai", Some("held-1"), None, None, &turns)
+        .unwrap();
+    assert!(held["held_for_review"].as_bool().unwrap());
+    let row = || {
+        e.store()
+            .transcript_session_lookup("claude-ai", "held-1")
+            .unwrap()
+            .unwrap()
+    };
+    assert!(row().quarantined);
+    let again = e.submit_session_log(
+        "claude-ai",
+        Some("held-1"),
+        None,
+        None,
+        &[serde_json::json!({"role": "user", "text": "something else"})],
+    );
+    let err = again.unwrap_err();
+    assert!(
+        err.to_string().contains("isn't the agent's to replace"),
+        "{err}"
+    );
+    assert_eq!(row().turn_count, 3);
+    assert!(row().quarantined);
+}
+
+#[test]
+fn a_store_that_fails_mid_import_reports_it_and_a_report_passes_it_through() {
+    let dir = scratch("store-fail");
+    let db = dir.join("store.sqlite");
+    let e = Engine::new(
+        Arc::new(Store::open(&db).unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    );
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.execute_batch(
+        "CREATE TRIGGER fail_session BEFORE INSERT ON transcript_sessions
+                        BEGIN SELECT RAISE(ABORT, 'no session writes'); END",
+    )
+    .unwrap();
+
+    // An upload whose session can't be written is that upload's error.
+    let options = ImportOptions {
+        settled: true,
+        ..ImportOptions::new(Origin::Upload)
+    };
+    assert!(e.import_log_bytes("x.jsonl", &fixture(), &options).is_err());
+
+    // A report's is passed through as it came, when it isn't a field's fault.
+    let err = e
+        .submit_session_log(
+            "claude-ai",
+            Some("s1"),
+            None,
+            None,
+            &[serde_json::json!({"role": "user", "text": "hi"})],
+        )
+        .unwrap_err();
+    assert!(
+        !err.to_string().contains("isn't the agent's to replace"),
+        "{err}"
+    );
+
+    sql.execute_batch("DROP TRIGGER fail_session").unwrap();
+    assert_eq!(
+        e.import_log_bytes("x.jsonl", &fixture(), &options)
+            .unwrap()
+            .sessions_new,
+        1
+    );
+    assert_eq!(
+        e.submit_session_log(
+            "claude-ai",
+            Some("s1"),
+            None,
+            None,
+            &[serde_json::json!({"role": "user", "text": "hi"})],
+        )
+        .unwrap()["status"],
+        "recorded"
+    );
+    drop(sql);
+    drop(e);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_oversized_log_is_refused_without_being_read() {
+    let dir = scratch("oversized");
+    let path = dir.join("session.jsonl");
+    {
+        // A sparse file: the size is there, the bytes aren't.
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(&fixture()[..8192]).unwrap();
+        file.set_len(MAX_LOG_BYTES + 1).unwrap();
+    }
+    // A scan says what it would find and reads none of it.
+    let scan = scan_path(&path, None, &scan_gate().unwrap());
+    assert_eq!((scan.files, scan.errors.len()), (0, 1));
+    assert!(
+        scan.errors[0].message.contains("too large"),
+        "{}",
+        scan.errors[0].message
+    );
+    // And an import reports it as that file's failure.
+    let e = engine();
+    let done = e.import_log_path(&path, &disk()).unwrap();
+    assert_eq!(done.bytes_read, 0, "nothing was read");
+    assert_eq!(done.errors.len(), 1);
+    assert!(
+        done.errors[0]
+            .message
+            .contains("too large to be a session log"),
+        "{}",
+        done.errors[0].message
+    );
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_socket_is_neither_scanned_nor_imported() {
+    use std::os::unix::net::UnixListener;
+    let dir = scratch("socket");
+    let sock = dir.join("s.jsonl");
+    let _listener = UnixListener::bind(&sock).unwrap();
+    // A scan sizes it as nothing and can't open it.
+    let scan = scan_path(&sock, None, &scan_gate().unwrap());
+    assert_eq!((scan.files, scan.errors.len()), (0, 1));
+    assert!(
+        scan.errors[0].message.contains("can't be read"),
+        "{}",
+        scan.errors[0].message
+    );
+    // An import refuses it before opening anything.
+    let e = engine();
+    let done = e.import_log_path(&sock, &disk()).unwrap();
+    assert_eq!(done.errors.len(), 1);
+    assert_eq!(done.errors[0].message, "isn't a file or a folder");
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_scan_reports_a_file_that_wont_parse_and_quotes_nothing() {
+    let dir = scratch("scan-bad");
+    let path = dir.join("bad.jsonl");
+    std::fs::write(&path, b"this is not json\n").unwrap();
+    let scan = scan_path(&path, Some(Client::ClaudeCode), &scan_gate().unwrap());
+    assert_eq!((scan.files, scan.errors.len()), (0, 1));
+    assert!(
+        scan.errors[0].message.contains("doesn't look like"),
+        "{}",
+        scan.errors[0].message
+    );
+    assert!(!scan.errors[0].message.contains("this is not json"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_whole_file_saved_again_after_the_last_read_is_read_again() {
+    let dir = scratch("whole-again");
+    let path = dir.join("t.jsonl");
+    let bytes = cursor_transcript();
+    std::fs::write(&path, &bytes).unwrap();
+    let e = engine();
+    let first = e.import_log_path(&path, &disk()).unwrap();
+    assert_eq!(
+        (first.files, first.sessions_new),
+        (1, 1),
+        "{:?}",
+        first.errors
+    );
+
+    // The same bytes saved again: the same size, but newer than the last
+    // read, so it is read once more rather than taken as unchanged.
+    std::fs::write(&path, &bytes).unwrap();
+    let second = e.import_log_path(&path, &disk()).unwrap();
+    assert_eq!(
+        (
+            second.files,
+            second.files_unchanged,
+            second.sessions_unchanged
+        ),
+        (1, 0, 1),
+        "read again, and the same session from the same bytes"
+    );
+    assert_eq!(e.store().transcript_session_count().unwrap(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_zip_skips_folder_entries_and_reports_an_entry_that_wont_import() {
+    let archive = zip_of(
+        &[("good.jsonl", &fixture()), ("bad.jsonl", b"hello\n")],
+        &["export/"],
+    );
+    let e = engine();
+    let options = ImportOptions {
+        client: Some(Client::ClaudeCode),
+        settled: true,
+        ..ImportOptions::new(Origin::Upload)
+    };
+    let done = e
+        .import_log_upload("export.zip", &archive, &options)
+        .unwrap();
+    assert_eq!((done.files, done.sessions_new), (1, 1));
+    assert_eq!(done.errors.len(), 1);
+    assert_eq!(done.errors[0].path, "bad.jsonl");
+    assert!(
+        done.errors[0].message.contains("doesn't look like"),
+        "{}",
+        done.errors[0].message
+    );
+    assert!(!done.errors[0].message.contains("hello"));
+}
+
+#[test]
+fn a_zip_entry_declaring_more_than_will_be_read_is_refused() {
+    let mut archive = zip_of(&[("big.jsonl", b"tiny")], &[]);
+    // A crafted zip lies about an entry's unpacked size in both its headers;
+    // they must agree or the archive won't open at all.
+    let lie = u32::try_from(MAX_ZIP_ENTRY_BYTES + 1).unwrap();
+    for (sig, at) in [
+        (b"PK\x03\x04".as_slice(), 22usize),
+        (b"PK\x01\x02".as_slice(), 24),
+    ] {
+        let header = archive.windows(4).position(|w| w == sig).unwrap();
+        archive[header + at..header + at + 4].copy_from_slice(&lie.to_le_bytes());
+    }
+    let e = engine();
+    let err = e
+        .import_log_upload("big.zip", &archive, &disk())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("more than OmniMem will read"),
+        "{err}"
+    );
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+}
+
+#[test]
+fn a_log_still_growing_when_its_job_runs_is_waited_on_until_it_stops() {
+    let dir = scratch("growing-job");
+    let env = claude_home(&dir);
+    let path = dir.join("projects/-p/session.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let whole = fixture();
+    let cut = after_line_with(&whole, "\"description\":\"Run the parser tests\"");
+    std::fs::write(&path, &whole[..cut]).unwrap();
+
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    assert!(
+        e.enqueue_session_log_in(&env, Client::ClaudeCode, path.to_str(), None)
+            .unwrap()
+    );
+
+    // Keep appending while the worker waits for the file to stop growing.
+    let writer_path = path.clone();
+    let rest = whole[cut..].to_vec();
+    let writer = std::thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&writer_path)
+            .unwrap();
+        for chunk in rest.chunks(2048) {
+            file.write_all(chunk).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    assert!(e.process_next_enrichment().unwrap());
+    writer.join().unwrap();
+
+    let session = e
+        .store()
+        .transcript_session_lookup("claude-code", SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!((session.origin, session.turn_count), (Origin::Hook, 11));
+    assert_eq!(signals(&e).len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cursor_store_is_a_source_only_when_the_setting_says_so() {
+    const CHILD: &str = "OMNIMEM_TEST_CURSOR_STORE";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = scratch("cursor-store");
+        let out = in_a_child(
+            "the_cursor_store_is_a_source_only_when_the_setting_says_so",
+            &[
+                (CHILD, "1"),
+                ("HOME", dir.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", dir.to_str().unwrap()),
+                ("XDG_DATA_HOME", dir.to_str().unwrap()),
+                ("DAYDREAM_CURSOR_STORE", "on"),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        child_succeeded(&out);
+        return;
+    }
+    let cursor = discover_log_sources()
+        .into_iter()
+        .find(|s| s.client == "cursor")
+        .unwrap();
+    assert_eq!(cursor.roots.len(), 2, "its projects, and its store");
+    assert!(cursor.roots[1].path.ends_with("globalStorage"));
+}
+
+#[test]
+fn a_scan_will_not_run_when_its_rule_file_cannot_be_read() {
+    const CHILD: &str = "OMNIMEM_TEST_SCAN_GATE";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = scratch("scan-gate");
+        let missing = dir.join("no-such-rules.toml");
+        let out = in_a_child(
+            "a_scan_will_not_run_when_its_rule_file_cannot_be_read",
+            &[
+                (CHILD, "1"),
+                ("SCRUB_RULES_FILE", missing.to_str().unwrap()),
+            ],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        child_succeeded(&out);
+        return;
+    }
+    let err = scan_gate().unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("the scrub gate couldn't be built"), "{text}");
+    assert!(text.contains("SCRUB_RULES_FILE"), "{text}");
+}
+
+#[test]
+fn a_generated_report_id_the_gate_would_redact_is_refused() {
+    const CHILD: &str = "OMNIMEM_TEST_REPORT_ID";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = scratch("report-id");
+        let rules = dir.join("rules.toml");
+        std::fs::write(
+            &rules,
+            r#"
+title = "test rules"
+
+[[rules]]
+id = "no-generated-report-ids"
+description = "A test rule: a generated report id is redacted"
+regex = '''reported-[0-9a-f]{32}'''
+keywords = ["reported-"]
+"#,
+        )
+        .unwrap();
+        let out = in_a_child(
+            "a_generated_report_id_the_gate_would_redact_is_refused",
+            &[(CHILD, "1"), ("SCRUB_RULES_FILE", rules.to_str().unwrap())],
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        child_succeeded(&out);
+        return;
+    }
+    let e = engine();
+    let err = e
+        .submit_session_log(
+            "claude-ai",
+            None,
+            None,
+            None,
+            &[serde_json::json!({"role": "user", "text": "hello"})],
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("do not allow a generated report id"),
+        "{err}"
+    );
 }

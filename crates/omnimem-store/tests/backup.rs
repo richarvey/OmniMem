@@ -1,8 +1,12 @@
 //! Backup import and export against 6.x-shaped data.
 
+use std::path::PathBuf;
+
 use omnimem_core::{EmbeddingError, Namespace, TextEmbedder, VECTOR_DIM};
+use omnimem_scrub::{CleanText, RawText};
 use omnimem_store::{
-    BackupFile, Fields, SearchFilter, Store, StoreError, discovery_text, read_backup, write_backup,
+    BackupFile, Fields, NewSession, Origin, ScrubRuleKind, SearchFilter, Store, StoreError,
+    discovery_text, read_backup, write_backup,
 };
 use serde_json::json;
 
@@ -450,4 +454,471 @@ fn a_restore_never_raises_trust() {
         (disp.to["trust"].as_str(), disp.to["trust_offered"].as_str()),
         (Some("disputed"), Some("accepted"))
     );
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "omnimem-store-backup-tests-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// Records the 6.x store would never write still arrive in a file: each is
+/// counted or converted, and none aborts the restore.
+#[test]
+fn odd_records_are_counted_converted_or_skipped() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .set_add("meta:clash", &["already-a-set".to_owned()])
+        .unwrap();
+    let recent = now() - 60.0;
+    let backup = BackupFile::from_value(json!({
+        "metadata": {},
+        "data": {
+            "meta:not-an-object": 42,
+            "mem:episodic:set": {"_type": "set", "members": ["a"]},
+            "meta:mixed": {"n": 5, "b": true, "gone": null, "arr": [1], "s": "x"},
+            "meta:all-null": {"gone": null},
+            "topics:mixed": {"_type": "set", "members": [1, null, "a"]},
+            "topics:empty": {"_type": "set"},
+            "meta:clash": {"n": "1"},
+            "mem:episodic:nodate": {"content": "no timestamp"},
+            "log:recall:not-a-stamp": {"query": "q"},
+            "log:recall:1000.5": {"timestamp": "soon"},
+            "log:recall:3": {"query": "q", "timestamp": "NaN"},
+            (format!("log:recall:{recent}")): {"query": "fresh", "timestamp": recent.to_string()},
+        }
+    }))
+    .unwrap();
+    let report = store.restore_backup(&backup, None, &mut |_, _| {}).unwrap();
+    assert_eq!(
+        report.skipped_invalid, 4,
+        "a scalar, a set under mem:, a hash over a set, a NaN log"
+    );
+    assert_eq!(report.memories, 1, "the memory with no updated_at lands");
+    assert_eq!(report.other_records, 3);
+    assert_eq!(report.skipped_expired, 1);
+    assert_eq!(report.sets, 1, "an empty member list writes nothing");
+
+    // Non-string fields become their JSON text; a null drops the field, and
+    // a record of only nulls writes nothing at all.
+    let mixed = store.hash_get_all("meta:mixed").unwrap().unwrap();
+    assert_eq!(mixed["n"], "5");
+    assert_eq!(mixed["b"], "true");
+    assert_eq!(mixed["arr"], "[1]");
+    assert_eq!(mixed["s"], "x");
+    assert!(!mixed.contains_key("gone"));
+    assert!(store.hash_get_all("meta:all-null").unwrap().is_none());
+
+    // Set members go through the same conversion.
+    assert_eq!(store.set_members("topics:mixed").unwrap(), ["1", "a"]);
+    assert!(store.set_members("topics:empty").unwrap().is_empty());
+    assert_eq!(
+        store.set_members("meta:clash").unwrap(),
+        ["already-a-set"],
+        "the hash that clashed left the set alone"
+    );
+
+    assert_eq!(
+        store.get("mem:episodic:nodate").unwrap().unwrap()["content"],
+        "no timestamp"
+    );
+    // A recall log whose stamp isn't a number gets no expiry; a fresh one
+    // does, and a past one is dropped.
+    assert!(
+        store
+            .hash_get_all("log:recall:not-a-stamp")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .hash_get_all(&format!("log:recall:{recent}"))
+            .unwrap()
+            .is_some()
+    );
+    assert!(store.hash_get_all("log:recall:1000.5").unwrap().is_none());
+    assert!(store.hash_get_all("log:recall:3").unwrap().is_none());
+}
+
+/// An embedder that returns the wrong shape fails the embed, after the rows
+/// have committed (a re-run repairs them, as the unit test above shows).
+struct ShortOutput;
+
+impl TextEmbedder for ShortOutput {
+    fn dimension(&self) -> usize {
+        VECTOR_DIM
+    }
+    fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        Ok(texts
+            .iter()
+            .take(texts.len().saturating_sub(1))
+            .map(|_| vec![1.0; VECTOR_DIM])
+            .collect())
+    }
+}
+
+struct WrongDimVector;
+
+impl TextEmbedder for WrongDimVector {
+    fn dimension(&self) -> usize {
+        VECTOR_DIM
+    }
+    fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+        Ok(texts.iter().map(|_| vec![0.0; 3]).collect())
+    }
+}
+
+#[test]
+fn an_embedder_returning_the_wrong_shape_fails_the_embed() {
+    let data = json!({
+        "mem:episodic:a": {"content": "alpha", "updated_at": "10"},
+        "mem:episodic:b": {"content": "beta", "updated_at": "10"},
+    });
+    let backup = || BackupFile::from_value(json!({"metadata": {}, "data": data.clone()})).unwrap();
+
+    let store = Store::open_in_memory().unwrap();
+    let err = store
+        .restore_backup(&backup(), Some(&ShortOutput), &mut |_, _| {})
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Embedding(m) if m.contains("asked for 2 vectors, got 1")),
+        "{err}"
+    );
+    assert_eq!(store.vector_count(Namespace::Episodic), 0);
+
+    let store = Store::open_in_memory().unwrap();
+    let err = store
+        .restore_backup(&backup(), Some(&WrongDimVector), &mut |_, _| {})
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            StoreError::DimensionMismatch {
+                expected: 384,
+                got: 3
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn memories_without_text_are_counted_not_embedded() {
+    let store = Store::open_in_memory().unwrap();
+    let backup = BackupFile::from_value(json!({
+        "metadata": {},
+        "data": {
+            "mem:episodic:bare": {"note": "no content", "updated_at": "10"},
+            "mem:skill:gen:bare": {"body": "---", "updated_at": "10"},
+            "mem:skill:gen:named": {"name": "just-a-name", "updated_at": "10"},
+            "mem:episodic:real": {"content": "has words", "updated_at": "10"},
+        }
+    }))
+    .unwrap();
+    let report = store
+        .restore_backup(&backup, Some(&Fake), &mut |_, _| {})
+        .unwrap();
+    assert_eq!(report.memories, 4);
+    assert_eq!(
+        report.not_embedded, 2,
+        "no content, and a skill with no name"
+    );
+    assert_eq!(
+        report.embedded, 2,
+        "the content memory, and the skill's discovery text"
+    );
+    assert_eq!(store.vector_count(Namespace::Skill), 1);
+    assert_eq!(
+        store
+            .get_vectors_multi(&["mem:skill:gen:named".to_owned()])
+            .remove(0),
+        Some(fake_vector(&discovery_text("just-a-name", "", "")))
+    );
+}
+
+/// The dump carries the hash and set families, and nothing else: a string kv
+/// is not a record, and neither is a key outside the backup families.
+#[test]
+fn a_dump_carries_hashes_and_sets_but_not_strings_or_foreign_families() {
+    let store = Store::open_in_memory().unwrap();
+    store.hash_set("topics:h", &fields(&[("a", "1")])).unwrap();
+    store.set_add("topics:s", &["m".to_owned()]).unwrap();
+    store.string_set("meta:session", "abc", None).unwrap();
+    store.string_set("qexp:cache", "v", None).unwrap();
+    store.set_add("queue:enrich", &["j".to_owned()]).unwrap();
+    let dump = store.dump().unwrap();
+    assert_eq!(dump.data["topics:h"], json!({"a": "1"}));
+    assert_eq!(
+        dump.data["topics:s"],
+        json!({"_type": "set", "members": ["m"]})
+    );
+    for key in ["meta:session", "qexp:cache", "queue:enrich"] {
+        assert!(!dump.data.contains_key(key), "{key} is not a backup record");
+    }
+}
+
+#[test]
+fn read_backup_reports_a_missing_file_and_bad_json() {
+    let dir = scratch("read");
+    std::fs::create_dir_all(&dir).unwrap();
+    let err = read_backup(&dir.join("nope.json")).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Io { path, .. } if path.contains("nope.json")),
+        "{err}"
+    );
+    let bad = dir.join("bad.json");
+    std::fs::write(&bad, "{not json").unwrap();
+    let err = read_backup(&bad).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Backup(m) if m.contains("is not valid JSON")),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn malformed_top_level_sections_are_refused() {
+    assert!(matches!(
+        BackupFile::from_value(json!({"data": {}, "audit": 42})),
+        Err(StoreError::Backup(m)) if m.contains("`audit` is not a list")
+    ));
+    assert!(matches!(
+        BackupFile::from_value(json!({"data": {}, "daydream": [1]})),
+        Err(StoreError::Backup(m)) if m.contains("`daydream` is not an object")
+    ));
+    // An explicit null is the same as an absent key.
+    let file =
+        BackupFile::from_value(json!({"data": {}, "feeds": null, "audit": null, "daydream": null}))
+            .unwrap();
+    assert!(file.feeds.is_none() && file.audit.is_none() && file.daydream.is_none());
+}
+
+/// `write_backup` fails cleanly when the file can't be started, and leaves
+/// no partial behind.
+#[test]
+fn a_write_that_cannot_start_fails_without_leaving_a_partial() {
+    let dir = scratch("write-fails");
+    std::fs::create_dir_all(&dir).unwrap();
+    let empty = BackupFile::from_value(json!({"metadata": {}, "data": {}})).unwrap();
+
+    // A regular file where a directory is needed: create_dir_all fails.
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "x").unwrap();
+    let err = write_backup(&blocker.join("sub/b.json"), &empty).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Io { path, .. } if path.contains("blocker")),
+        "{err}"
+    );
+
+    // The would-be partial name already exists (as a directory), so the
+    // exclusive create fails after the parent check passed.
+    let path = dir.join("c.json");
+    for n in 0..256 {
+        std::fs::create_dir(
+            path.with_extension(format!("json.{}.{n}.partial", std::process::id())),
+        )
+        .unwrap();
+    }
+    let err = write_backup(&path, &empty).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Io { path: p, .. } if p.contains("c.json")),
+        "{err}"
+    );
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A path with no directory part skips the parent creation entirely.
+#[test]
+fn a_backup_can_be_written_to_a_bare_filename() {
+    let path = PathBuf::from(format!("omnimem-backup-bare-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let file =
+        BackupFile::from_value(json!({"metadata": {}, "data": {"meta:a": {"n": "1"}}})).unwrap();
+    write_backup(&path, &file).unwrap();
+    assert_eq!(read_backup(&path).unwrap(), file);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A row whose stored JSON is corrupt fails the dump (or the restore that
+/// touches it) with the key named, and a failed restore writes nothing.
+#[test]
+fn a_corrupt_row_fails_the_dump_or_the_restore_that_touches_it() {
+    let dir = scratch("corrupt");
+    let path = dir.join("store.db");
+    let store = Store::open(&path).unwrap();
+    store
+        .set_fields(
+            "mem:episodic:a",
+            &fields(&[("content", "x"), ("updated_at", "1")]),
+        )
+        .unwrap();
+    store.hash_set("meta:x", &fields(&[("n", "1")])).unwrap();
+    store.set_add("topics:bad", &["m".to_owned()]).unwrap();
+    store.hash_set("meta:bad", &fields(&[("n", "1")])).unwrap();
+
+    // kv CHECKs json_valid(value), so the corrupt rows are planted with that
+    // check off on the writing connection; the store's own reads are what
+    // notice. (memories.fields cannot be corrupted this way: created_at is a
+    // virtual generated column that re-parses fields on every write.)
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    raw.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+
+    raw.execute("UPDATE kv SET value = 'nope' WHERE key = 'meta:x'", [])
+        .unwrap();
+    let err = store.dump().unwrap_err();
+    assert!(
+        matches!(&err, StoreError::CorruptRecord { key, .. } if key == "meta:x"),
+        "{err}"
+    );
+
+    raw.execute("UPDATE kv SET value = 'nope' WHERE key = 'topics:bad'", [])
+        .unwrap();
+    raw.execute("UPDATE kv SET value = 'nope' WHERE key = 'meta:bad'", [])
+        .unwrap();
+    let with_set = BackupFile::from_value(json!({
+        "metadata": {},
+        "data": {
+            "meta:ok": {"n": "3"},
+            "topics:bad": {"_type": "set", "members": ["x"]},
+        }
+    }))
+    .unwrap();
+    let err = store
+        .restore_backup(&with_set, None, &mut |_, _| {})
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::CorruptRecord { key, .. } if key == "topics:bad"),
+        "{err}"
+    );
+    assert!(
+        store.hash_get_all("meta:ok").unwrap().is_none(),
+        "the failed transaction wrote nothing"
+    );
+
+    let with_hash = BackupFile::from_value(json!({
+        "metadata": {},
+        "data": {"meta:bad": {"n": "2"}}
+    }))
+    .unwrap();
+    let err = store
+        .restore_backup(&with_hash, None, &mut |_, _| {})
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::CorruptRecord { key, .. } if key == "meta:bad"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The daydream section travels in the file whole, but `restore_backup`
+/// leaves it alone: only `restore_daydream`, through the gate, merges it,
+/// with rules switched off and the session quarantined for a person.
+#[test]
+fn daydream_travels_in_a_backup_and_returns_only_through_the_gate() {
+    let dir = scratch("daydream");
+    let source = Store::open_in_memory().unwrap();
+    source
+        .scrub_rule_add(
+            ScrubRuleKind::Rules,
+            "house.toml",
+            "[[rules]]\nid = \"house-token\"\nregex = '''\\bomm_[a-z0-9]{12}\\b'''\nblockAt = 1\n",
+        )
+        .unwrap();
+    // One blocked segment is enough here: the gate is built with a quarantine
+    // threshold of one.
+    let gate = source
+        .gate_builder()
+        .unwrap()
+        .quarantine_blocks(1)
+        .build()
+        .unwrap();
+    let mut scan = gate.session();
+    let session_id = scan.scan(&RawText::from("s1"));
+    let empty = scan.scan(&RawText::from(""));
+    // One blocked segment reaches the threshold of one.
+    let _blocked = scan.scan(&RawText::from("omm_aaaaaaaaaaaa"));
+    let report = scan.finish();
+    assert!(
+        report.quarantined,
+        "the planted token blocks the session: {report:?}"
+    );
+    source
+        .transcript_session_put(&NewSession {
+            client: "claude-code",
+            session_id: &session_id,
+            client_version: &empty,
+            models: &[],
+            project: &empty,
+            origin: Origin::Disk,
+            started_at: Some(1.0),
+            ended_at: None,
+            source_path: "s.jsonl",
+            source_sha256: "sha-1",
+            byte_start: 0,
+            byte_end: 3,
+            turn_count: 1,
+            report: &report,
+            gate: &gate,
+            retain: None,
+            digest: &CleanText::from_static("[]"),
+            append: false,
+        })
+        .unwrap();
+
+    let mut file = source.dump().unwrap();
+    let section = file.daydream.clone().unwrap();
+    assert_eq!(section["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(section["scrub_rules"].as_array().unwrap().len(), 1);
+    file.feeds = Some(vec![json!({"url": "https://a.example/rss", "name": "A"})]);
+
+    // Written and read back whole, feeds and daydream both present.
+    let path = dir.join("with-daydream.json");
+    write_backup(&path, &file).unwrap();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"daydream\"") && raw.contains("\"feeds\""));
+    let read = read_backup(&path).unwrap();
+    assert_eq!(read, file);
+
+    // restore_backup merges the records and leaves the section alone.
+    let target = Store::open_in_memory().unwrap();
+    target.restore_backup(&read, None, &mut |_, _| {}).unwrap();
+    assert!(
+        target.dump_daydream().unwrap().is_none(),
+        "only restore_daydream merges the daydream section"
+    );
+
+    // Through the gate it lands: the session quarantined, the rule switched
+    // off whatever the file said, and a second merge adds nothing.
+    let target_gate = target.gate_builder().unwrap().build().unwrap();
+    let merged = target
+        .restore_daydream(read.daydream.as_ref().unwrap(), &target_gate, None)
+        .unwrap();
+    assert_eq!(
+        (
+            merged.sessions,
+            merged.scrub_rules,
+            merged.scrub_rules_switched_off
+        ),
+        (1, 1, 1)
+    );
+    let rules = target.scrub_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert!(!rules[0].enabled, "a rule from a file arrives switched off");
+    let session = target
+        .transcript_session_lookup("claude-code", "s1")
+        .unwrap()
+        .unwrap();
+    assert!(session.quarantined, "a restored session waits for a person");
+    let again = target
+        .restore_daydream(read.daydream.as_ref().unwrap(), &target_gate, None)
+        .unwrap();
+    assert_eq!((again.sessions, again.sessions_already_present), (0, 1));
+    assert_eq!(target.scrub_rules().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }

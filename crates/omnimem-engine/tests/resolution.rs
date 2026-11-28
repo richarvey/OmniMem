@@ -838,3 +838,165 @@ fn open_pairs_are_listed_from_every_namespace_a_scan_can_link() {
         assert_eq!(row["updated_at"], row["created_at"], "{k}");
     }
 }
+
+/// The winner can be `key_a`: then the loser is `key_b`.
+#[test]
+fn supersedes_with_key_a_as_the_winner_retires_key_b() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    let done = e
+        .resolve_contradiction(
+            &request(&a, &b, "supersedes", Some(&a), Retire::Deprioritise),
+            "cli",
+        )
+        .unwrap();
+    assert_eq!(done["retired"][0]["key"], b.as_str(), "{done}");
+    assert_eq!(state(&e, &b), "deprioritised");
+    assert_eq!(state(&e, &a), "active", "the winner is untouched");
+    assert_eq!(e.store().get(&b).unwrap().unwrap()["superseded_by"], a);
+}
+
+#[test]
+fn a_request_needs_two_distinct_existing_keys() {
+    let e = engine();
+    let (a, _b) = linked(&e);
+    let err = e
+        .resolve_contradiction(
+            &ResolveRequest::new(&a, &a, "both_valid", None, None, Retire::No).unwrap(),
+            "cli",
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("can't contradict itself"), "{err}");
+
+    let gone = "mem:episodic:01GONE00000000000000000";
+    let gone_too = "mem:episodic:01GONE00000000000000001";
+    let err = e
+        .resolve_contradiction(
+            &ResolveRequest::new(gone, gone_too, "both_valid", None, None, Retire::No).unwrap(),
+            "cli",
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("Memory key not found"), "{err}");
+}
+
+#[test]
+fn both_wrong_without_a_reason_retires_with_the_default_one() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    let request =
+        ResolveRequest::new(&a, &b, "both_wrong", None, None, Retire::Deprioritise).unwrap();
+    let done = e.resolve_contradiction(&request, "cli").unwrap();
+    assert_eq!(done["retired"].as_array().unwrap().len(), 2, "{done}");
+    for k in [&a, &b] {
+        assert_eq!(state(&e, k), "deprioritised");
+        assert_eq!(
+            e.store().get(k).unwrap().unwrap()["deprioritised_reason"],
+            "contradiction: both wrong"
+        );
+    }
+}
+
+#[test]
+fn pending_proposals_are_sorted_and_unreadable_ones_are_skipped() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    let c = remember(&e, "always water the ferns on mondays");
+    let d = remember(&e, "never water the ferns on mondays");
+    let found = e
+        .check_contradictions(None, "episodic", Some("alpha"), false)
+        .unwrap();
+    assert!(
+        found["contradictions"].as_array().unwrap().iter().any(|p| {
+            let ks = [p["key_a"].as_str().unwrap(), p["key_b"].as_str().unwrap()];
+            ks.contains(&c.as_str()) && ks.contains(&d.as_str())
+        }),
+        "{found}"
+    );
+    e.propose_resolution(&request(&a, &b, "both_valid", None, Retire::No), "mcp")
+        .unwrap();
+    e.propose_resolution(
+        &request(&c, &d, "false_positive", None, Retire::No),
+        "panel",
+    )
+    .unwrap();
+
+    let pending = e.pending_resolutions().unwrap();
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    let at = |v: &Value| v["proposed_at"].as_str().unwrap().parse::<f64>().unwrap();
+    assert!(
+        at(&pending[0]) <= at(&pending[1]),
+        "oldest first: {pending:?}"
+    );
+
+    // A pending hash that isn't a request is skipped, and accepting it is None.
+    e.store()
+        .hash_set(
+            "meta:contradiction:pending:01X|01Y",
+            &Fields::from([("garbage".to_owned(), "1".to_owned())]),
+        )
+        .unwrap();
+    assert_eq!(e.pending_resolutions().unwrap().len(), 2);
+    assert!(
+        e.accept_pending_resolution("01X", "01Y", "panel")
+            .unwrap()
+            .is_none()
+    );
+
+    // A proposal whose memories are gone is left out.
+    e.store().delete_many(&[a.clone(), b.clone()]).unwrap();
+    let pending = e.pending_resolutions().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0]["key_a"], c);
+}
+
+#[test]
+fn a_non_object_link_entry_is_ignored_when_listing_open_pairs() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    e.store()
+        .set_field(
+            &a,
+            "contradictions",
+            &json!([42, {"key": b, "explanation": "x"}]).to_string(),
+        )
+        .unwrap();
+    let open = e.open_contradictions().unwrap();
+    assert_eq!(open.len(), 1, "the object entry still lists: {open:?}");
+    // The pair is listed from whichever row sorts first by key, so either
+    // side can come out as key_a.
+    let listed = [
+        open[0]["key_a"].as_str().unwrap(),
+        open[0]["key_b"].as_str().unwrap(),
+    ];
+    assert!(
+        listed.contains(&a.as_str()) && listed.contains(&b.as_str()),
+        "{open:?}"
+    );
+
+    for k in [&a, &b] {
+        e.store().set_field(k, "contradictions", "[42]").unwrap();
+    }
+    assert!(e.open_contradictions().unwrap().is_empty());
+}
+
+#[test]
+fn forget_skips_link_entries_with_no_key_or_a_gone_key() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    e.store()
+        .set_field(
+            &a,
+            "contradictions",
+            &json!([
+                {"explanation": "no key here"},
+                {"key": "mem:episodic:01GONE00000000000000000"}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+    e.forget(&a, true).unwrap();
+    assert!(e.store().get(&a).unwrap().is_none_or(|r| r.is_empty()));
+    // Neither entry named a live memory, so b's link to a is still open.
+    assert_eq!(e.open_contradictions().unwrap().len(), 1);
+    assert_eq!(links(&e, &b)[0]["key"], a);
+}

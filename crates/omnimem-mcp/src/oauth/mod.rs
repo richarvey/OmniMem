@@ -3480,4 +3480,142 @@ mod tests {
         let max = oauth.config.refresh_max_seconds as f64;
         assert!((max - 5.0..=max).contains(&cap), "{cap}");
     }
+
+    /// A subscriber that enables INFO events, so the fields the `info!` calls
+    /// build are evaluated: with nobody listening, tracing skips them.
+    fn listening() -> tracing::subscriber::DefaultGuard {
+        tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(std::io::sink)
+                .finish(),
+        )
+    }
+
+    #[test]
+    fn logged_events_evaluate_their_fields_while_a_client_is_served() {
+        let _listening = listening();
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        // Scopes beyond the one there is are dropped from the registration
+        // and logged as ignored; a client with no name is logged as "unnamed".
+        let client = register(
+            &oauth,
+            r#"{"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "scope": "openid profile omnimem"}"#,
+        );
+        assert_eq!(client["scope"], "omnimem");
+        assert!(client.get("client_name").is_none());
+        let code = sign_in(&oauth, &client);
+        let tokens = exchange(&oauth, &client, &code, VERIFIER).unwrap();
+        let original = tokens["refresh_token"].as_str().unwrap();
+        let first = refresh(&oauth, &client, original).unwrap();
+        // The replay inside the grace window is logged too.
+        assert_eq!(refresh(&oauth, &client, original).unwrap(), first);
+        oauth
+            .revoke(
+                &params(&[
+                    ("token", tokens["access_token"].as_str().unwrap()),
+                    ("client_id", id(&client)),
+                    ("client_secret", client["client_secret"].as_str().unwrap()),
+                ]),
+                None,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_wildcard_base_url_answers_a_loopback_host_over_plain_http() {
+        assert!(is_loopback_authority("[::1]:8443"));
+        assert!(is_loopback_authority("[::1]"));
+        assert!(is_loopback_authority("127.0.0.1:8765"));
+        assert!(is_loopback_authority("localhost"));
+        assert!(!is_loopback_authority("[2001:db8::1]:443"));
+        assert!(!is_loopback_authority("mcp.example.com:8443"));
+        let oauth = OAuth::new(
+            OAuthConfig::new("*", "admin", password()),
+            Arc::new(Store::open_in_memory().unwrap()),
+        )
+        .unwrap();
+        assert!(
+            oauth
+                .resource_metadata_url("[::1]:9000")
+                .starts_with("http://[::1]:9000/")
+        );
+        assert!(
+            oauth
+                .resource_metadata_url("mcp.example.com")
+                .starts_with("https://mcp.example.com/")
+        );
+        // No Host at all: this machine.
+        assert!(
+            oauth
+                .resource_metadata_url("")
+                .starts_with("http://localhost/")
+        );
+    }
+
+    #[test]
+    fn a_store_failure_while_revoking_is_not_an_oauth_error() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 120);
+        store
+            .with_oauth(|o| {
+                o.save_client("broken", &json!({"client_id": "broken"}))?;
+                // The table CHECKs json_valid(info); plant the corrupt row
+                // with the check off on this connection.
+                o.conn_for_tests()
+                    .execute_batch("PRAGMA ignore_check_constraints = ON;")?;
+                o.conn_for_tests().execute(
+                    "UPDATE oauth_clients SET info = 'not json' WHERE client_id = 'broken'",
+                    [],
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        // The client record can't be parsed, so the failure is the store's,
+        // and revocation's renaming of a failed client authentication leaves
+        // it alone.
+        let result = oauth.revoke(
+            &params(&[
+                ("token", "x"),
+                ("client_id", "broken"),
+                ("client_secret", "s3cret"),
+            ]),
+            None,
+        );
+        assert!(matches!(result, Err(Failure::Store(_))));
+    }
+
+    #[test]
+    fn a_redirect_uri_that_is_not_a_url_at_all_is_refused() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let refused = |body: &str| match oauth.register(IP, body.as_bytes()) {
+            Err(Failure::OAuth { description, .. }) => description,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert!(
+            refused(r#"{"redirect_uris": ["not a url"]}"#).contains("redirect_uris.0"),
+            "a relative string is not a URL"
+        );
+    }
+
+    #[test]
+    fn basic_authentication_with_an_undecodable_percent_escape_is_refused() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = register(
+            &oauth,
+            r#"{"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "token_endpoint_auth_method": "client_secret_basic"}"#,
+        );
+        let code = sign_in(&oauth, &client);
+        let header = format!("Basic {}", STANDARD.encode("user%FF:secret"));
+        let form = params(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("client_id", id(&client)),
+            ("redirect_uri", CALLBACK),
+            ("code_verifier", VERIFIER),
+        ]);
+        let (_, error, description) = error_of(oauth.token("", &form, Some(&header)));
+        assert_eq!(error, "invalid_client");
+        assert_eq!(description, "Invalid Basic authentication header");
+    }
 }

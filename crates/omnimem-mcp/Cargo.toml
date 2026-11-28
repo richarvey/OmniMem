@@ -39,4 +39,7 @@ x509-parser.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
+# The OAuth tests listen to what the provider logs, so the fields its `info!`
+# calls build are evaluated: with nobody listening, tracing skips them.
+tracing-subscriber.workspace = true
 tower.workspace = true

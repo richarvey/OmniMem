@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use omnimem_scrub::{CleanText, RawText, Scrubber};
+use omnimem_scrub::{CleanText, Finding, RawText, Report, Scrubber};
 use omnimem_store::{
     Actor, AuditLevel, AuditQuery, Detail, Fields, NewSession, NewSignal, Origin, Recorded,
-    ScrubRuleKind, SourceKind, SourceState, Store, StoredToolCall, StoredTurn, enter,
+    ScrubRuleKind, SourceKind, SourceState, Store, StoreError, StoredToolCall, StoredTurn, enter,
 };
 use serde_json::{Value, json};
 
@@ -965,4 +965,969 @@ fn a_hand_edited_backup_goes_through_the_gate() {
     );
     assert!(all.contains("[redacted:github-token#"));
     assert!(store.restore_daydream(&json!([]), &g, None).is_err());
+}
+
+/// A report for a read that found nothing.
+fn quiet_report(gate: &Scrubber) -> Report {
+    gate.scan(&RawText::from("nothing worth keeping")).1
+}
+
+/// Record a session of the given shape through `transcript_session_put`.
+#[allow(clippy::too_many_arguments)]
+fn record(
+    store: &Store,
+    gate: &Scrubber,
+    client: &str,
+    session_id: &str,
+    sha: &str,
+    origin: Origin,
+    source_path: &str,
+    byte_start: u64,
+    byte_end: u64,
+    turn_count: u32,
+    report: &Report,
+    digest: &str,
+    append: bool,
+    models: &[&str],
+) -> omnimem_store::Result<Recorded> {
+    let empty = CleanText::default();
+    let models: Vec<CleanText> = models.iter().map(|m| clean(gate, m)).collect();
+    let digest = clean(gate, digest);
+    store.transcript_session_put(&NewSession {
+        client,
+        session_id: &clean(gate, session_id),
+        client_version: &empty,
+        models: &models,
+        project: &empty,
+        origin,
+        started_at: Some(1.0),
+        ended_at: Some(2.0),
+        source_path,
+        source_sha256: sha,
+        byte_start,
+        byte_end,
+        turn_count,
+        report,
+        gate,
+        retain: None,
+        digest: &digest,
+        append,
+    })
+}
+
+#[test]
+fn a_source_can_be_unreadable_and_can_be_forgotten() {
+    let store = Store::open_in_memory().unwrap();
+    let source = store
+        .transcript_source_upsert(
+            "kiro",
+            "/home/x/.kiro/db",
+            SourceKind::File,
+            SourceState::Unreadable,
+        )
+        .unwrap();
+    assert_eq!(source.state.as_str(), "unreadable");
+    // Reading the row back parses the same state.
+    let again = store
+        .transcript_source("kiro", "/home/x/.kiro/db")
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.state, SourceState::Unreadable);
+    assert!(store.transcript_source_delete(source.id).unwrap());
+    assert!(!store.transcript_source_delete(source.id).unwrap());
+    assert!(store.transcript_sources().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_names_its_audit_key_and_keeps_its_digest() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let id = put(&store, &gate, "s1", "sha-a", None).id();
+    let session = store.transcript_session(id).unwrap().unwrap();
+    assert_eq!(session.audit_key(), "transcript:claude-code:s1");
+    assert_eq!(
+        store.transcript_session_digest(id).unwrap().as_deref(),
+        Some("[]")
+    );
+    assert_eq!(store.transcript_session_digest(id + 100).unwrap(), None);
+}
+
+#[test]
+fn an_append_carries_a_log_on_from_its_checkpoint() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let Recorded::New(id) = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &report,
+        "[{\"t\":0}]",
+        false,
+        &["model-a"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    store
+        .daydream_signals_put(id, &[signal(&gate, "k1")])
+        .unwrap();
+
+    // The log grew: the same row is added to, and its signals left to be
+    // found again over the whole digest.
+    let more = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-2",
+        Origin::Disk,
+        "log.jsonl",
+        512,
+        1024,
+        2,
+        &report,
+        "[{\"t\":1}]",
+        true,
+        &["model-a", "model-b"],
+    )
+    .unwrap();
+    assert_eq!(more, Recorded::Appended(id));
+    let row = store.transcript_session(id).unwrap().unwrap();
+    assert_eq!(row.turn_count, 3);
+    assert_eq!(row.byte_end, 1024);
+    assert_eq!(row.source_sha256, "sha-2");
+    assert_eq!(row.models, ["model-a", "model-b"]);
+    assert!(row.daydreamed_at.is_none());
+    assert_eq!(
+        store.transcript_session_digest(id).unwrap().as_deref(),
+        Some("[{\"t\":0},{\"t\":1}]")
+    );
+    assert_eq!(
+        store.daydream_signal_count().unwrap(),
+        1,
+        "appending keeps the signals until the detectors run again"
+    );
+}
+
+#[test]
+fn a_digest_that_isnt_an_array_counts_as_nothing_when_appending() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let Recorded::New(id) = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &report,
+        "42",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let more = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-2",
+        Origin::Disk,
+        "log.jsonl",
+        512,
+        1024,
+        1,
+        &report,
+        "[{\"t\":1}]",
+        true,
+        &["m"],
+    )
+    .unwrap();
+    assert_eq!(more, Recorded::Appended(id));
+    assert_eq!(
+        store.transcript_session_digest(id).unwrap().as_deref(),
+        Some("[{\"t\":1}]")
+    );
+}
+
+#[test]
+fn an_append_that_does_not_continue_the_log_is_refused() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    // Nothing recorded yet: there is nothing to append to.
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        true,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::InvalidField(m) if m.contains("appended")),
+        "{err}"
+    );
+    let Recorded::New(_) = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    // This read does not start where the recorded one ended.
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-2",
+        Origin::Disk,
+        "log.jsonl",
+        700,
+        1024,
+        1,
+        &report,
+        "[]",
+        true,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::InvalidField(m) if m.contains("appended")),
+        "{err}"
+    );
+    // Nor does a read from another file.
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-2",
+        Origin::Disk,
+        "other.jsonl",
+        512,
+        1024,
+        1,
+        &report,
+        "[]",
+        true,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(matches!(&err, StoreError::InvalidField(_)), "{err}");
+    // Nor one onto a row the agent reported itself.
+    let Recorded::New(_) = record(
+        &store,
+        &gate,
+        "codex",
+        "agent",
+        "sha-a",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "agent",
+        "sha-b",
+        Origin::AgentReported,
+        "",
+        512,
+        1024,
+        1,
+        &report,
+        "[]",
+        true,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(matches!(&err, StoreError::InvalidField(_)), "{err}");
+}
+
+#[test]
+fn an_agent_report_cannot_replace_a_session_that_isnt_its_own() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let Recorded::New(person) = record(
+        &store,
+        &gate,
+        "codex",
+        "s1",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "s1",
+        "sha-2",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::InvalidField(m) if m.contains("isn't the agent's")),
+        "{err}"
+    );
+    assert_eq!(
+        store
+            .transcript_session(person)
+            .unwrap()
+            .unwrap()
+            .source_sha256,
+        "sha-1",
+        "the person's copy wins"
+    );
+
+    // The agent's own earlier report it can replace.
+    let Recorded::New(agent) = record(
+        &store,
+        &gate,
+        "codex",
+        "s2",
+        "sha-a",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    assert_eq!(
+        record(
+            &store,
+            &gate,
+            "codex",
+            "s2",
+            "sha-b",
+            Origin::AgentReported,
+            "",
+            0,
+            512,
+            1,
+            &report,
+            "[]",
+            false,
+            &["m"],
+        )
+        .unwrap(),
+        Recorded::Updated(agent)
+    );
+
+    // A quarantined row is protected even from the agent.
+    let held = Report {
+        quarantined: true,
+        ..Report::default()
+    };
+    let Recorded::New(_) = record(
+        &store,
+        &gate,
+        "codex",
+        "s3",
+        "sha-c",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &held,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let err = record(
+        &store,
+        &gate,
+        "codex",
+        "s3",
+        "sha-d",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap_err();
+    assert!(matches!(&err, StoreError::InvalidField(_)), "{err}");
+}
+
+#[test]
+fn a_cursor_store_row_is_not_replaced_by_a_transcript_of_the_same_id() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let Recorded::New(id) = record(
+        &store,
+        &gate,
+        "cursor",
+        "c1",
+        "sha-1",
+        Origin::Disk,
+        "/home/x/.cursor/state.vscdb",
+        0,
+        100,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let again = record(
+        &store,
+        &gate,
+        "cursor",
+        "c1",
+        "sha-2",
+        Origin::Disk,
+        "/home/x/.cursor/sessions/c1.jsonl",
+        0,
+        200,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap();
+    assert_eq!(again, Recorded::Unchanged(id));
+    assert_eq!(
+        store.transcript_session(id).unwrap().unwrap().source_sha256,
+        "sha-1"
+    );
+}
+
+#[test]
+fn a_detecting_put_runs_the_detectors_over_the_stored_digest_once() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let session_id = clean(&gate, "s1");
+    let empty = CleanText::default();
+    let models = [clean(&gate, "model-a")];
+    let digest = clean(&gate, "[{\"t\":0}]");
+    let session = NewSession {
+        client: "claude-code",
+        session_id: &session_id,
+        client_version: &empty,
+        models: &models,
+        project: &empty,
+        origin: Origin::Disk,
+        started_at: None,
+        ended_at: None,
+        source_path: "log.jsonl",
+        source_sha256: "sha-1",
+        byte_start: 0,
+        byte_end: 512,
+        turn_count: 1,
+        report: &report,
+        gate: &gate,
+        retain: None,
+        digest: &digest,
+        append: false,
+    };
+    let (recorded, count) = store
+        .transcript_session_put_detecting(&session, None, None, |whole| {
+            assert_eq!(whole, "[{\"t\":0}]");
+            vec![signal(&gate, "det-1")]
+        })
+        .unwrap();
+    let id = recorded.id();
+    assert_eq!(recorded, Recorded::New(id));
+    assert_eq!(count, 1);
+    assert_eq!(store.daydream_signals_of(id).unwrap().len(), 1);
+    assert!(
+        store
+            .transcript_session(id)
+            .unwrap()
+            .unwrap()
+            .daydreamed_at
+            .is_some()
+    );
+
+    // The same bytes again: nothing is pending, so nothing is detected.
+    let (recorded, count) = store
+        .transcript_session_put_detecting(&session, None, None, |_: &str| -> Vec<NewSignal> {
+            unreachable!("nothing is pending")
+        })
+        .unwrap();
+    assert_eq!(recorded, Recorded::Unchanged(id));
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn an_older_report_id_keeps_its_row_under_a_new_handle() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    // The older import: the agent's report under its public hash id.
+    let Recorded::New(legacy) = record(
+        &store,
+        &gate,
+        "claude-code",
+        "legacy-1",
+        "sha-old",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    // The same report again, under the store-keyed handle.
+    let handle = clean(&gate, "reported-abc123");
+    let empty = CleanText::default();
+    let models = [clean(&gate, "model-a")];
+    let digest = clean(&gate, "[]");
+    let session = NewSession {
+        client: "claude-code",
+        session_id: &handle,
+        client_version: &empty,
+        models: &models,
+        project: &empty,
+        origin: Origin::AgentReported,
+        started_at: None,
+        ended_at: None,
+        source_path: "",
+        source_sha256: "sha-new",
+        byte_start: 0,
+        byte_end: 512,
+        turn_count: 1,
+        report: &report,
+        gate: &gate,
+        retain: None,
+        digest: &digest,
+        append: false,
+    };
+    let (recorded, count) = store
+        .transcript_session_put_detecting(&session, None, Some(("legacy-1", "sha-old")), |_| {
+            vec![signal(&gate, "k1")]
+        })
+        .unwrap();
+    assert_eq!(recorded, Recorded::Updated(legacy));
+    assert_eq!(count, 1);
+    // The row keeps the id it was recorded under; the handle is only an alias.
+    assert!(
+        store
+            .transcript_session_lookup("claude-code", "reported-abc123")
+            .unwrap()
+            .is_none()
+    );
+    let row = store
+        .transcript_session_lookup("claude-code", "legacy-1")
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.id, legacy);
+    assert_eq!(row.source_sha256, "sha-new");
+    assert_eq!(store.daydream_signals_of(legacy).unwrap().len(), 1);
+}
+
+#[test]
+fn a_legacy_id_the_gate_would_change_is_refused() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let report = quiet_report(&gate);
+    let Recorded::New(_) = record(
+        &store,
+        &gate,
+        "claude-code",
+        "legacy-1",
+        "sha-old",
+        Origin::AgentReported,
+        "",
+        0,
+        512,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    // A gate that no longer accepts that id verbatim.
+    let strict = Scrubber::builder()
+        .without_builtin()
+        .rules_toml("legacy", "[[rules]]\nid = 'legacy'\nregex = 'legacy'\n")
+        .build()
+        .unwrap();
+    let handle = clean(&strict, "reported-xyz");
+    let empty = CleanText::default();
+    let models = [clean(&strict, "model-a")];
+    let digest = clean(&strict, "[]");
+    let session = NewSession {
+        client: "claude-code",
+        session_id: &handle,
+        client_version: &empty,
+        models: &models,
+        project: &empty,
+        origin: Origin::AgentReported,
+        started_at: None,
+        ended_at: None,
+        source_path: "",
+        source_sha256: "sha-new",
+        byte_start: 0,
+        byte_end: 512,
+        turn_count: 1,
+        report: &report,
+        gate: &strict,
+        retain: None,
+        digest: &digest,
+        append: false,
+    };
+    let err = store
+        .transcript_session_put_detecting(&session, None, Some(("legacy-1", "sha-old")), |_| vec![])
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::InvalidField(m) if m.contains("no longer accepted")),
+        "{err}"
+    );
+}
+
+#[test]
+fn pending_signals_are_put_once_for_a_pending_session() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let id = put(&store, &gate, "s1", "sha-a", None).id();
+    let n = store
+        .daydream_pending_signals(id, |digest| {
+            assert_eq!(digest, "[]");
+            vec![signal(&gate, "p1"), signal(&gate, "p2")]
+        })
+        .unwrap();
+    assert_eq!(n, Some(2));
+    assert_eq!(store.daydream_signal_count().unwrap(), 2);
+    assert!(
+        store
+            .transcript_session(id)
+            .unwrap()
+            .unwrap()
+            .daydreamed_at
+            .is_some()
+    );
+    // No longer pending: another writer has dealt with it.
+    assert_eq!(
+        store.daydream_pending_signals(id, |_| vec![]).unwrap(),
+        None
+    );
+    // A quarantined session never becomes pending.
+    let report = Report {
+        quarantined: true,
+        ..Report::default()
+    };
+    let Recorded::New(held) = record(
+        &store,
+        &gate,
+        "claude-code",
+        "q1",
+        "sha-q",
+        Origin::Disk,
+        "q.jsonl",
+        0,
+        10,
+        1,
+        &report,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    assert_eq!(
+        store
+            .daydream_pending_signals(held, |_| vec![signal(&gate, "x")])
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.daydream_signal_count().unwrap(), 2);
+    // Nor does a session that isn't there.
+    assert_eq!(
+        store
+            .daydream_pending_signals(held + 100, |_| vec![])
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn references_that_name_nothing_are_skipped_when_forgetting() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let id = put(&store, &gate, "s1", "sha-a", None).id();
+    store
+        .daydream_signals_put(id, &[signal(&gate, "k1")])
+        .unwrap();
+    let remember = |key: &str, extra: &[(&str, &str)]| {
+        let mut fields: Fields = [("origin".to_owned(), "daydream".to_owned())]
+            .into_iter()
+            .collect();
+        for (k, v) in extra {
+            fields.insert((*k).to_owned(), (*v).to_owned());
+        }
+        store.upsert(key, &fields, None).unwrap();
+    };
+    // References that aren't JSON at all.
+    remember("mem:episodic:bad-json", &[("source_refs", "not json")]);
+    // A turn that isn't a turn number.
+    remember(
+        "mem:episodic:no-turn",
+        &[(
+            "source_refs",
+            r#"[{"client":"claude-code","session":"s1","turn":-1}]"#,
+        )],
+    );
+    // A reference with neither detector nor key, and no key to fall back on.
+    remember(
+        "mem:episodic:no-key",
+        &[(
+            "source_refs",
+            r#"[{"client":"claude-code","session":"s1","turn":0}]"#,
+        )],
+    );
+    // A key with no detector in it.
+    remember(
+        "mem:episodic:no-colon",
+        &[
+            ("signal_key", "nocolon"),
+            (
+                "source_refs",
+                r#"[{"client":"claude-code","session":"s1","turn":0}]"#,
+            ),
+        ],
+    );
+    // A reference naming a detector but no key.
+    remember(
+        "mem:episodic:detector-only",
+        &[(
+            "source_refs",
+            r#"[{"client":"claude-code","session":"s1","turn":0,"detector":"tool_error"}]"#,
+        )],
+    );
+    let keys: Vec<String> = ["bad-json", "no-turn", "no-key", "no-colon", "detector-only"]
+        .iter()
+        .map(|k| format!("mem:episodic:{k}"))
+        .collect();
+    assert_eq!(store.delete_many(&keys).unwrap(), 5);
+    let signals = store.daydream_signals_of(id).unwrap();
+    assert_eq!(signals.len(), 1, "nothing matched, so nothing was scrubbed");
+    assert!(!gate.scan(&signals[0].excerpt).0.is_empty());
+}
+
+#[test]
+fn a_restore_skips_rows_that_arent_what_they_say() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    // The salt this store hashes fingerprints with.
+    store
+        .scrub_fingerprint_add("seed", "plain-lowercase-words")
+        .unwrap();
+    let salt = store.dump_daydream().unwrap().unwrap()["scrub_fingerprints"]["salt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let section = json!({
+        "scrub_rules": [
+            {"kind": "magic", "rule": "x", "body": "y"},
+        ],
+        "scrub_fingerprints": {"salt": salt, "items": [
+            {"label": "odd", "len": 40, "hash": "abc"},
+            {"label": "short", "len": 3,
+             "hash": "0011223344556677889900aabbccddeeff0011223344556677889900aabbccddeeff"},
+        ]},
+        "sessions": [
+            {"client": "codex", "session_id": "s0", "origin": "carrier-pigeon"},
+            {"client": "codex", "session_id": "s1", "origin": "disk",
+             "signals": [
+                 {"detector": "", "signal_key": "k"},
+                 {"detector": "d", "signal_key": ""},
+             ]},
+        ],
+    });
+    let report = store.restore_daydream(&section, &gate, None).unwrap();
+    assert_eq!(report.skipped_invalid, 6);
+    assert_eq!(report.scrub_rules, 0);
+    assert_eq!(report.fingerprints, 0);
+    assert_eq!(report.sessions, 1);
+    assert_eq!(report.signals, 0);
+    assert!(store.scrub_rules().unwrap().is_empty());
+    assert_eq!(
+        store.scrub_fingerprints().unwrap().len(),
+        1,
+        "only the seed came in"
+    );
+    assert_eq!(store.daydream_signal_count().unwrap(), 0);
+}
+
+#[test]
+fn an_unlabelled_rule_file_is_named_after_its_row_in_the_gate() {
+    let store = Store::open_in_memory().unwrap();
+    store
+        .scrub_rule_add(
+            ScrubRuleKind::Rules,
+            "",
+            "[[rules]]\nid = 'zzq'\nregex = 'zzq-[0-9]+'\n",
+        )
+        .unwrap();
+    let built = store.gate_builder().unwrap().build().unwrap();
+    let (out, report) = built.scan(&RawText::from("run zzq-123 now"));
+    assert!(out.as_str().starts_with("run [redacted:zzq#"), "{out}");
+    assert_eq!(report.counts.get("zzq"), Some(&1));
+}
+
+#[test]
+fn an_append_truncates_findings_once_the_report_is_full() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let full = Report {
+        findings: (0..omnimem_scrub::MAX_FINDINGS as u64)
+            .map(|i| Finding {
+                rule: "r".to_owned(),
+                segment: i,
+                offset: 0,
+            })
+            .collect(),
+        ..Report::default()
+    };
+    let Recorded::New(id) = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-1",
+        Origin::Disk,
+        "log.jsonl",
+        0,
+        512,
+        1,
+        &full,
+        "[]",
+        false,
+        &["m"],
+    )
+    .unwrap() else {
+        panic!("a first read is new");
+    };
+    let one_more = Report {
+        findings: vec![Finding {
+            rule: "r".to_owned(),
+            segment: 0,
+            offset: 0,
+        }],
+        ..Report::default()
+    };
+    let more = record(
+        &store,
+        &gate,
+        "codex",
+        "log",
+        "sha-2",
+        Origin::Disk,
+        "log.jsonl",
+        512,
+        1024,
+        1,
+        &one_more,
+        "[]",
+        true,
+        &["m"],
+    )
+    .unwrap();
+    assert_eq!(more, Recorded::Appended(id));
+    let row = store.transcript_session(id).unwrap().unwrap();
+    assert_eq!(row.findings["findings_truncated"], json!(true));
+    assert_eq!(
+        row.findings["findings"].as_array().unwrap().len(),
+        omnimem_scrub::MAX_FINDINGS
+    );
 }

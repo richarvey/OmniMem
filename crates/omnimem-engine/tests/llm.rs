@@ -121,18 +121,21 @@ fn memories(e: &Engine, prefix: &str) -> Vec<Fields> {
 }
 
 fn local_midnight(y: i32, m: u32, d: u32) -> String {
+    py_float_at(y, m, d, 0, 0, 0)
+}
+
+fn local_ts(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> f64 {
     use chrono::{Local, NaiveDate, TimeZone};
     let naive = NaiveDate::from_ymd_opt(y, m, d)
         .unwrap()
-        .and_hms_opt(0, 0, 0)
+        .and_hms_opt(hh, mm, ss)
         .unwrap();
-    omnimem_engine::pyfmt::py_float(
-        Local
-            .from_local_datetime(&naive)
-            .earliest()
-            .unwrap()
-            .timestamp() as f64,
-    )
+    let t = Local.from_local_datetime(&naive).earliest().unwrap();
+    t.timestamp() as f64 + f64::from(t.timestamp_subsec_micros()) / 1e6
+}
+
+fn py_float_at(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> String {
+    omnimem_engine::pyfmt::py_float(local_ts(y, m, d, hh, mm, ss))
 }
 
 #[test]
@@ -762,4 +765,183 @@ fn trust_enrichment_decides_what_an_extraction_starts_as() {
         let note = e.store().get(&source).unwrap().unwrap();
         assert_eq!(omnimem_store::trust_of(&note), "accepted");
     }
+}
+
+#[test]
+fn event_date_edge_values_parse_like_python() {
+    let (e, model) = scripted();
+    model.reply(
+        r#"[{"text":"A","event_date":true},{"text":"B","event_date":"   "},
+           {"text":"C","event_date":"2026-03-15 10:30:45"},{"text":"D","event_date":"nonsense"},
+           {"text":"E","event_date":1234.5},
+           {"text":"F","valid_from":"2026-05-01","valid_to":"2026-01-01"}]"#,
+    );
+    let facts = e.extract_facts("some content worth extracting");
+    assert_eq!(facts.len(), 6, "{facts:?}");
+    assert_eq!(facts[0].event_date, Some(1.0), "true is 1.0");
+    assert_eq!(facts[1].event_date, None, "blank text is nothing");
+    assert_eq!(
+        facts[2].event_date,
+        Some(local_ts(2026, 3, 15, 10, 30, 45)),
+        "a naive local time with seconds"
+    );
+    assert_eq!(facts[3].event_date, None, "unparseable text is nothing");
+    assert_eq!(
+        facts[4].event_date,
+        Some(1234.5),
+        "a number is taken as given"
+    );
+    assert_eq!(
+        (facts[5].valid_from, facts[5].valid_to),
+        (None, None),
+        "an interval that ends before it starts is dropped"
+    );
+}
+
+#[test]
+fn expansion_edge_cases_fail_closed() {
+    let (e, model) = scripted();
+    assert!(
+        e.expand_query("   ").is_empty(),
+        "a blank query never reaches the model"
+    );
+    assert!(model.calls().is_empty());
+
+    let offline = engine_with(EngineConfig::default(), None);
+    assert!(
+        offline.expand_query("anything at all").is_empty(),
+        "no model, no expansion"
+    );
+
+    model.reply("{\"not\": \"an array\"}");
+    assert!(
+        e.expand_query("a real query").is_empty(),
+        "a non-array reply expands to nothing"
+    );
+    assert_eq!(model.calls().len(), 1);
+}
+
+#[test]
+fn tier_two_replies_that_arent_a_verdict_stay_unconfirmed() {
+    let (e, model) = scripted();
+    e.remember(
+        "always use sqlite for local storage",
+        Some("p"),
+        None,
+        "episodic",
+        true,
+        Some("raw"),
+        None,
+        None,
+    )
+    .unwrap();
+    e.remember(
+        "never use sqlite for local storage",
+        Some("p"),
+        None,
+        "episodic",
+        true,
+        Some("raw"),
+        None,
+        None,
+    )
+    .unwrap();
+
+    model.reply("they seem compatible to me"); // no JSON object at all
+    model.reply("{\"is_contradiction\": }"); // a JSON object that doesn't parse
+    model.reply(
+        "{\"is_contradiction\": \"yes\", \"confidence\": 9.5, \"explanation\": \"clamped\"}",
+    ); // only a real true confirms
+    for _ in 0..3 {
+        assert_eq!(
+            e.check_contradictions(None, "episodic", None, true)
+                .unwrap()["contradictions"],
+            json!([])
+        );
+    }
+    assert_eq!(model.calls().len(), 3);
+}
+
+#[test]
+fn a_job_whose_key_is_not_a_memory_key_is_consumed_quietly() {
+    let (e, model) = scripted();
+    e.store()
+        .enqueue_enrichment(&json!({"key": "not a memory key"}))
+        .unwrap();
+    assert!(e.process_next_enrichment().unwrap());
+    assert!(model.calls().is_empty());
+    assert!(memories(&e, "mem:knowledge:").is_empty());
+}
+
+#[test]
+fn a_preference_from_a_projectless_memory_is_global() {
+    let (e, model) = scripted();
+    e.remember(
+        "I prefer tea over coffee",
+        None,
+        None,
+        "episodic",
+        false,
+        Some("full"),
+        None,
+        None,
+    )
+    .unwrap();
+    model.reply(r#"[{"text": "Prefers tea", "kind": "preference"}]"#);
+    assert!(e.process_next_enrichment().unwrap());
+    let prefs = memories(&e, "mem:preference:");
+    assert_eq!(prefs.len(), 1);
+    assert_eq!(prefs[0]["scope"], "global");
+    assert!(!prefs[0].contains_key("project"));
+}
+
+/// A fact with no end of validity of its own takes the source's `valid_to`
+/// (and `valid_from`), marked as the source's so they clear with it (#27).
+#[test]
+fn a_fact_without_its_own_interval_inherits_the_sources() {
+    let (e, model) = scripted();
+    let stored = e
+        .remember_valid(
+            "the api moved to v3 in march",
+            None,
+            None,
+            "episodic",
+            false,
+            Some("full"),
+            None,
+            None,
+            &omnimem_engine::Validity {
+                valid_from: Some("2026-03-01".to_owned()),
+                valid_to: Some("2026-06-01".to_owned()),
+            },
+        )
+        .unwrap();
+    let source = stored["key"].as_str().unwrap().to_owned();
+    model.reply(
+        r#"[{"text": "The API is on v3"}, {"text": "The API left v2", "valid_to": "2027-01-01"}]"#,
+    );
+    assert!(e.process_next_enrichment().unwrap());
+    let facts = memories(&e, "mem:knowledge:");
+    assert_eq!(facts.len(), 2, "{facts:?}");
+
+    let inherited = facts
+        .iter()
+        .find(|f| f["content"] == "The API is on v3")
+        .unwrap();
+    assert_eq!(inherited["valid_to"], local_midnight(2026, 6, 1));
+    assert_eq!(
+        inherited["valid_to_from"], source,
+        "marked as the source's end"
+    );
+    assert_eq!(inherited["valid_from"], local_midnight(2026, 3, 1));
+
+    let own = facts
+        .iter()
+        .find(|f| f["content"] == "The API left v2")
+        .unwrap();
+    assert_eq!(own["valid_to"], local_midnight(2027, 1, 1));
+    assert!(
+        !own.contains_key("valid_to_from"),
+        "its own end is not the source's"
+    );
 }

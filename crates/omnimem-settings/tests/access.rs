@@ -509,3 +509,332 @@ async fn the_stylesheet_and_logo_load_before_sign_in() {
         assert_eq!(status, StatusCode::OK, "{path}: {}", text(response).await);
     }
 }
+
+/// `Debug` names every field but never the password.
+#[test]
+fn access_configs_debug_names_everything_but_the_password() {
+    let debugged = format!("{:?}", with_password());
+    assert!(debugged.contains("AccessConfig"), "{debugged}");
+    assert!(debugged.contains("user: Some(\"admin\")"), "{debugged}");
+    assert!(!debugged.contains("hunter2"), "{debugged}");
+    for field in [
+        "session_seconds",
+        "max_attempts",
+        "window_seconds",
+        "allow_http",
+        "trusted_proxies",
+        "tls",
+    ] {
+        assert!(debugged.contains(field), "{field} missing: {debugged}");
+    }
+    assert!(format!("{:?}", AccessConfig::default()).contains("user: None"));
+}
+
+/// `from_env` clamps a number to its range, falls back to the default on one
+/// that isn't a number, reads a flag, and takes `ADMIN_TRUSTED_PROXIES`
+/// literally.
+#[test]
+fn access_config_from_env_reads_numbers_flags_and_proxy_addresses() {
+    const NAMES: [&str; 7] = [
+        "OAUTH_ADMIN_USER",
+        "OAUTH_ADMIN_PASSWORD",
+        "ADMIN_SESSION_HOURS",
+        "OAUTH_LOGIN_MAX_ATTEMPTS",
+        "OAUTH_LOGIN_WINDOW_SECONDS",
+        "ADMIN_ALLOW_HTTP",
+        "ADMIN_TRUSTED_PROXIES",
+    ];
+    let set = |name: &str, value: &str| unsafe { std::env::set_var(name, value) };
+    set("OAUTH_ADMIN_USER", "admin");
+    set("OAUTH_ADMIN_PASSWORD", "hunter2");
+    set("ADMIN_SESSION_HOURS", "two"); // not a whole number: the default, with a warning
+    set("OAUTH_LOGIN_MAX_ATTEMPTS", "5000000"); // clamped to the 1,000,000 maximum
+    set("OAUTH_LOGIN_WINDOW_SECONDS", "60");
+    set("ADMIN_ALLOW_HTTP", "yes");
+    set("ADMIN_TRUSTED_PROXIES", " 192.0.2.4 , not-an-ip, ::1 ");
+    let config = AccessConfig::from_env();
+    for name in NAMES {
+        unsafe { std::env::remove_var(name) };
+    }
+    assert_eq!(
+        config.credentials,
+        Some(("admin".to_owned(), "hunter2".to_owned()))
+    );
+    assert_eq!(
+        config.session_seconds,
+        12 * 3600,
+        "a number that isn't one uses the default"
+    );
+    assert_eq!(config.max_attempts, 1_000_000, "clamped to the maximum");
+    assert_eq!(config.window_seconds, 60);
+    assert!(config.allow_http, "`yes` is true");
+    assert_eq!(
+        config.trusted_proxies,
+        vec![
+            "192.0.2.4".parse::<std::net::IpAddr>().unwrap(),
+            "::1".parse::<std::net::IpAddr>().unwrap()
+        ]
+    );
+}
+
+/// The login limiter keeps 4096 addresses: once it is full, the one whose
+/// last failure is oldest is forgotten, so no address is locked out forever.
+#[tokio::test]
+async fn the_login_limiter_forgets_the_oldest_address_once_full() {
+    let f = fixture(AccessConfig {
+        credentials: Some(("admin".into(), "hunter2".into())),
+        max_attempts: 1,
+        allow_http: true, // the addresses below are other machines
+        ..AccessConfig::default()
+    });
+    let attempt = |ip: String| {
+        request("POST", "/admin/login", &format!("{ip}:50000"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::from("username=admin&password=nope"))
+            .unwrap()
+    };
+    let wrong_password =
+        |response: &Response<Body>| location(response).contains("error=That%20username");
+    // Fill the limiter: 4096 addresses with one failure each, each blocked.
+    for i in 0..4096 {
+        let ip = format!("10.{}.{}.{}", i >> 16, (i >> 8) & 0xff, i & 0xff);
+        let response = send(&f, attempt(ip)).await;
+        assert!(wrong_password(&response), "{}", location(&response));
+    }
+    // One more address tips it over, and the oldest is the one forgotten.
+    let response = send(&f, attempt("10.255.255.255".to_owned())).await;
+    assert!(wrong_password(&response), "{}", location(&response));
+    let mut forgotten = 0;
+    for i in 0..64 {
+        let response = send(&f, attempt(format!("10.0.0.{i}"))).await;
+        if wrong_password(&response) {
+            forgotten += 1;
+        }
+    }
+    assert!(forgotten >= 1, "the oldest address was forgotten");
+}
+
+/// Only an address in `ADMIN_TRUSTED_PROXIES` may report the browser's
+/// HTTPS, in either header format, and a `Forwarded` parameter with no `=`
+/// is not a protocol.
+#[tokio::test]
+async fn a_trusted_proxy_reports_https_and_a_malformed_forwarded_header_does_not() {
+    let f = fixture(AccessConfig {
+        trusted_proxies: vec!["203.0.113.9".parse::<std::net::IpAddr>().unwrap()],
+        ..with_password()
+    });
+    let via = |headers: &[(&str, &str)]| {
+        let mut builder = request("GET", "/admin/login", REMOTE);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+    for headers in [
+        &[("x-forwarded-proto", "https")][..],
+        &[("x-forwarded-proto", "HTTPS")][..],
+        &[("forwarded", "for=192.0.2.60;proto=https;host=example.com")][..],
+        &[("forwarded", "proto=\"https\"")][..],
+        &[("x-forwarded-proto", "https"), ("forwarded", "proto=https")][..],
+    ] {
+        let response = send(&f, via(headers)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
+    }
+    for headers in [
+        &[("x-forwarded-proto", "http")][..],
+        &[("forwarded", "proto=http")][..],
+        &[("forwarded", "for=192.0.2.60;https")][..], // a parameter with no `=`
+        &[("forwarded", "proto=https, proto=http")][..], // two hops
+        &[("x-forwarded-proto", "http"), ("forwarded", "proto=https")][..], // they disagree
+    ] {
+        let response = send(&f, via(headers)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{headers:?}");
+    }
+    // The same header from an address that isn't trusted says nothing, even
+    // from this machine: a forwarding header makes the request a proxy's.
+    let response = send(
+        &f,
+        request("GET", "/admin/login", LOCAL)
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+/// A no-op subscriber, so a warning's fields (the peer address) are actually
+/// evaluated: with no subscriber installed, `tracing` skips them.
+struct EveryLog;
+
+impl tracing::Subscriber for EveryLog {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The refusal over plain HTTP logs which address it refused.
+#[tokio::test]
+async fn a_refusal_over_plain_http_logs_the_peer_address() {
+    let _ = tracing::dispatcher::set_global_default(tracing::Dispatch::new(EveryLog));
+    let f = fixture(with_password());
+    let response = send(
+        &f,
+        request("GET", "/admin/login", REMOTE)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(text(response).await.contains("HTTPS"));
+}
+
+/// A signed-in page is forwarded to the panel's own router with its query
+/// string whole.
+#[tokio::test]
+async fn a_signed_in_page_is_forwarded_with_its_query_string() {
+    let f = fixture(AccessConfig::default());
+    let cookie = signed_in(&f).await;
+    let response = get(&f, "/admin/memories?page=2&q=rust", Some(&cookie)).await;
+    let status = response.status();
+    assert_eq!(status, StatusCode::OK, "{}", text(response).await);
+}
+
+/// A change without a session is a 401 with the reason, not a redirect (an
+/// htmx fragment would follow one into the middle of a page).
+#[tokio::test]
+async fn a_change_without_a_session_gets_a_401() {
+    let f = fixture(AccessConfig::default());
+    let response = send(
+        &f,
+        request("POST", "/admin/suppressions/add", LOCAL)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("topic=onnxruntime"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(text(response).await, "Sign in to the settings panel first");
+}
+
+/// A login POST that isn't a form at all is a 400, not a sign-in.
+#[tokio::test]
+async fn a_login_post_that_isnt_a_form_is_refused() {
+    let f = fixture(with_password());
+    for content_type in ["text/plain", "application/json"] {
+        let response = send(
+            &f,
+            request("POST", "/admin/login", LOCAL)
+                .header("sec-fetch-site", "same-origin")
+                .header("content-type", content_type)
+                .body(Body::from("username=admin&password=hunter2"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{content_type}");
+        assert_eq!(text(response).await, "The login form didn't arrive whole");
+    }
+}
+
+/// The sign-in link needs its code: without one the browser is sent to the
+/// login page, with no session and no error.
+#[tokio::test]
+async fn a_sign_in_link_without_a_code_goes_to_the_login_page() {
+    let f = fixture(AccessConfig::default());
+    for uri in [
+        "/admin/sign-in",
+        "/admin/sign-in?code=",
+        "/admin/sign-in?other=x",
+    ] {
+        let response = get(&f, uri, None).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{uri}");
+        assert_eq!(location(&response), "/admin/login", "{uri}");
+        assert!(response.headers().get("set-cookie").is_none(), "{uri}");
+    }
+}
+
+/// Signing out with no session still clears the cookie and goes to the
+/// login page.
+#[tokio::test]
+async fn signing_out_without_a_session_still_clears_the_cookie() {
+    let f = fixture(AccessConfig::default());
+    let response = send(
+        &f,
+        request("POST", "/admin/logout", LOCAL)
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/admin/login");
+    let set = response.headers()["set-cookie"].to_str().unwrap();
+    assert!(
+        set.contains("omnimem_admin=;") && set.contains("Max-Age=0"),
+        "{set}"
+    );
+}
+
+/// An empty session cookie value opens nothing, and the token is looked for
+/// among every Cookie header.
+#[tokio::test]
+async fn an_empty_session_cookie_opens_nothing() {
+    let f = fixture(AccessConfig::default());
+    for cookie in [
+        "omnimem_admin=",
+        "omnimem_admin",
+        "a=1; omnimem_admin=; b=2",
+        "omnimem_admin=; omnimem_admin=real",
+    ] {
+        let response = get(&f, "/admin/", Some(cookie)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{cookie}");
+        assert!(location(&response).starts_with("/admin/login"), "{cookie}");
+    }
+    let response = send(
+        &f,
+        request("GET", "/admin/", LOCAL)
+            .header("cookie", "a=1")
+            .header("cookie", "omnimem_admin=guess")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+/// `Origin: null` (what a page with `no-referrer` sends) is not the panel,
+/// and one that matches the Host in any case, with a trailing slash, is.
+#[tokio::test]
+async fn origin_null_is_refused_and_a_matching_origin_in_any_case_is_accepted() {
+    let f = fixture(AccessConfig::default());
+    let cookie = signed_in(&f).await;
+    let post = |origin: &str| {
+        request("POST", "/admin/suppressions/add", LOCAL)
+            .header("cookie", cookie.clone())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("origin", origin)
+            .body(Body::from("topic=onnxruntime"))
+            .unwrap()
+    };
+    for origin in ["null", "127.0.0.1:8765"] {
+        let response = send(&f, post(origin)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let response = send(&f, post("HTTP://127.0.0.1:8765/")).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "case and a trailing slash don't matter"
+    );
+}

@@ -487,7 +487,10 @@ mod tests {
     #[test]
     fn a_public_bind_without_a_token_fails_before_anything_opens() {
         let _env = crate::test_env_lock();
-        // SAFETY: the tests that read these variables hold the lock.
+        // SAFETY: this test holds the lock for the whole run, and puts each
+        // variable back as it found it.
+        let saved_host = std::env::var_os("MCP_HOST");
+        let saved_token = std::env::var_os("MCP_AUTH_TOKEN");
         unsafe {
             std::env::set_var("MCP_HOST", "0.0.0.0");
             std::env::remove_var("MCP_AUTH_TOKEN");
@@ -501,7 +504,17 @@ mod tests {
             Some(&|s| states.lock().unwrap().push(s)),
             &|_| {},
         );
-        unsafe { std::env::remove_var("MCP_HOST") };
+        // SAFETY: this test held the lock throughout.
+        unsafe {
+            match &saved_host {
+                Some(value) => std::env::set_var("MCP_HOST", value),
+                None => std::env::remove_var("MCP_HOST"),
+            }
+            match &saved_token {
+                Some(value) => std::env::set_var("MCP_AUTH_TOKEN", value),
+                None => std::env::remove_var("MCP_AUTH_TOKEN"),
+            }
+        }
         assert!(
             result
                 .unwrap_err()
@@ -558,18 +571,21 @@ mod tests {
         })
     }
 
-    #[test]
-    fn the_services_answer_on_their_port_until_they_are_told_to_stop() {
+    /// One full run of the services in a fresh folder under the temp dir:
+    /// they report `Starting`, then `Running` with the address they bound and
+    /// the memory count, and stop cleanly when the token is cancelled.
+    /// Returns what was reported, the base URL (without `/mcp`) and the
+    /// engine they opened.
+    fn services_round(
+        tag: &str,
+        panel: Option<Panel>,
+        watch_signals: bool,
+        expected_admin: reqwest::StatusCode,
+    ) -> (Vec<ServiceState>, String, Arc<Engine>) {
         use std::sync::mpsc;
 
-        // The services read their settings from the environment, which
-        // other tests set.
-        let _env = crate::test_env_lock();
-        if !services_can_start_offline() {
-            eprintln!("skipping: the embedding model is not in the Hugging Face cache");
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("omnimem-services-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("omnimem-services-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("feeds.yml"), "feeds: []\n").unwrap();
@@ -591,8 +607,8 @@ mod tests {
                     config,
                     &db,
                     shutdown,
-                    false,
-                    Some(Panel::new()),
+                    watch_signals,
+                    panel,
                     Some(&|state| {
                         let _ = states.send(state);
                     }),
@@ -615,40 +631,306 @@ mod tests {
             .expect("the engine is handed over before the services run");
         assert_eq!(memories, engine.store().total_records().unwrap());
         assert!(db.is_file(), "the store is where it was asked for");
-        drop(engine);
 
         let base = mcp_url
             .strip_suffix("/mcp")
-            .expect("the address is the MCP endpoint");
-        assert!(base.starts_with("http://127.0.0.1:"), "{mcp_url}");
-        assert!(!base.ends_with(":0"), "{mcp_url}");
-        {
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap();
-            let get = |path: &str| client.get(format!("{base}{path}")).send().unwrap();
-
-            let health = get("/healthz");
-            assert_eq!(health.status(), 200);
-            assert_eq!(health.text().unwrap(), r#"{"status": "ok"}"#);
-            assert_eq!(get("/metrics").status(), 404);
-            // The panel is served beside MCP, behind its sign-in.
-            let admin = get("/admin");
-            if admin_panel_enabled() {
-                assert!(admin.status().is_redirection(), "{}", admin.status());
-                let login = admin.headers()["location"].to_str().unwrap();
-                assert!(login.starts_with("/admin/login"), "{login}");
-            } else {
-                assert_eq!(admin.status(), 404);
-            }
-        }
-
+            .expect("the address is the MCP endpoint")
+            .to_owned();
+        // The services answer while they run; probe them before the shutdown.
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let get = |path: &str| client.get(format!("{base}{path}")).send().unwrap();
+        let health = get("/healthz");
+        assert_eq!(health.status(), 200, "{base}");
+        assert_eq!(health.text().unwrap(), r#"{"status": "ok"}"#);
+        assert_eq!(get("/metrics").status(), 404);
+        let admin = get("/admin");
+        assert_eq!(
+            admin.status(),
+            expected_admin,
+            "/admin while the services run"
+        );
         shutdown.cancel();
         assert_eq!(next(60), Ok(ServiceState::Stopped));
         services.join().unwrap().unwrap();
         assert!(reported.try_recv().is_err(), "nothing after Stopped");
         let _ = std::fs::remove_dir_all(&dir);
+        (
+            vec![
+                ServiceState::Starting,
+                ServiceState::Running { mcp_url, memories },
+                ServiceState::Stopped,
+            ],
+            base,
+            engine,
+        )
+    }
+
+    #[test]
+    fn the_services_answer_on_their_port_until_they_are_told_to_stop() {
+        // The services read their settings from the environment, which
+        // other tests set.
+        let _env = crate::test_env_lock();
+        if !services_can_start_offline() {
+            eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+            return;
+        }
+        // SAFETY: this test holds the lock for the whole run, and puts the
+        // variable back as it found it.
+        let saved_admin = std::env::var_os("ADMIN_PANEL");
+        // Three rounds: with the panel served (it redirects to its sign-in),
+        // with ADMIN_PANEL=false (404, and the process signals watched), and
+        // headless with no panel at all (also 404).
+        let rounds = [
+            (None, true, false, reqwest::StatusCode::SEE_OTHER),
+            (Some("false"), true, true, reqwest::StatusCode::NOT_FOUND),
+            (None, false, true, reqwest::StatusCode::NOT_FOUND),
+        ];
+        for (i, (admin_env, with_panel, watch_signals, expected_admin)) in
+            rounds.into_iter().enumerate()
+        {
+            // SAFETY: this test holds the lock for the whole run.
+            unsafe {
+                match admin_env {
+                    Some(value) => std::env::set_var("ADMIN_PANEL", value),
+                    None => std::env::remove_var("ADMIN_PANEL"),
+                }
+            }
+            let (states, base, engine) = services_round(
+                &format!("round{i}"),
+                with_panel.then(Panel::new),
+                watch_signals,
+                expected_admin,
+            );
+            assert_eq!(states[0], ServiceState::Starting);
+            let ServiceState::Running { mcp_url, memories } = &states[1] else {
+                panic!("the services did not start: {:?}", states[1])
+            };
+            assert_eq!(*mcp_url, format!("{base}/mcp"));
+            assert_eq!(*memories, engine.store().total_records().unwrap());
+            assert!(base.starts_with("http://127.0.0.1:"), "{base}");
+            assert!(!base.ends_with(":0"), "{base}");
+            assert_eq!(states[2], ServiceState::Stopped);
+            assert_eq!(states.len(), 3, "{states:?}");
+        }
+        // SAFETY: this test held the lock throughout.
+        unsafe {
+            match &saved_admin {
+                Some(value) => std::env::set_var("ADMIN_PANEL", value),
+                None => std::env::remove_var("ADMIN_PANEL"),
+            }
+        }
+    }
+
+    #[test]
+    fn half_made_settings_refuse_to_start_before_anything_opens() {
+        // Each case fails config.validate(), so nothing is opened and no
+        // model is needed: the refusal comes before the engine.
+        type Case = (
+            &'static [(&'static str, Option<&'static str>)],
+            &'static str,
+        );
+        let cases: &[Case] = &[
+            (
+                &[
+                    ("MCP_HOST", Some("0.0.0.0")),
+                    ("MCP_AUTH_TOKEN", None),
+                    ("OAUTH_ENABLED", None),
+                    ("MCP_TLS_CERT", None),
+                    ("MCP_TLS_KEY", None),
+                    ("MCP_ACME_DOMAIN", None),
+                ],
+                "no authentication is configured",
+            ),
+            (
+                &[
+                    ("MCP_HOST", None),
+                    ("OAUTH_ENABLED", Some("true")),
+                    ("OAUTH_ADMIN_USER", None),
+                    ("OAUTH_ADMIN_PASSWORD", None),
+                    ("OAUTH_BASE_URL", None),
+                ],
+                "OAUTH_ADMIN_USER or OAUTH_ADMIN_PASSWORD is missing",
+            ),
+            (
+                &[
+                    ("MCP_HOST", None),
+                    ("OAUTH_ENABLED", Some("true")),
+                    ("OAUTH_ADMIN_USER", Some("admin")),
+                    ("OAUTH_ADMIN_PASSWORD", Some("secret")),
+                    ("OAUTH_BASE_URL", None),
+                ],
+                "OAUTH_BASE_URL is missing",
+            ),
+            (
+                &[
+                    ("MCP_TLS_CERT", Some("/nonexistent/cert.pem")),
+                    ("MCP_TLS_KEY", None),
+                    ("MCP_ACME_DOMAIN", None),
+                ],
+                "is set without MCP_TLS_KEY",
+            ),
+            (
+                &[
+                    ("MCP_TLS_CERT", None),
+                    ("MCP_TLS_KEY", Some("/nonexistent/key.pem")),
+                    ("MCP_ACME_DOMAIN", None),
+                ],
+                "is set without MCP_TLS_CERT",
+            ),
+            (
+                &[
+                    ("MCP_TLS_CERT", Some("/nonexistent/cert.pem")),
+                    ("MCP_TLS_KEY", None),
+                    ("MCP_ACME_DOMAIN", Some("mcp.example.com")),
+                ],
+                "is set as well as",
+            ),
+            (
+                &[
+                    ("MCP_ACME_DOMAIN", Some("*.example.com")),
+                    ("MCP_TLS_CERT", None),
+                    ("MCP_TLS_KEY", None),
+                ],
+                "wildcard",
+            ),
+            (
+                &[
+                    ("MCP_ACME_DOMAIN", Some("192.168.0.1")),
+                    ("MCP_TLS_CERT", None),
+                    ("MCP_TLS_KEY", None),
+                ],
+                "should be a DNS name",
+            ),
+            (
+                &[
+                    ("MCP_ACME_DOMAIN", Some("mcp.example.com")),
+                    ("MCP_ACME_DIRECTORY", Some("http://not-https.example.com")),
+                    ("MCP_TLS_CERT", None),
+                    ("MCP_TLS_KEY", None),
+                ],
+                "should be an https:// directory URL",
+            ),
+        ];
+        for &(vars, needle) in cases {
+            let vars: Vec<(&str, Option<&std::ffi::OsStr>)> = vars
+                .iter()
+                .map(|(name, value)| (*name, value.map(std::ffi::OsStr::new)))
+                .collect();
+            let _env = crate::TestEnv::set(&vars);
+            let states = std::sync::Mutex::new(Vec::new());
+            let result = run_services(
+                Path::new("/nonexistent/omnimem.db"),
+                CancellationToken::new(),
+                false,
+                None,
+                Some(&|state| states.lock().unwrap().push(state)),
+                &|_| {},
+            );
+            let message = format!("{:#}", result.unwrap_err());
+            assert!(message.contains(needle), "{needle} not in: {message}");
+            let states = states.into_inner().unwrap();
+            assert_eq!(states.len(), 2, "{states:?}");
+            assert_eq!(states[0], ServiceState::Starting);
+            assert!(
+                matches!(&states[1], ServiceState::Failed(failed) if failed.contains(needle)),
+                "{states:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tls_settings_decide_the_scheme_and_where_a_fetched_certificate_is_kept() {
+        use omnimem_mcp::TlsSetup;
+
+        // A certificate OmniMem fetches itself is kept beside the database,
+        // which is what serve_until_shutdown's keep_in asks for.
+        let _env = crate::TestEnv::set(&[
+            ("MCP_ACME_DOMAIN", Some("mcp.example.com".as_ref())),
+            ("MCP_TLS_CERT", None),
+            ("MCP_TLS_KEY", None),
+        ]);
+        let mut config = ServerConfig::from_env();
+        let db = Path::new("/var/lib/omnimem/omnimem.db");
+        config.tls.keep_in(data_dir(db).join("acme"));
+        let TlsSetup::Acme(acme) = &config.tls else {
+            panic!("MCP_ACME_DOMAIN should set ACME up: {:?}", config.tls)
+        };
+        assert_eq!(
+            acme.folder.as_deref(),
+            Some(Path::new("/var/lib/omnimem/acme"))
+        );
+        assert!(config.tls.is_on());
+        assert_eq!(config.scheme(), "https");
+        config.validate().unwrap();
+        drop(_env);
+
+        // A pair of files to serve answers HTTPS the same way, fetching nothing.
+        let _env = crate::TestEnv::set(&[
+            ("MCP_ACME_DOMAIN", None),
+            ("MCP_TLS_CERT", Some("/nonexistent/cert.pem".as_ref())),
+            ("MCP_TLS_KEY", Some("/nonexistent/key.pem".as_ref())),
+        ]);
+        let config = ServerConfig::from_env();
+        assert!(matches!(config.tls, TlsSetup::On(_)));
+        assert!(config.tls.is_on());
+        assert_eq!(config.scheme(), "https");
+        config.validate().unwrap();
+        drop(_env);
+
+        // Neither set: plain HTTP.
+        let _env = crate::TestEnv::set(&[
+            ("MCP_ACME_DOMAIN", None),
+            ("MCP_TLS_CERT", None),
+            ("MCP_TLS_KEY", None),
+        ]);
+        let config = ServerConfig::from_env();
+        assert!(matches!(config.tls, TlsSetup::Off));
+        assert!(!config.tls.is_on());
+        assert_eq!(config.scheme(), "http");
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn a_claude_key_starts_the_llm_client_alongside_the_engine() {
+        let _env = crate::TestEnv::set(&[("ANTHROPIC_API_KEY", Some("a-test-key".as_ref()))]);
+        if !services_can_start_offline() {
+            eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("omnimem-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("omnimem.db");
+        let engine = open_engine(&db).expect("the engine opens");
+        assert!(db.is_file(), "the store is where it was asked for");
+        assert!(
+            engine.llm().is_some(),
+            "ANTHROPIC_API_KEY starts the client"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_engine_opens_a_database_with_no_folder_of_its_own() {
+        let _env = crate::TestEnv::set(&[("ANTHROPIC_API_KEY", None)]);
+        if !services_can_start_offline() {
+            eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+            return;
+        }
+        // An empty path is SQLite's own private temporary database: there is
+        // no parent folder to make, and no file is left behind.
+        let engine = open_engine(Path::new("")).expect("the engine opens");
+        assert!(engine.store().total_records().is_ok());
+    }
+
+    #[test]
+    fn a_reading_list_of_the_tests_own_means_the_services_would_not_start_offline() {
+        let _env =
+            crate::TestEnv::set(&[("FEEDS_CONFIG_PATH", Some("/nonexistent/feeds.yml".as_ref()))]);
+        assert!(!services_can_start_offline());
     }
 }
