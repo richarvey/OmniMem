@@ -1234,4 +1234,133 @@ mod tests {
             "invocationMessage": "Asking the server", "toolSpecificData": {"kind": "input", "rawInput": {"q": 1}}});
         assert_eq!(tool_call(&part, &none).kind, ToolKind::Other);
     }
+    #[test]
+    fn user_data_is_where_each_system_keeps_it() {
+        let names = |env: &Env, os: Os| -> Vec<String> {
+            user_data(env, os)
+                .iter()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .collect()
+        };
+        let plain = Env::new("/home/dev", &[]);
+        assert_eq!(
+            names(&plain, Os::Linux),
+            [
+                "/home/dev/.config/Code",
+                "/home/dev/.config/Code - Insiders"
+            ]
+        );
+        assert_eq!(
+            names(&plain, Os::Mac),
+            [
+                "/home/dev/Library/Application Support/Code",
+                "/home/dev/Library/Application Support/Code - Insiders"
+            ]
+        );
+        assert_eq!(
+            names(&plain, Os::Windows),
+            [
+                "/home/dev/AppData/Roaming/Code",
+                "/home/dev/AppData/Roaming/Code - Insiders"
+            ]
+        );
+        // Each system's own variable moves it, and only on that system.
+        let moved = Env::new(
+            "/home/dev",
+            &[("XDG_CONFIG_HOME", "/xdg"), ("APPDATA", "/roaming")],
+        );
+        assert_eq!(names(&moved, Os::Linux)[0], "/xdg/Code");
+        assert_eq!(names(&moved, Os::Windows)[0], "/roaming/Code");
+        assert_eq!(
+            names(&moved, Os::Mac)[0],
+            "/home/dev/Library/Application Support/Code"
+        );
+        // VS Code's own variables come first, a portable install first of all.
+        let vs_code = moved.with("VSCODE_APPDATA", "/data");
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            assert_eq!(names(&vs_code, os), ["/data/Code", "/data/Code - Insiders"]);
+        }
+        let portable = vs_code.with("VSCODE_PORTABLE", "/stick");
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            assert_eq!(names(&portable, os), ["/stick/user-data"]);
+            assert_eq!(
+                roots_for(&portable, os),
+                [
+                    PathBuf::from("/stick/user-data/User/workspaceStorage"),
+                    PathBuf::from("/stick/user-data/User/globalStorage/emptyWindowChatSessions")
+                ]
+            );
+        }
+        // With no home folder and nothing set there is nowhere to look.
+        let mut nowhere = Env::new("/home/dev", &[]);
+        nowhere.home = None;
+        for os in [Os::Linux, Os::Mac, Os::Windows] {
+            assert!(roots_for(&nowhere, os).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_uri_gives_the_name_of_what_it_points_at() {
+        for (uri, name) in [
+            ("file:///work/tide-tables", "tide-tables"),
+            ("file:///work/tide%20tables/", "tide tables"),
+            (
+                "file:///work/Coastal%20Charts.code-workspace",
+                "Coastal Charts",
+            ),
+            (
+                "vscode-remote://ssh-remote%2Bharbour/srv/charts?x=1#top",
+                "charts",
+            ),
+            ("/work/plain/path", "path"),
+            ("C:\\work\\tide-tables", "tide-tables"),
+            // A stray percent sign is itself, and bytes that aren't text survive.
+            ("file:///work/100%25%20done", "100% done"),
+            ("file:///work/50%", "50%"),
+            ("file:///work/%zz", "%zz"),
+            ("file:///work/caf%C3%A9", "café"),
+            ("file://host-only", ""),
+            ("", ""),
+        ] {
+            assert_eq!(uri_name(uri), name, "{uri}");
+        }
+        assert_eq!(uri_path(&json!("file:///a/b")), "file:///a/b");
+        assert_eq!(uri_path(&json!({"scheme": "file", "path": "/a/b"})), "/a/b");
+        assert_eq!(uri_path(&json!({"fsPath": "c:\\a\\b"})), "c:\\a\\b");
+        assert_eq!(
+            uri_path(&json!({"path": "", "fsPath": "/from/fs"})),
+            "/from/fs"
+        );
+        assert_eq!(uri_path(&json!(7)), "");
+    }
+
+    #[test]
+    fn text_is_a_string_or_a_markdown_string() {
+        assert_eq!(markdown(Some(&json!("plain"))), "plain");
+        assert_eq!(
+            markdown(Some(&json!({"value": "wrapped", "isTrusted": false}))),
+            "wrapped"
+        );
+        assert_eq!(markdown(Some(&json!({"uris": {}}))), "");
+        assert_eq!(markdown(Some(&json!(7))), "");
+        assert_eq!(markdown(None), "");
+    }
+
+    #[test]
+    fn a_session_with_no_id_is_named_by_its_file_or_by_a_hash_of_it() {
+        let id = "a7d4e2b9-13f6-4b0a-8c55-9e1d3f7a2c40";
+        assert_eq!(
+            fallback_id(&format!("/x/chatSessions/{id}.jsonl"), b"{}"),
+            id
+        );
+        assert_eq!(fallback_id(&format!("{id}.json"), b"{}"), id);
+        let hashed = fallback_id("chat.json", b"{}");
+        assert_eq!(hashed, format!("export-{}", &sha256_hex(b"{}")[..16]));
+        // Thirty-six characters that aren't an id are not one.
+        assert_eq!(
+            fallback_id("this-name-is-thirty-six-letters-long.json", b"{}"),
+            hashed
+        );
+        assert_ne!(fallback_id("chat.json", b"{ }"), hashed);
+    }
 }

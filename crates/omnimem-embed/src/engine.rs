@@ -415,4 +415,77 @@ mod tests {
         normalise(&mut zero);
         assert_eq!(zero, vec![0.0, 0.0]);
     }
+
+    /// A model directory holding `files`, and the config that names it.
+    fn local_model(files: &[(&str, &str)]) -> (std::path::PathBuf, EmbedConfig) {
+        let dir = crate::download::tests::scratch();
+        for (name, body) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let config = EmbedConfig {
+            model: dir.to_string_lossy().into_owned(),
+            ..EmbedConfig::default()
+        };
+        (dir, config)
+    }
+
+    #[test]
+    fn a_directory_missing_a_file_is_a_model_that_is_not_there() {
+        for (present, missing) in [
+            (TOKENIZER_FILE, "onnx/model.onnx"),
+            ("onnx/model.onnx", TOKENIZER_FILE),
+        ] {
+            let (dir, config) = local_model(&[(present, "{}")]);
+            let Err(error) = Embedder::load(&config) else {
+                panic!("{missing} is missing")
+            };
+            assert!(
+                matches!(&error, EmbedError::ModelUnavailable { file, .. } if file == missing),
+                "{error}"
+            );
+            assert!(error.is_model_unavailable());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn pooling_the_engine_cannot_reproduce_is_refused_before_the_graph_is_opened() {
+        let (dir, config) = local_model(&[
+            ("onnx/model.onnx", "not a graph"),
+            (TOKENIZER_FILE, "{}"),
+            (
+                "1_Pooling/config.json",
+                r#"{"pooling_mode_weightedmean_tokens": true}"#,
+            ),
+        ]);
+        let Err(error) = Embedder::load(&config) else {
+            panic!("weighted mean pooling is not implemented")
+        };
+        assert!(
+            matches!(error, EmbedError::UnsupportedPooling { .. }),
+            "{error}"
+        );
+        assert!(!error.is_model_unavailable());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_graph_is_a_runtime_error_and_not_a_missing_model() {
+        let (dir, mut config) =
+            local_model(&[("onnx/model.onnx", "not a graph"), (TOKENIZER_FILE, "{}")]);
+        config.threads = Some(2);
+        let Err(error) = Embedder::load(&config) else {
+            panic!("the file is not an ONNX graph")
+        };
+        assert!(matches!(error, EmbedError::Runtime(_)), "{error}");
+        // Present and broken: a test must fail on this, not skip.
+        assert!(!error.is_model_unavailable());
+        assert!(
+            error.to_string().starts_with("ONNX Runtime error: "),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

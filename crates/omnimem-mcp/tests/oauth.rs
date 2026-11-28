@@ -987,3 +987,402 @@ async fn each_listed_base_url_answers_on_its_own_address() {
         "* names addresses, it doesn't let hosts in"
     );
 }
+
+/// Register, authorise, sign in and exchange the code: the client and its
+/// tokens.
+async fn signed_in(app: &Router, registration: &str) -> (Value, Value) {
+    let client = send(app, json_post("/register", registration)).await.json();
+    let client_id = client["client_id"].as_str().unwrap();
+    let verifier = "v".repeat(50);
+    let authorised = send(
+        app,
+        get(&format!(
+            "/authorize?{}",
+            encode(&[
+                ("client_id", client_id),
+                ("response_type", "code"),
+                ("code_challenge", &challenge(&verifier)),
+            ])
+        )),
+    )
+    .await;
+    assert_eq!(authorised.status, StatusCode::FOUND, "{}", authorised.body);
+    let session = authorised
+        .header("location")
+        .unwrap()
+        .split("session=")
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let back = send(
+        app,
+        form(
+            "/oauth/login",
+            &[
+                ("session", &session),
+                ("username", "admin"),
+                ("password", "secret123"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(back.status, StatusCode::FOUND, "{}", back.body);
+    let code = back
+        .header("location")
+        .unwrap()
+        .split("code=")
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let mut exchange = Request::post("/token")
+        .header(header::HOST, HOST)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    let mut pairs = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", client_id),
+        ("code_verifier", verifier.as_str()),
+    ];
+    match client["token_endpoint_auth_method"].as_str() {
+        Some("client_secret_basic") => {
+            exchange = exchange.header(header::AUTHORIZATION, basic(&client));
+        }
+        Some("client_secret_post") => {
+            pairs.push(("client_secret", client["client_secret"].as_str().unwrap()));
+        }
+        _ => {}
+    }
+    let tokens = send(app, exchange.body(Body::from(encode(&pairs))).unwrap()).await;
+    assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.body);
+    assert_eq!(tokens.header("cache-control"), Some("no-store"));
+    (client.clone(), tokens.json())
+}
+
+/// The client's ID and secret as an HTTP Basic `Authorization` value.
+fn basic(client: &Value) -> String {
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!(
+            "{}:{}",
+            client["client_id"].as_str().unwrap(),
+            client["client_secret"].as_str().unwrap()
+        ))
+    )
+}
+
+#[tokio::test]
+async fn a_client_registered_for_basic_authentication_uses_the_authorization_header() {
+    let app = app();
+    let (client, tokens) = signed_in(
+        &app,
+        r#"{"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "token_endpoint_auth_method": "client_secret_basic"}"#,
+    )
+    .await;
+    let bearer = format!("Bearer {}", tokens["access_token"].as_str().unwrap());
+    assert_eq!(
+        send(&app, mcp_post(Some(&bearer))).await.status,
+        StatusCode::OK
+    );
+
+    let revoke = |authorization: Option<String>| {
+        let mut request = Request::post("/revoke")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(value) = authorization {
+            request = request.header(header::AUTHORIZATION, value);
+        }
+        request
+            .body(Body::from(encode(&[
+                ("token", tokens["access_token"].as_str().unwrap()),
+                ("client_id", client["client_id"].as_str().unwrap()),
+            ])))
+            .unwrap()
+    };
+    // Without the header the client hasn't said who it is, and the
+    // revocation endpoint has its own name for that.
+    let anonymous = send(&app, revoke(None)).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        anonymous.json(),
+        serde_json::json!({
+            "error": "unauthorized_client",
+            "error_description": "Missing or invalid Basic authentication in Authorization header",
+        })
+    );
+    assert_eq!(
+        send(&app, mcp_post(Some(&bearer))).await.status,
+        StatusCode::OK,
+        "a refused revocation revokes nothing"
+    );
+
+    let revoked = send(&app, revoke(Some(basic(&client)))).await;
+    assert_eq!(revoked.status, StatusCode::OK);
+    assert_eq!(revoked.header("cache-control"), Some("no-store"));
+    assert_eq!(revoked.header("pragma"), Some("no-cache"));
+    assert_eq!(
+        send(&app, mcp_post(Some(&bearer))).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_preflight_for_a_method_or_header_the_route_does_not_take_is_refused() {
+    let app = app();
+    let preflight = |method: &str, headers: &str| {
+        Request::options("/token")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, "https://chat.mistral.ai")
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, method)
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, headers)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let allowed = send(
+        &app,
+        preflight("POST", "Content-Type, MCP-Protocol-Version"),
+    )
+    .await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    assert_eq!(allowed.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(
+        allowed.header("access-control-allow-methods"),
+        Some("POST, OPTIONS")
+    );
+    assert_eq!(allowed.header("access-control-max-age"), Some("600"));
+
+    for (method, headers, said) in [
+        ("DELETE", "content-type", "Disallowed CORS method"),
+        ("POST", "x-secret", "Disallowed CORS headers"),
+        ("PUT", "authorization", "Disallowed CORS method, headers"),
+    ] {
+        let refused = send(&app, preflight(method, headers)).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::BAD_REQUEST,
+            "{method} {headers}"
+        );
+        assert_eq!(refused.body, said);
+        assert_eq!(refused.header("access-control-allow-origin"), Some("*"));
+    }
+
+    // The request itself, from a browser, is answered for any origin.
+    let from_browser = Request::post("/token")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, "https://chat.mistral.ai")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("grant_type=authorization_code"))
+        .unwrap();
+    let answered = send(&app, from_browser).await;
+    assert_eq!(answered.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answered.header("access-control-allow-origin"), Some("*"));
+}
+
+#[tokio::test]
+async fn sign_in_takes_a_posted_form_and_refuses_a_body_too_large_to_be_one() {
+    let app = app();
+    let client = send(
+        &app,
+        json_post(
+            "/register",
+            r#"{"redirect_uris": ["https://claude.ai/api/mcp/auth_callback"], "client_name": "<b>Tide</b> & Tables"}"#,
+        ),
+    )
+    .await
+    .json();
+    let code_challenge = challenge(&"v".repeat(50));
+
+    // /authorize by POST reads the same parameters from the form.
+    let authorised = send(
+        &app,
+        form(
+            "/authorize",
+            &[
+                ("client_id", client["client_id"].as_str().unwrap()),
+                ("response_type", "code"),
+                ("code_challenge", &code_challenge),
+                ("state", "from a form"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(authorised.status, StatusCode::FOUND, "{}", authorised.body);
+    assert_eq!(authorised.header("cache-control"), Some("no-store"));
+    let location = authorised.header("location").unwrap();
+    assert!(
+        location.starts_with("https://mcp.example.com/oauth/login?session="),
+        "{location}"
+    );
+    let session = location.split("session=").nth(1).unwrap().to_owned();
+
+    // The page says who is asking and where the browser goes, escaped.
+    let page = send(&app, get(&format!("/oauth/login?session={session}"))).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(
+        page.body
+            .contains("<strong>&lt;b&gt;Tide&lt;/b&gt; &amp; Tables</strong>"),
+        "the client's name, escaped"
+    );
+    assert!(page.body.contains("<strong>claude.ai</strong>"));
+
+    // A wrong password keeps the sign-in open and says so on the page.
+    let wrong = send(
+        &app,
+        form(
+            "/oauth/login",
+            &[
+                ("session", &session),
+                ("username", "admin"),
+                ("password", "nope"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert!(wrong.body.contains("Invalid username or password."));
+    assert!(wrong.body.contains(&session), "the form keeps its session");
+
+    let back = send(
+        &app,
+        form(
+            "/oauth/login",
+            &[
+                ("session", &session),
+                ("username", "admin"),
+                ("password", "secret123"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(back.status, StatusCode::FOUND);
+    assert!(
+        back.header("location")
+            .unwrap()
+            .ends_with("&state=from+a+form"),
+        "{:?}",
+        back.header("location")
+    );
+    // The same form again: the sign-in has been used.
+    let again = send(
+        &app,
+        form(
+            "/oauth/login",
+            &[
+                ("session", &session),
+                ("username", "admin"),
+                ("password", "secret123"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(again.status, StatusCode::BAD_REQUEST);
+    assert!(again.body.contains("Session expired. Please try again."));
+
+    // Nothing here is bigger than a form, so nothing bigger is read.
+    let huge = "x".repeat(65 * 1024);
+    for path in ["/authorize", "/oauth/login"] {
+        let refused = send(&app, form(path, &[("state", &huge)])).await;
+        assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        assert_eq!(refused.body, "Request body too large", "{path}");
+    }
+    let registration =
+        format!(r#"{{"redirect_uris": ["https://a.example/cb"], "client_name": "{huge}"}}"#);
+    let refused = send(&app, json_post("/register", &registration)).await;
+    assert_eq!(refused.status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// HTTP/2 and absolute-form requests carry the address in the request
+/// target, with no Host header: the guard and the documents read it there.
+#[tokio::test]
+async fn a_request_with_no_host_header_is_answered_for_the_address_in_its_target() {
+    let app = app();
+    let discovery = Request::get("https://mcp.example.com/.well-known/oauth-authorization-server")
+        .body(Body::empty())
+        .unwrap();
+    let reply = send(&app, discovery).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["issuer"], "https://mcp.example.com/");
+
+    let elsewhere = Request::get("https://evil.example/.well-known/oauth-authorization-server")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&app, elsewhere).await.status,
+        StatusCode::MISDIRECTED_REQUEST
+    );
+    let nowhere = Request::get("/.well-known/oauth-authorization-server")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        send(&app, nowhere).await.status,
+        StatusCode::MISDIRECTED_REQUEST
+    );
+}
+
+/// With OAuth on and `MCP_AUTH_TOKEN` set as well, the shared token still
+/// opens `/mcp`, and a wrong one is told where to sign in.
+#[tokio::test]
+async fn the_shared_token_opens_mcp_beside_oauth() {
+    let engine = Arc::new(Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    ));
+    let config = ServerConfig {
+        auth_token: Some("s3cret".into()),
+        oauth: OAuthSetup::On(OAuthConfig::new(
+            "https://mcp.example.com",
+            "admin",
+            "secret123",
+        )),
+        ..ServerConfig::default()
+    };
+    let app = router(engine, &config, CancellationToken::new()).unwrap();
+    for scheme in ["Bearer", "bearer", "BEARER"] {
+        assert_eq!(
+            send(&app, mcp_post(Some(&format!("{scheme} s3cret"))))
+                .await
+                .status,
+            StatusCode::OK,
+            "{scheme}"
+        );
+    }
+    let wrong = send(&app, mcp_post(Some("Bearer guess"))).await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    let challenge = wrong.header("www-authenticate").unwrap();
+    assert!(
+        challenge.starts_with(r#"Bearer error="invalid_token""#)
+            && challenge.ends_with(
+                r#"resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
+            ),
+        "{challenge}"
+    );
+    assert_eq!(wrong.json()["error"], "invalid_token");
+    // An empty token is no token, whatever the shared one is.
+    assert_eq!(
+        send(&app, mcp_post(Some("Bearer "))).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn a_base_url_oauth_cannot_serve_refuses_to_build_the_router() {
+    let engine = Arc::new(Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    ));
+    let config = ServerConfig {
+        oauth: OAuthSetup::On(OAuthConfig::new(
+            "http://mcp.example.com",
+            "admin",
+            "secret123",
+        )),
+        ..ServerConfig::default()
+    };
+    let refused = router(engine, &config, CancellationToken::new()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "refusing to start: OAUTH_BASE_URL=http://mcp.example.com must use https (plain http \
+         only for localhost)"
+    );
+}

@@ -280,4 +280,38 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn the_persons_own_hooks_are_in_cursors_folder() {
+        // Read where it is, never written: this is the real home folder.
+        let Some(home) = home() else {
+            panic!("no home folder")
+        };
+        assert!(home.ends_with(".cursor"), "{}", home.display());
+        assert_eq!(hooks_path(None), Some(home.join("hooks.json")));
+        // Cursor has been used here exactly when its folder is there.
+        assert_eq!(installed(), home.is_dir());
+    }
+
+    #[test]
+    fn a_hooks_file_that_cannot_be_read_is_not_written_over() {
+        let dir = scratch("unreadable");
+        // A folder where the file should be.
+        let path = dir.join("hooks.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let HooksState::Unreadable(why) = hooks_state(&path, "omnimem") else {
+            panic!("a folder is not a hooks file")
+        };
+        assert!(why.starts_with("couldn't read "), "{why}");
+        assert!(write_hooks(&path, "omnimem").is_err());
+        assert!(path.is_dir());
+
+        // An empty file is a file with no hooks yet.
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, "\n").unwrap();
+        assert_eq!(hooks_state(&empty, "omnimem"), HooksState::Missing);
+        write_hooks(&empty, "omnimem").unwrap();
+        assert_eq!(hooks_state(&empty, "omnimem"), HooksState::Current);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

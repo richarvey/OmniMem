@@ -400,3 +400,33 @@ pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Client, client, plural};
+
+    #[test]
+    fn a_client_is_known_by_its_id_and_an_unknown_one_is_told_which_there_are() {
+        assert_eq!(client(None).unwrap(), None);
+        assert_eq!(
+            client(Some("claude-code")).unwrap(),
+            Some(Client::ClaudeCode)
+        );
+        let refused = client(Some("netscape")).unwrap_err().to_string();
+        let (said, offered) = refused.split_once(" Use one of: ").unwrap();
+        assert_eq!(said, r#""netscape" isn't a client OmniMem knows."#);
+        // Everything it offers is something it takes, and nothing is left out.
+        let offered: Vec<&str> = offered.split(", ").collect();
+        assert_eq!(offered.len(), Client::ALL.len());
+        for (id, known) in offered.iter().zip(Client::ALL) {
+            assert_eq!(client(Some(id)).unwrap(), Some(known), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_count_is_followed_by_one_thing_or_several() {
+        assert_eq!(plural(0, "session", "sessions"), "0 sessions");
+        assert_eq!(plural(1, "session", "sessions"), "1 session");
+        assert_eq!(plural(2, "tool call", "tool calls"), "2 tool calls");
+    }
+}

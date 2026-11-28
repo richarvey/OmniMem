@@ -879,5 +879,105 @@ mod tests {
         assert_eq!(back.memories, bundle.memories);
         assert_eq!(back.feeds, bundle.feeds);
         assert!(unstash_bundle("{}").is_none());
+        assert!(unstash_bundle("not json").is_none());
+        // Every part has to be the shape it was stashed in.
+        let mut wrong = stash_bundle(&bundle);
+        wrong["memories"] = json!({"mem:episodic:1": "x"});
+        assert!(unstash_bundle(&wrong.to_string()).is_none());
+        let mut wrong = stash_bundle(&bundle);
+        wrong["feeds"] = json!(["https://example.com"]);
+        assert!(unstash_bundle(&wrong.to_string()).is_none());
+    }
+
+    #[test]
+    fn accepting_a_suggestion_says_what_became_of_the_skill() {
+        let drafted = accepted_message("rust", &json!({"status": "proposal"})).unwrap();
+        assert!(drafted.contains("Pending proposals"), "{drafted}");
+        let same = accepted_message("rust", &json!({"status": "unchanged"})).unwrap();
+        assert!(same.contains("nothing new to accept"), "{same}");
+
+        // Anything else is the compiler's own reason, its note first.
+        let noted = accepted_message("rust", &json!({"status": "empty", "note": "no lessons"}));
+        assert!(
+            noted
+                .unwrap_err()
+                .ends_with("couldn't be redrafted: no lessons")
+        );
+        let refused = accepted_message("rust", &json!({"status": "error", "reason": "busy"}));
+        assert!(
+            refused
+                .unwrap_err()
+                .ends_with("couldn't be redrafted: busy")
+        );
+        let silent = accepted_message("rust", &json!({}));
+        assert!(
+            silent
+                .unwrap_err()
+                .ends_with("couldn't be redrafted: the compiler gave no reason")
+        );
+    }
+
+    #[test]
+    fn a_forms_domain_and_article_are_checked_before_anything_runs() {
+        let form = |pairs: &[(&str, &str)]| -> FormData {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            domain_from(&form(&[]), "Missing."),
+            Err("Missing.".to_owned())
+        );
+        assert_eq!(
+            domain_from(&form(&[("domain", "  ")]), "Missing."),
+            Err("Missing.".to_owned())
+        );
+        assert_eq!(
+            domain_from(&form(&[("domain", "Not Valid!")]), "Missing."),
+            Err(INVALID_DOMAIN.to_owned())
+        );
+        // An alias is answered with the domain it stands for.
+        assert_eq!(
+            domain_from(&form(&[("domain", " golang ")]), "Missing."),
+            Ok("go".to_owned())
+        );
+
+        assert_eq!(
+            article_from(&form(&[("key", " mem:knowledge:01A ")])),
+            Ok("mem:knowledge:01A".to_owned())
+        );
+        assert!(article_from(&form(&[("key", "mem:episodic:01A")])).is_err());
+        assert!(article_from(&form(&[])).is_err());
+    }
+
+    #[test]
+    fn stored_lists_that_are_not_lists_read_as_empty() {
+        assert!(json_list(None).is_empty());
+        assert!(json_list(Some(&String::new())).is_empty());
+        assert!(json_list(Some(&"not json".to_owned())).is_empty());
+        assert!(json_list(Some(&r#"{"a": 1}"#.to_owned())).is_empty());
+        assert_eq!(
+            json_list(Some(&r#"["a", 2]"#.to_owned())),
+            [json!("a"), json!(2)]
+        );
+        assert_eq!(short_name("mem:skill:gen:rust-local"), "rust-local");
+        assert_eq!(short_name("plain"), "plain");
+        assert_eq!(plural(1, "memory", "memories"), "1 memory");
+        assert_eq!(plural(0, "memory", "memories"), "0 memories");
+    }
+
+    #[test]
+    fn only_an_engines_refusal_becomes_the_partials_error() {
+        let refused = refusal(Err(EngineError::Invalid("Nothing proposed".into()))).unwrap();
+        assert_eq!(
+            refused,
+            json!({"status": "error", "reason": "Nothing proposed"})
+        );
+        assert!(refusal(Err(EngineError::Io("disk".into()))).is_err());
+        assert_eq!(
+            refusal(Ok(json!({"status": "proposal"}))).unwrap()["status"],
+            "proposal"
+        );
     }
 }

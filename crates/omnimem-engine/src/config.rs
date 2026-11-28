@@ -827,4 +827,391 @@ mod tests {
             (Agent, Human)
         );
     }
+
+    /// `from_env` with every one of `vars` set for the read. None of the
+    /// tests below sets `GRAVEYARD_SCOPE` or `AUDIT_LOG`, which the tests
+    /// above also read with the lock released.
+    fn read(vars: &[(&str, &str)]) -> EngineConfig {
+        match vars.split_first() {
+            None => EngineConfig::from_env(PathBuf::from("data/backups")),
+            Some(((name, value), rest)) => with_var(name, value, || read(rest)),
+        }
+    }
+
+    #[test]
+    fn every_mode_is_spelt_as_its_setting_spells_it() {
+        for scope in [GraveyardScope::Project, GraveyardScope::All] {
+            assert_eq!(GraveyardScope::parse(scope.as_str()), Some(scope));
+        }
+        assert_eq!(GraveyardScope::Project.as_str(), "project");
+        assert_eq!(GraveyardScope::All.as_str(), "all");
+
+        for approval in [HumanApproval::Human, HumanApproval::Agent] {
+            assert_eq!(HumanApproval::parse(approval.as_str()), Some(approval));
+        }
+        assert_eq!(HumanApproval::Human.as_str(), "human");
+        assert_eq!(HumanApproval::Agent.as_str(), "agent");
+
+        for trust in [EnrichmentTrust::Candidate, EnrichmentTrust::Accepted] {
+            assert_eq!(EnrichmentTrust::parse(trust.as_str()), Some(trust));
+        }
+        assert_eq!(EnrichmentTrust::Candidate.as_str(), "candidate");
+        assert_eq!(EnrichmentTrust::Accepted.as_str(), "accepted");
+        assert_eq!(EnrichmentTrust::parse("trusted"), None);
+
+        for mode in [DaydreamMode::Off, DaydreamMode::Manual, DaydreamMode::Hooks] {
+            assert_eq!(DaydreamMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(DaydreamMode::Off.as_str(), "off");
+        assert_eq!(DaydreamMode::Manual.as_str(), "manual");
+        assert_eq!(DaydreamMode::Hooks.as_str(), "hooks");
+        assert_eq!(DaydreamMode::parse(" HOOKS "), Some(DaydreamMode::Hooks));
+        assert_eq!(DaydreamMode::parse("always"), None);
+        assert_eq!(DaydreamMode::parse(""), None);
+        assert_eq!(DaydreamMode::default(), DaydreamMode::Manual);
+    }
+
+    #[test]
+    fn daydream_settings_parse_and_a_bad_mode_stays_manual() {
+        let d = EngineConfig::default();
+        assert_eq!(d.daydream, DaydreamMode::Manual);
+        assert_eq!(d.daydream_sources, None);
+        assert_eq!(d.daydream_min_sessions, 2);
+        assert!(!d.daydream_llm);
+
+        let mode = |value: &str| read(&[("DAYDREAM", value)]).daydream;
+        assert_eq!(mode("off"), DaydreamMode::Off);
+        assert_eq!(mode(" Hooks "), DaydreamMode::Hooks);
+        assert_eq!(mode("manual"), DaydreamMode::Manual);
+        assert_eq!(
+            mode("on"),
+            DaydreamMode::Manual,
+            "not a mode, so the default"
+        );
+
+        let sources = |value: &str| read(&[("DAYDREAM_SOURCES", value)]).daydream_sources;
+        assert_eq!(
+            sources(" Claude-Code, ,CURSOR,"),
+            Some(vec!["claude-code".to_owned(), "cursor".to_owned()])
+        );
+        assert_eq!(sources(","), Some(Vec::new()), "set, and naming no client");
+        assert_eq!(sources("   "), None, "blank is unset: every client");
+
+        let sessions =
+            |value: &str| read(&[("DAYDREAM_MIN_SESSIONS", value)]).daydream_min_sessions;
+        assert_eq!(sessions("5"), 5);
+        assert_eq!(sessions("0"), 1, "a pattern has to turn up at least once");
+        assert_eq!(sessions("-3"), 2, "not a count, so the default");
+        assert_eq!(sessions("several"), 2);
+
+        let llm = |value: &str| read(&[("DAYDREAM_LLM", value)]).daydream_llm;
+        for on in ["on", "TRUE", "1", "Yes"] {
+            assert!(llm(on), "{on}");
+        }
+        for off in ["off", "0", "enabled", "no"] {
+            assert!(!llm(off), "{off}");
+        }
+    }
+
+    #[test]
+    fn transcript_retention_from_the_environment_keeps_nothing_on_a_bad_value() {
+        let days =
+            |value: &str| with_var("TRANSCRIPT_RETENTION", value, transcript_retention_from_env);
+        assert_eq!(days("scrubbed:30"), Some(30));
+        assert_eq!(days(" SCRUBBED:7 "), Some(7));
+        assert_eq!(days("none"), None);
+        assert_eq!(days("scrubbed:0"), None);
+        assert_eq!(days("forever"), None);
+        assert_eq!(days("raw:30"), None);
+        assert_eq!(
+            read(&[("TRANSCRIPT_RETENTION", "scrubbed:14")]).transcript_retention_days,
+            Some(14)
+        );
+        assert_eq!(
+            read(&[("TRANSCRIPT_RETENTION", "everything")]).transcript_retention_days,
+            None
+        );
+    }
+
+    #[test]
+    fn whole_number_settings_are_held_inside_their_ranges() {
+        let c = read(&[
+            ("RECALL_EXPAND_COUNT", "0"),
+            ("MEMORY_RECALL_TOP_K", "500"),
+            ("STALE_MEMORY_DAYS", "-5"),
+            ("AUTO_MAINTENANCE_INTERVAL", "-1"),
+            ("SKILL_FEED_MAX_ARTICLES", "-3"),
+            ("SKILL_KNOWLEDGE_WATCH_DAYS", "-1"),
+            ("SKILL_SCAN_MAX_PROPOSALS", "-1"),
+            ("SKILL_SCAN_MIN_POOL", "0"),
+        ]);
+        assert_eq!(c.recall_expand_count, 1);
+        assert_eq!(c.recall_top_k, 50);
+        assert_eq!(c.stale_memory_days, 0);
+        assert_eq!(c.auto_maintenance_interval, 0);
+        assert_eq!(c.skill_feed_max_articles, 0);
+        assert_eq!(c.skill_knowledge_watch_days, 0);
+        assert_eq!(c.skill_scan_max_proposals, 0);
+        assert_eq!(c.skill_scan_min_pool, 1);
+
+        let c = read(&[
+            ("RECALL_EXPAND_COUNT", "99"),
+            ("MEMORY_RECALL_TOP_K", "0"),
+            ("STALE_MEMORY_DAYS", "45"),
+            ("AUTO_MAINTENANCE_INTERVAL", "25"),
+            ("SKILL_FEED_MAX_ARTICLES", "5"),
+            ("SKILL_KNOWLEDGE_WATCH_DAYS", "30"),
+            ("SKILL_SCAN_MAX_PROPOSALS", "8"),
+            ("SKILL_SCAN_MIN_POOL", "6"),
+        ]);
+        assert_eq!(c.recall_expand_count, 10);
+        assert_eq!(c.recall_top_k, 1);
+        assert_eq!(c.stale_memory_days, 45);
+        assert_eq!(c.auto_maintenance_interval, 25);
+        assert_eq!(c.skill_feed_max_articles, 5);
+        assert_eq!(c.skill_knowledge_watch_days, 30);
+        assert_eq!(c.skill_scan_max_proposals, 8);
+        assert_eq!(c.skill_scan_min_pool, 6);
+
+        // What isn't a number at all is the default, not zero.
+        let d = EngineConfig::default();
+        let c = read(&[
+            ("RECALL_EXPAND_COUNT", "three"),
+            ("MEMORY_RECALL_TOP_K", "5.5"),
+            ("STALE_MEMORY_DAYS", "a month"),
+            ("SKILL_SCAN_MIN_POOL", ""),
+        ]);
+        assert_eq!(c.recall_expand_count, d.recall_expand_count);
+        assert_eq!(c.recall_top_k, d.recall_top_k);
+        assert_eq!(c.stale_memory_days, d.stale_memory_days);
+        assert_eq!(c.skill_scan_min_pool, d.skill_scan_min_pool);
+    }
+
+    #[test]
+    fn durations_are_whole_seconds_and_zero_switches_a_cache_off() {
+        let c = read(&[
+            ("ABANDONED_CACHE_TTL_SECONDS", "0"),
+            ("PROJECT_DOMAIN_CACHE_TTL_SECONDS", "5"),
+            ("SKILL_PROPOSAL_TTL_SECONDS", "120"),
+        ]);
+        assert_eq!(c.abandoned_cache_ttl, Duration::ZERO);
+        assert_eq!(c.domain_cache_ttl, Duration::from_secs(5));
+        assert_eq!(c.skill_proposal_ttl, Duration::from_secs(120));
+
+        let c = read(&[
+            ("ABANDONED_CACHE_TTL_SECONDS", "-1"),
+            ("PROJECT_DOMAIN_CACHE_TTL_SECONDS", "soon"),
+            ("SKILL_PROPOSAL_TTL_SECONDS", "1.5"),
+        ]);
+        let d = EngineConfig::default();
+        assert_eq!(c.abandoned_cache_ttl, d.abandoned_cache_ttl);
+        assert_eq!(c.domain_cache_ttl, d.domain_cache_ttl);
+        assert_eq!(c.skill_proposal_ttl, d.skill_proposal_ttl);
+    }
+
+    #[test]
+    fn every_score_and_weight_is_clamped_to_nought_to_one() {
+        const UNIT_SETTINGS: [&str; 13] = [
+            "RECALL_MIN_SCORE",
+            "RECALL_WEAK_SCORE",
+            "RECALL_EXPERIENCE_SPAN",
+            "DEPRIORITISED_WEIGHT",
+            "TRUST_DISPUTED_WEIGHT",
+            "TRUST_CANDIDATE_WEIGHT",
+            "VALIDITY_EXPIRED_WEIGHT",
+            "DEDUP_SIMILARITY_THRESHOLD",
+            "CONTRADICTION_SIMILARITY_THRESHOLD",
+            "SKILL_MIN_SCORE",
+            "SKILL_CLUSTER_THRESHOLD",
+            "SKILL_DOMAIN_SUGGEST_THRESHOLD",
+            "SKILL_KNOWLEDGE_WATCH_THRESHOLD",
+        ];
+        let values = |c: &EngineConfig| {
+            [
+                c.recall_min_score,
+                c.recall_weak_score,
+                c.recall_experience_span,
+                c.deprioritised_weight,
+                c.trust_disputed_weight,
+                c.trust_candidate_weight,
+                c.validity_expired_weight,
+                c.dedup_threshold,
+                c.contradiction_threshold,
+                c.skill_min_score,
+                c.skill_cluster_threshold,
+                c.skill_domain_suggest_threshold,
+                c.skill_knowledge_watch_threshold,
+            ]
+        };
+        let all = |value: &'static str| {
+            let vars: Vec<(&str, &str)> = UNIT_SETTINGS.iter().map(|n| (*n, value)).collect();
+            values(&read(&vars))
+        };
+        assert_eq!(all("0.33"), [0.33; 13]);
+        assert_eq!(all("7"), [1.0; 13]);
+        assert_eq!(all("-0.5"), [0.0; 13]);
+        let defaults = values(&EngineConfig::default());
+        assert_eq!(all("NaN"), defaults);
+        assert_eq!(all("-inf"), defaults);
+        assert_eq!(all("high"), defaults);
+
+        assert_eq!(
+            read(&[("SKILL_SUGGEST_MIN_SIMILARITY", "1.5")]).skill_suggest_min_similarity,
+            1.0
+        );
+        assert_eq!(
+            read(&[("SKILL_SUGGEST_MIN_SIMILARITY", "0.45")]).skill_suggest_min_similarity,
+            0.45
+        );
+    }
+
+    #[test]
+    fn day_and_hour_settings_may_be_large_but_never_negative() {
+        let c = read(&[
+            ("RECENCY_DECAY_DAYS", "3650"),
+            ("SKILL_SCAN_INTERVAL_HOURS", "0.5"),
+        ]);
+        assert_eq!(c.recency_decay_days, 3650.0);
+        assert_eq!(c.skill_scan_interval_hours, 0.5);
+
+        let c = read(&[
+            ("RECENCY_DECAY_DAYS", "-90"),
+            ("SKILL_SCAN_INTERVAL_HOURS", "-4"),
+        ]);
+        assert_eq!(c.recency_decay_days, 0.0);
+        assert_eq!(
+            c.skill_scan_interval_hours, 0.0,
+            "which switches the scan off"
+        );
+
+        let c = read(&[
+            ("RECENCY_DECAY_DAYS", "inf"),
+            ("SKILL_SCAN_INTERVAL_HOURS", "daily"),
+        ]);
+        let d = EngineConfig::default();
+        assert_eq!(c.recency_decay_days, d.recency_decay_days);
+        assert_eq!(c.skill_scan_interval_hours, d.skill_scan_interval_hours);
+    }
+
+    #[test]
+    fn switches_read_true_one_and_yes_and_nothing_else() {
+        for on in ["true", "TRUE", "1", "Yes"] {
+            let c = read(&[("ENRICHMENT_BATCH_MODE", on), ("RECALL_EXPAND_QUERIES", on)]);
+            assert!(c.enrichment_batch_mode && c.expand_queries, "{on}");
+        }
+        for off in ["false", "0", "on", "enabled", " "] {
+            let c = read(&[
+                ("ENRICHMENT_BATCH_MODE", off),
+                ("RECALL_EXPAND_QUERIES", off),
+            ]);
+            assert!(!c.enrichment_batch_mode && !c.expand_queries, "{off:?}");
+        }
+
+        // The cross-project scan is on unless it is plainly switched off.
+        let cross =
+            |value: &str| read(&[("SKILL_SCAN_CROSS_PROJECT", value)]).skill_scan_cross_project;
+        for off in ["false", "FALSE", "0", "No"] {
+            assert!(!cross(off), "{off}");
+        }
+        for on in ["true", "1", "off", "never", " "] {
+            assert!(cross(on), "{on:?}");
+        }
+    }
+
+    #[test]
+    fn text_settings_are_trimmed_and_a_blank_one_is_unset() {
+        let d = EngineConfig::default();
+        let c = read(&[
+            ("FACT_EXTRACTION_MODEL", " claude-facts "),
+            ("QUERY_EXPANSION_MODEL", "claude-queries"),
+            ("CONTRADICTION_MODEL", "   "),
+            ("INGEST_MODE", " RAW "),
+        ]);
+        assert_eq!(c.fact_extraction_model, "claude-facts");
+        assert_eq!(c.query_expansion_model, "claude-queries");
+        assert_eq!(c.contradiction_model, d.contradiction_model);
+        assert_eq!(c.ingest_mode, "raw");
+        assert_eq!(
+            read(&[("CONTRADICTION_MODEL", "claude-judge")]).contradiction_model,
+            "claude-judge"
+        );
+        // Not checked here: `remember` refuses a mode it doesn't know.
+        assert_eq!(
+            read(&[("INGEST_MODE", "Sometimes")]).ingest_mode,
+            "sometimes"
+        );
+
+        let user = |value: &str| read(&[("OMNIMEM_USER", value)]).skill_user;
+        assert_eq!(user("ric"), "ric");
+        assert_eq!(user(" Ric Harvey "), "ric-harvey");
+        assert_eq!(
+            user("ric/../root"),
+            "local",
+            "not a key segment, so the default"
+        );
+        assert_eq!(user("   "), "local");
+    }
+
+    #[test]
+    fn skills_are_exported_beside_the_backups_unless_told_otherwise() {
+        let c = read(&[("OMNIMEM_TEST_HOLDS_THE_LOCK", "1")]);
+        assert_eq!(c.backup_dir, PathBuf::from("data/backups"));
+        assert_eq!(c.skill_export_dir, PathBuf::from("data/backups/skills"));
+        assert_eq!(c.feeds_path, None, "whoever opens the engine sets it");
+
+        let c = read(&[("BACKUP_DIR", "/srv/omnimem/backups")]);
+        assert_eq!(c.backup_dir, PathBuf::from("/srv/omnimem/backups"));
+        assert_eq!(
+            c.skill_export_dir,
+            PathBuf::from("/srv/omnimem/backups/skills")
+        );
+
+        let c = read(&[
+            ("BACKUP_DIR", "/srv/omnimem/backups"),
+            ("SKILL_EXPORT_DIR", "/srv/skills"),
+        ]);
+        assert_eq!(c.backup_dir, PathBuf::from("/srv/omnimem/backups"));
+        assert_eq!(c.skill_export_dir, PathBuf::from("/srv/skills"));
+    }
+
+    #[test]
+    fn a_config_shows_and_compares_every_setting() {
+        let d = EngineConfig::default();
+        assert_eq!(d, d.clone());
+        let shown = format!("{d:?}");
+        for part in [
+            "human_approval: Human",
+            "trust_enrichment: Candidate",
+            "graveyard_scope: Project",
+            "audit_log: Lifecycle",
+            "transcript_retention_days: None",
+            "daydream: Manual",
+            "ingest_mode: \"full\"",
+            "skill_user: \"local\"",
+            "update_check: true",
+        ] {
+            assert!(shown.contains(part), "{part} not in {shown}");
+        }
+        let changed = [
+            EngineConfig {
+                recall_top_k: 6,
+                ..d.clone()
+            },
+            EngineConfig {
+                daydream_sources: Some(vec!["cursor".to_owned()]),
+                ..d.clone()
+            },
+            EngineConfig {
+                update_check: false,
+                ..d.clone()
+            },
+            EngineConfig {
+                feeds_path: Some(PathBuf::from("feeds.yml")),
+                ..d.clone()
+            },
+        ];
+        for other in &changed {
+            assert_ne!(*other, d);
+        }
+    }
 }

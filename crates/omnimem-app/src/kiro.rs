@@ -245,4 +245,65 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn the_persons_own_settings_are_in_kiros_folder() {
+        // Read where it is, never written: this is the real home folder.
+        let Some(home) = home() else {
+            panic!("no home folder")
+        };
+        assert!(home.ends_with(".kiro"), "{}", home.display());
+        assert_eq!(config_path(), Some(home.join("settings").join("mcp.json")));
+        assert_eq!(
+            hooks_path(None),
+            Some(home.join("hooks").join("omnimem.json"))
+        );
+    }
+
+    #[test]
+    fn the_command_on_the_path_means_kiro_is_here() {
+        let dir = scratch("cli");
+        let name = if cfg!(windows) {
+            "kiro-cli.exe"
+        } else {
+            "kiro-cli"
+        };
+        std::fs::write(dir.join(name), "").unwrap();
+        let _env = crate::TestEnv::set(&[("PATH", Some(dir.as_os_str()))]);
+        assert!(installed());
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hooks_file_that_cannot_be_read_says_so() {
+        let dir = scratch("unreadable");
+        // A folder where the file should be.
+        let path = dir.join("omnimem.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let HooksState::Unreadable(why) = hooks_state(&path, "omnimem") else {
+            panic!("a folder is not a hooks file")
+        };
+        assert!(why.starts_with("couldn't read "), "{why}");
+        assert!(write_hooks(&path, "omnimem").is_err());
+        assert!(path.is_dir());
+
+        // OmniMem's own file with something else in it is rewritten whole.
+        let edited = dir.join("edited.json");
+        std::fs::write(&edited, "{ not json").unwrap();
+        assert_eq!(hooks_state(&edited, "omnimem"), HooksState::Outdated);
+        assert_eq!(
+            write_hooks(&edited, "omnimem").unwrap(),
+            HooksState::Outdated
+        );
+        assert_eq!(hooks_state(&edited, "omnimem"), HooksState::Current);
+        // Written again, nothing changes: no second copy of the old file.
+        std::fs::remove_file(crate::client_files::backup_path(&edited)).unwrap();
+        assert_eq!(
+            write_hooks(&edited, "omnimem").unwrap(),
+            HooksState::Current
+        );
+        assert!(!crate::client_files::backup_path(&edited).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

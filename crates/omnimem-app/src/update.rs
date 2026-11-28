@@ -130,16 +130,14 @@ fn check_until_stopped(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
     /// `newer_release` reads `UPDATE_CHECK`, which one test here sets for the
     /// whole process, and tests run in parallel threads: each that reads or
-    /// sets it holds this, or a read can land while it says `false`.
-    static ENV: Mutex<()> = Mutex::new(());
-
+    /// sets it holds the crate's lock, or a read can land while it says
+    /// `false`.
     fn env_lock() -> MutexGuard<'static, ()> {
-        ENV.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::test_env_lock()
     }
 
     fn newer_release(store: &Store, running: &str) -> Option<String> {

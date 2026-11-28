@@ -539,4 +539,123 @@ mod tests {
         assert!(mcp_servers(&path).is_err());
         assert!(write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None).is_err());
     }
+
+    #[test]
+    fn codex_home_moves_its_folder_and_everything_kept_in_it() {
+        let dir = scratch("home");
+        {
+            let _env = crate::TestEnv::set(&[("CODEX_HOME", Some(dir.as_os_str()))]);
+            assert_eq!(home(), Some(dir.clone()));
+            assert_eq!(config_path(), Some(dir.join("config.toml")));
+            assert_eq!(hooks_path(None), Some(dir.join("hooks.json")));
+            assert!(installed(), "the folder Codex makes is there");
+        }
+        // Set to nothing is not set: the folder in the home folder.
+        let _env = crate::TestEnv::set(&[("CODEX_HOME", Some("".as_ref()))]);
+        let Some(home) = home() else {
+            panic!("no home folder")
+        };
+        assert!(home.ends_with(".codex"), "{}", home.display());
+        assert_eq!(config_path(), Some(home.join("config.toml")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_is_found_on_the_path_and_means_codex_is_here() {
+        let dir = scratch("cli");
+        let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+        std::fs::write(dir.join(name), "").unwrap();
+        // A folder of that name is not the command.
+        std::fs::create_dir_all(dir.join("elsewhere").join(name)).unwrap();
+        let path = std::env::join_paths([dir.join("elsewhere"), dir.clone()]).unwrap();
+        let nowhere = dir.join("no-such-folder");
+        let _env = crate::TestEnv::set(&[
+            ("PATH", Some(path.as_os_str())),
+            ("CODEX_HOME", Some(nowhere.as_os_str())),
+        ]);
+        // Wherever it found one (this machine may have its own), it is a
+        // file called codex, and that alone makes Codex installed.
+        let cli = find_cli().expect("the command on the PATH");
+        assert!(cli.is_file(), "{}", cli.display());
+        assert_eq!(cli.file_name().unwrap(), name);
+        assert!(installed());
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hooks_file_that_cannot_be_read_is_never_written_over() {
+        let dir = scratch("unreadable");
+        // A folder where the file should be.
+        let path = dir.join("hooks.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let HooksState::Unreadable(why) = hooks_state(&path, "/opt/omnimem") else {
+            panic!("a folder is not a hooks file")
+        };
+        assert!(why.starts_with("couldn't read "), "{why}");
+        let error = write_hooks(&path, "/opt/omnimem").unwrap_err().to_string();
+        assert!(error.starts_with("couldn't use "), "{error}");
+        assert!(path.is_dir());
+
+        // An empty file is a file with no hooks yet.
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, " \n").unwrap();
+        assert_eq!(hooks_state(&empty, "/opt/omnimem"), HooksState::Missing);
+        assert_eq!(
+            write_hooks(&empty, "/opt/omnimem").unwrap(),
+            HooksState::Missing
+        );
+        assert_eq!(hooks_state(&empty, "/opt/omnimem"), HooksState::Current);
+
+        // Somebody else's hooks and none of OmniMem's: missing, and theirs
+        // stay when ours go in beside them.
+        let theirs = dir.join("theirs.json");
+        std::fs::write(
+            &theirs,
+            r#"{"hooks": {"PreToolUse": [{"matcher": "^Bash$", "hooks": [{"type": "command", "command": "./audit.sh"}]}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(hooks_state(&theirs, "/opt/omnimem"), HooksState::Missing);
+        write_hooks(&theirs, "/opt/omnimem").unwrap();
+        assert_eq!(hooks_state(&theirs, "/opt/omnimem"), HooksState::Current);
+        let config: Value =
+            serde_json::from_str(&std::fs::read_to_string(&theirs).unwrap()).unwrap();
+        let guards = config["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(guards.len(), 2);
+        assert_eq!(guards[0]["hooks"][0]["command"], "./audit.sh");
+
+        // Not the shape Codex reads: left exactly as it was.
+        let odd = dir.join("odd.json");
+        for shape in ["[1, 2]", r#"{"hooks": []}"#, "{ not json"] {
+            std::fs::write(&odd, shape).unwrap();
+            assert!(
+                matches!(hooks_state(&odd, "/opt/omnimem"), HooksState::Unreadable(_)),
+                "{shape}"
+            );
+            assert!(write_hooks(&odd, "/opt/omnimem").is_err(), "{shape}");
+            assert_eq!(std::fs::read_to_string(&odd).unwrap(), shape);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_mcp_entry_that_is_not_a_table_is_refused() {
+        let dir = scratch("mcp-odd");
+        let path = dir.join("config.toml");
+        let odd = "[mcp_servers]\nomnimem = \"http://old/mcp\"\n";
+        std::fs::write(&path, odd).unwrap();
+        // Something that isn't a server isn't listed as one.
+        assert_eq!(mcp_servers(&path).unwrap(), []);
+        let error = write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "mcp_servers.omnimem in config.toml isn't a table");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), odd);
+
+        std::fs::write(&path, "mcp_servers = [").unwrap();
+        assert!(mcp_servers(&path).is_err());
+        assert!(write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mcp_servers = [");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

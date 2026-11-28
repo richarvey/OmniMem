@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use omnimem_store::{Actor, AuditLevel, Fields, Store, enter};
+use omnimem_store::{Actor, AuditLevel, Fields, Op, Store, enter, op};
 
 /// A scratch folder with an empty settings file, so no setting on the
 /// machine running the tests reaches the binary.
@@ -122,6 +122,33 @@ fn audit_prints_the_log_newest_first_and_filters_it() {
     assert!(String::from_utf8_lossy(&future.stderr).contains("no audit rows match"));
     let limited = stdout(&scratch.run(&db, &["audit", "--limit", "1"]));
     assert_eq!(limited.lines().count(), 1);
+}
+
+#[test]
+fn a_reason_given_for_a_change_is_shown_beside_it() {
+    let scratch = Scratch::new("reason");
+    let db = populated(&scratch, "a.db");
+    {
+        let store = Store::open(&db).unwrap();
+        store.set_audit_level(AuditLevel::Writes);
+        let _who = enter(Actor::Cli, "");
+        let _why = op(Op::new("transition").reason(Some("the plan changed")));
+        store
+            .set_fields("mem:episodic:two", &fields(&[("state", "deprioritised")]))
+            .unwrap();
+    }
+    let shown = stdout(&scratch.run(&db, &["audit", "--key", "mem:episodic:two"]));
+    let lines: Vec<_> = shown.lines().collect();
+    assert_eq!(lines.len(), 2, "{shown}");
+    assert!(
+        lines[0].contains("  cli  transition  mem:episodic:two  ")
+            && lines[0].ends_with("state: active -> deprioritised  [the plan changed]"),
+        "{shown}"
+    );
+    assert!(!lines[1].contains('['), "no reason, no brackets: {shown}");
+    // A limit of nothing still shows the newest change.
+    let newest = stdout(&scratch.run(&db, &["audit", "--limit", "0"]));
+    assert_eq!(newest.lines().collect::<Vec<_>>(), [lines[0]]);
 }
 
 #[test]

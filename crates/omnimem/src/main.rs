@@ -1139,7 +1139,310 @@ fn embed(text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::address_from;
+    use std::path::{Path, PathBuf};
+
+    use clap::Parser;
+    use clap::error::ErrorKind;
+
+    use super::{
+        Cli, Command, ContradictionAction, Database, SettingsFile, address_from, hook, logs_cli,
+        resolve_db,
+    };
+
+    /// The command line `omnimem <args>` as clap reads it.
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("omnimem").chain(args.iter().copied()))
+    }
+
+    fn command(args: &[&str]) -> Command {
+        match parse(args) {
+            Ok(cli) => cli.command.expect("a command"),
+            Err(error) => panic!("{args:?}: {error}"),
+        }
+    }
+
+    fn refusal(args: &[&str]) -> ErrorKind {
+        match parse(args) {
+            Ok(_) => panic!("{args:?} was accepted"),
+            Err(error) => error.kind(),
+        }
+    }
+
+    #[test]
+    fn the_database_is_named_before_the_command_or_after_it() {
+        for args in [
+            ["--db", "/srv/omnimem.db", "stats"],
+            ["stats", "--db", "/srv/omnimem.db"],
+        ] {
+            let cli = parse(&args).unwrap_or_else(|error| panic!("{error}"));
+            assert_eq!(cli.db.as_deref(), Some(Path::new("/srv/omnimem.db")));
+            assert!(matches!(cli.command, Some(Command::Stats)));
+        }
+        assert_eq!(refusal(&["stats", "--db"]), ErrorKind::InvalidValue);
+        assert_eq!(
+            refusal(&["forget-everything"]),
+            ErrorKind::InvalidSubcommand
+        );
+        assert_eq!(refusal(&["import"]), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn a_database_named_on_the_command_line_is_the_one_used() {
+        let named = |settings: &SettingsFile| {
+            resolve_db(Some(PathBuf::from("/srv/omnimem.db")), settings).unwrap()
+        };
+        for settings in [
+            SettingsFile::None,
+            SettingsFile::Loaded(PathBuf::from("/etc/omnimem/omnimem.env")),
+        ] {
+            let db = named(&settings);
+            assert_eq!(db.path, Path::new("/srv/omnimem.db"));
+            assert_eq!(db.chosen_by, "--db or OMNIMEM_DB");
+        }
+    }
+
+    #[test]
+    fn a_missing_database_is_refused_with_how_it_was_chosen_and_how_to_make_one() {
+        let dir = std::env::temp_dir().join(format!("omnimem-main-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database {
+            path: dir.join("omnimem.db"),
+            chosen_by: "OMNIMEM_DB in /etc/omnimem/omnimem.env".into(),
+        };
+        let plain = db.must_exist(None).unwrap_err().to_string();
+        assert_eq!(
+            plain,
+            format!(
+                "there's no OmniMem database at {} (from OMNIMEM_DB in /etc/omnimem/omnimem.env). \
+                 Point at yours with --db <file> or OMNIMEM_DB",
+                db.path.display()
+            )
+        );
+        let hinted = db
+            .must_exist(Some("pass --create to start a new one there"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            hinted,
+            format!("{plain}, or pass --create to start a new one there")
+        );
+        std::fs::write(&db.path, b"").unwrap();
+        assert!(db.must_exist(None).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn install_hooks_writes_for_one_client_at_a_time() {
+        let clients = ["--opencode", "--vibe", "--codex", "--kiro", "--cursor"];
+        for (at, first) in clients.iter().enumerate() {
+            assert!(matches!(
+                command(&["install-hooks", first, "--project", "--dry-run"]),
+                Command::InstallHooks {
+                    project: true,
+                    dry_run: true,
+                    ..
+                }
+            ));
+            for second in &clients[at + 1..] {
+                for pair in [[first, second], [second, first]] {
+                    assert_eq!(
+                        refusal(&["install-hooks", pair[0], pair[1]]),
+                        ErrorKind::ArgumentConflict,
+                        "{pair:?}"
+                    );
+                }
+            }
+        }
+        assert!(matches!(
+            command(&["install-hooks"]),
+            Command::InstallHooks {
+                project: false,
+                dry_run: false,
+                opencode: false,
+                vibe: false,
+                codex: false,
+                kiro: false,
+                cursor: false,
+            }
+        ));
+    }
+
+    #[test]
+    fn a_hook_is_the_pre_tool_use_guard_for_claude_code_unless_it_says() {
+        assert!(matches!(
+            command(&["hook"]),
+            Command::Hook {
+                event: hook::Event::PreToolUse,
+                project: None,
+                agent: hook::Agent::ClaudeCode,
+            }
+        ));
+        let Command::Hook {
+            event,
+            project,
+            agent,
+        } = command(&[
+            "hook",
+            "session-start",
+            "--agent",
+            "kiro",
+            "--project",
+            "tide-tables",
+        ])
+        else {
+            panic!("not a hook");
+        };
+        assert!(matches!(event, hook::Event::SessionStart));
+        assert!(matches!(agent, hook::Agent::Kiro));
+        assert_eq!(project.as_deref(), Some("tide-tables"));
+        assert_eq!(
+            refusal(&["hook", "session-middle"]),
+            ErrorKind::InvalidValue
+        );
+        assert_eq!(
+            refusal(&["hook", "--agent", "netscape"]),
+            ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn retiring_the_loser_deprioritises_it_unless_told_to_archive() {
+        let retire = |extra: &[&str]| {
+            let mut args = vec![
+                "contradictions",
+                "resolve",
+                "a",
+                "b",
+                "--outcome",
+                "supersedes",
+            ];
+            args.extend(extra);
+            match command(&args) {
+                Command::Contradictions {
+                    action: Some(ContradictionAction::Resolve { retire_loser, .. }),
+                    ..
+                } => retire_loser,
+                _ => panic!("not a resolve"),
+            }
+        };
+        assert_eq!(retire(&[]), None);
+        assert_eq!(retire(&["--retire-loser"]).as_deref(), Some("deprioritise"));
+        assert_eq!(
+            retire(&["--retire-loser", "archive"]).as_deref(),
+            Some("archive")
+        );
+        assert_eq!(
+            retire(&["--retire-loser", "--winner", "a"]).as_deref(),
+            Some("deprioritise"),
+            "the next flag isn't taken for its value"
+        );
+        // --outcome is the one thing a resolution can't go without.
+        assert_eq!(
+            refusal(&["contradictions", "resolve", "a", "b"]),
+            ErrorKind::MissingRequiredArgument
+        );
+        // --json is read wherever it is put.
+        for args in [
+            &["contradictions", "--json"][..],
+            &["contradictions", "discard", "a", "b", "--json"],
+            &["contradictions", "--json", "discard", "a", "b"],
+        ] {
+            assert!(
+                matches!(command(args), Command::Contradictions { json: true, .. }),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_and_audit_start_from_their_documented_defaults() {
+        let Command::Search {
+            query,
+            namespace,
+            top_k,
+            project,
+            all_states,
+            valid_at,
+            known_at,
+            json,
+        } = command(&["search", "where the tide tables come from"])
+        else {
+            panic!("not a search");
+        };
+        assert_eq!(query, "where the tide tables come from");
+        assert_eq!((namespace.as_str(), top_k), ("episodic", 10));
+        assert!(project.is_empty() && !all_states && !json);
+        assert_eq!((valid_at, known_at), (None, None));
+        let Command::Search { project, .. } =
+            command(&["search", "tides", "--project", "alpha", "--project", "beta"])
+        else {
+            panic!("not a search");
+        };
+        assert_eq!(project, ["alpha", "beta"]);
+
+        assert!(matches!(
+            command(&["audit"]),
+            Command::Audit {
+                key: None,
+                since: None,
+                actor: None,
+                action: None,
+                limit: 50,
+                json: false,
+            }
+        ));
+        assert_eq!(
+            refusal(&["audit", "--limit", "a few"]),
+            ErrorKind::ValueValidation
+        );
+    }
+
+    #[test]
+    fn logs_import_reads_a_path_one_client_or_all_of_them() {
+        fn import<'a>(args: &[&'a str]) -> Vec<&'a str> {
+            let mut all = vec!["logs", "import"];
+            all.extend(args);
+            all
+        }
+        assert!(matches!(
+            command(&import(&["talk.jsonl", "--client", "codex"])),
+            Command::Logs {
+                action: logs_cli::LogsCommand::Import {
+                    path: Some(_),
+                    client: Some(_),
+                    all: false,
+                    project: None,
+                    json: false,
+                }
+            }
+        ));
+        assert!(matches!(
+            command(&import(&["--all", "--project", "tide-tables", "--json"])),
+            Command::Logs {
+                action: logs_cli::LogsCommand::Import {
+                    path: None,
+                    client: None,
+                    all: true,
+                    project: Some(_),
+                    json: true,
+                }
+            }
+        ));
+        assert_eq!(
+            refusal(&import(&["talk.jsonl", "--all"])),
+            ErrorKind::ArgumentConflict
+        );
+        assert_eq!(
+            refusal(&import(&["--all", "--client", "codex"])),
+            ErrorKind::ArgumentConflict
+        );
+        // A scan is of something.
+        assert_eq!(
+            refusal(&["logs", "scan"]),
+            ErrorKind::MissingRequiredArgument
+        );
+    }
 
     #[test]
     fn the_admin_link_goes_where_a_browser_can_reach_the_server() {

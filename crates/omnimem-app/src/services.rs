@@ -125,10 +125,33 @@ pub fn run_services(
     report: Option<&dyn Fn(ServiceState)>,
     ready: &dyn Fn(&Arc<Engine>),
 ) -> Result<()> {
+    run_services_with(
+        ServerConfig::from_env,
+        db,
+        shutdown,
+        watch_signals,
+        panel,
+        report,
+        ready,
+    )
+}
+
+/// [`run_services`] with the HTTP server's settings from `config`, asked for
+/// once the start has been reported. A test passes its own, so it can listen
+/// on a port of its own without setting anything in the environment.
+fn run_services_with(
+    config: impl FnOnce() -> ServerConfig,
+    db: &Path,
+    shutdown: CancellationToken,
+    watch_signals: bool,
+    panel: Option<Panel>,
+    report: Option<&dyn Fn(ServiceState)>,
+    ready: &dyn Fn(&Arc<Engine>),
+) -> Result<()> {
     if let Some(report) = report {
         report(ServiceState::Starting);
     }
-    let result = serve_until_shutdown(db, shutdown, watch_signals, panel, report, ready);
+    let result = serve_until_shutdown(config(), db, shutdown, watch_signals, panel, report, ready);
     if let Err(e) = &result {
         error!(error = %format!("{e:#}"), "services failed");
     }
@@ -142,6 +165,7 @@ pub fn run_services(
 }
 
 fn serve_until_shutdown(
+    mut config: ServerConfig,
     db: &Path,
     shutdown: CancellationToken,
     watch_signals: bool,
@@ -149,7 +173,6 @@ fn serve_until_shutdown(
     report: Option<&dyn Fn(ServiceState)>,
     ready: &dyn Fn(&Arc<Engine>),
 ) -> Result<()> {
-    let mut config = ServerConfig::from_env();
     // A certificate OmniMem fetches itself (MCP_ACME_DOMAIN) and its
     // account live beside the database.
     config.tls.keep_in(data_dir(db).join("acme"));
@@ -463,7 +486,8 @@ mod tests {
 
     #[test]
     fn a_public_bind_without_a_token_fails_before_anything_opens() {
-        // SAFETY: this test is the only reader of these variables in the crate.
+        let _env = crate::test_env_lock();
+        // SAFETY: the tests that read these variables hold the lock.
         unsafe {
             std::env::set_var("MCP_HOST", "0.0.0.0");
             std::env::remove_var("MCP_AUTH_TOKEN");
@@ -487,5 +511,144 @@ mod tests {
         let states = states.into_inner().unwrap();
         assert_eq!(states[0], ServiceState::Starting);
         assert!(matches!(&states[1], ServiceState::Failed(m) if m.contains("MCP_HOST=0.0.0.0")));
+    }
+
+    #[test]
+    fn the_default_data_folder_is_the_platforms_own_for_omnimem() {
+        let dir = default_data_dir().expect("a home folder to keep data in");
+        assert!(dir.is_absolute(), "{}", dir.display());
+        let name = if cfg!(target_os = "macos") {
+            "com.squarecows.OmniMem"
+        } else if cfg!(windows) {
+            "data"
+        } else {
+            "omnimem"
+        };
+        assert_eq!(dir.file_name().unwrap(), name, "{}", dir.display());
+    }
+
+    /// Whether starting the services here would need nothing from the
+    /// network: the pinned default model is in the Hugging Face cache, where
+    /// the embedder looks for it, and nothing in the environment names
+    /// another model or a reading list of somebody's own. The test below
+    /// must never fetch the model, so it looks before it loads.
+    fn services_can_start_offline() -> bool {
+        use omnimem_embed::{DEFAULT_MODEL, DEFAULT_MODEL_REVISION, DEFAULT_ONNX_FILE};
+
+        // A test has no settings overlay, so the environment is all there is.
+        let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        if EmbedConfig::from_env() != EmbedConfig::default() || set("FEEDS_CONFIG_PATH").is_some() {
+            return false;
+        }
+        let hub = set("HF_HUB_CACHE")
+            .map(PathBuf::from)
+            .or_else(|| set("HF_HOME").map(|home| PathBuf::from(home).join("hub")))
+            .or_else(|| {
+                set("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".cache")))
+                    .map(|cache| cache.join("huggingface").join("hub"))
+            });
+        hub.is_some_and(|hub| {
+            let snapshot = hub
+                .join(format!("models--sentence-transformers--{DEFAULT_MODEL}"))
+                .join("snapshots")
+                .join(DEFAULT_MODEL_REVISION);
+            snapshot.join(DEFAULT_ONNX_FILE).is_file() && snapshot.join("tokenizer.json").is_file()
+        })
+    }
+
+    #[test]
+    fn the_services_answer_on_their_port_until_they_are_told_to_stop() {
+        use std::sync::mpsc;
+
+        // The services read their settings from the environment, which
+        // other tests set.
+        let _env = crate::test_env_lock();
+        if !services_can_start_offline() {
+            eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("omnimem-services-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("feeds.yml"), "feeds: []\n").unwrap();
+        // In a folder that isn't there yet: opening the engine makes it.
+        let db = dir.join("data").join("omnimem.db");
+
+        let shutdown = CancellationToken::new();
+        let (states, reported) = mpsc::channel();
+        let (engines, opened) = mpsc::channel();
+        let services = std::thread::spawn({
+            let (db, shutdown) = (db.clone(), shutdown.clone());
+            move || {
+                // Loopback and any free port: never the one a real OmniMem has.
+                let config = || ServerConfig {
+                    port: 0,
+                    ..ServerConfig::default()
+                };
+                run_services_with(
+                    config,
+                    &db,
+                    shutdown,
+                    false,
+                    Some(Panel::new()),
+                    Some(&|state| {
+                        let _ = states.send(state);
+                    }),
+                    &|engine| {
+                        let _ = engines.send(engine.clone());
+                    },
+                )
+            }
+        });
+        let next = |within: u64| reported.recv_timeout(Duration::from_secs(within));
+
+        assert_eq!(next(10), Ok(ServiceState::Starting));
+        // Loading the model is what takes the time.
+        let (mcp_url, memories) = match next(300) {
+            Ok(ServiceState::Running { mcp_url, memories }) => (mcp_url, memories),
+            other => panic!("the services did not start: {other:?}"),
+        };
+        let engine = opened
+            .try_recv()
+            .expect("the engine is handed over before the services run");
+        assert_eq!(memories, engine.store().total_records().unwrap());
+        assert!(db.is_file(), "the store is where it was asked for");
+        drop(engine);
+
+        let base = mcp_url
+            .strip_suffix("/mcp")
+            .expect("the address is the MCP endpoint");
+        assert!(base.starts_with("http://127.0.0.1:"), "{mcp_url}");
+        assert!(!base.ends_with(":0"), "{mcp_url}");
+        {
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let get = |path: &str| client.get(format!("{base}{path}")).send().unwrap();
+
+            let health = get("/healthz");
+            assert_eq!(health.status(), 200);
+            assert_eq!(health.text().unwrap(), r#"{"status": "ok"}"#);
+            assert_eq!(get("/metrics").status(), 404);
+            // The panel is served beside MCP, behind its sign-in.
+            let admin = get("/admin");
+            if admin_panel_enabled() {
+                assert!(admin.status().is_redirection(), "{}", admin.status());
+                let login = admin.headers()["location"].to_str().unwrap();
+                assert!(login.starts_with("/admin/login"), "{login}");
+            } else {
+                assert_eq!(admin.status(), 404);
+            }
+        }
+
+        shutdown.cancel();
+        assert_eq!(next(60), Ok(ServiceState::Stopped));
+        services.join().unwrap().unwrap();
+        assert!(reported.try_recv().is_err(), "nothing after Stopped");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

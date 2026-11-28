@@ -1140,4 +1140,806 @@ mod tests {
             );
         }
     }
+
+    const KEY_A: &str = "mem:episodic:01A";
+    const KEY_B: &str = "mem:episodic:01B";
+
+    /// The skill `bundle` carries, citing `sources`.
+    fn skill(sources: &[&str]) -> Value {
+        json!({
+            "name": "python-local",
+            "description": "Lessons from python work",
+            "domain": "python",
+            "user": "local",
+            "body": "# python-local\n\nUse queues.\n",
+            "generated": "true",
+            "source_manifest": serde_json::to_string(sources).unwrap(),
+            "rule_manifest": "[]",
+        })
+    }
+
+    fn memory(key: &str) -> Value {
+        json!({"key": key, "fields": {"content": "work on alpha", "lesson": "Use queues."}})
+    }
+
+    type Files = Vec<(String, Vec<u8>)>;
+
+    /// `skill.json`, the `SKILL.md` that matches it and one file a memory.
+    fn payload(skill: &Value, memories: &[Value]) -> Files {
+        let mut files = vec![
+            ("skill.json".to_owned(), serde_json::to_vec(skill).unwrap()),
+            (
+                "SKILL.md".to_owned(),
+                skill["body"].as_str().unwrap_or("").as_bytes().to_vec(),
+            ),
+        ];
+        for (i, memory) in memories.iter().enumerate() {
+            files.push((
+                format!("memories/{i:04}.json"),
+                serde_json::to_vec(memory).unwrap(),
+            ));
+        }
+        files
+    }
+
+    /// Zip `files` under a manifest whose checksums and memory count match
+    /// them, after `edit` has had its way with that manifest.
+    fn packed(files: &Files, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let checksums: Map<String, Value> = files
+            .iter()
+            .map(|(n, d)| (n.clone(), sha256_hex(d).into()))
+            .collect();
+        let memories = files
+            .iter()
+            .filter(|(n, _)| n.starts_with("memories/"))
+            .count();
+        let mut manifest = json!({
+            "format": EXPORT_FORMAT,
+            "format_version": EXPORT_FORMAT_VERSION,
+            "skill_key": "mem:skill:gen:python-local",
+            "memory_count": memories,
+            "checksums": checksums,
+        });
+        edit(&mut manifest);
+        let mut all = vec![(
+            "manifest.json".to_owned(),
+            serde_json::to_vec(&manifest).unwrap(),
+        )];
+        all.extend(files.iter().cloned());
+        zip_bytes(&all).unwrap()
+    }
+
+    fn unchanged(_: &mut Value) {}
+
+    /// What a bundle of this skill and these memories is refused for.
+    fn refused(skill: &Value, memories: &[Value]) -> String {
+        validate_skill_import(&packed(&payload(skill, memories), unchanged)).unwrap_err()
+    }
+
+    /// What the one-memory bundle is refused for once `edit` has changed its
+    /// manifest.
+    fn refused_manifest(edit: impl FnOnce(&mut Value)) -> String {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        validate_skill_import(&packed(&files, edit)).unwrap_err()
+    }
+
+    /// What the one-memory bundle is refused for with this `feeds.json`.
+    fn refused_feeds(feeds: &Value) -> String {
+        validated_feeds(feeds).unwrap_err()
+    }
+
+    fn validated_feeds(feeds: &Value) -> std::result::Result<ValidatedBundle, String> {
+        let mut files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        files.push(("feeds.json".to_owned(), serde_json::to_vec(feeds).unwrap()));
+        validate_skill_import(&packed(&files, unchanged))
+    }
+
+    fn feed() -> Value {
+        json!({"name": "News", "url": "https://news.example/rss", "skills": {"python": 4}})
+    }
+
+    /// The one-memory bundle with `edit` applied to its only feed.
+    fn refused_feed(edit: impl FnOnce(&mut Value)) -> String {
+        let mut entry = feed();
+        edit(&mut entry);
+        refused_feeds(&json!([entry]))
+    }
+
+    /// The one-memory bundle with `edit` applied to that memory's file.
+    fn refused_memory(edit: impl FnOnce(&mut Value)) -> String {
+        let mut entry = memory(KEY_A);
+        edit(&mut entry);
+        refused(&skill(&[KEY_A]), &[entry])
+    }
+
+    /// Set bit 0 of an entry's general purpose flags, which marks it
+    /// encrypted, in its central directory record.
+    fn mark_encrypted(zip: &mut [u8], name: &str) {
+        let mut patched = false;
+        let mut i = 0;
+        while i + 46 <= zip.len() {
+            if zip[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
+                let name_len = u16::from_le_bytes([zip[i + 28], zip[i + 29]]) as usize;
+                if &zip[i + 46..i + 46 + name_len] == name.as_bytes() {
+                    zip[i + 8] |= 1;
+                    patched = true;
+                }
+            }
+            i += 1;
+        }
+        assert!(patched, "no central directory record for {name}");
+    }
+
+    #[test]
+    fn a_whole_bundle_validates_and_reads_formats_one_and_two() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        let v2 = validate_skill_import(&packed(&files, |m| {
+            m["exported_at"] = json!("2026-11-28T10:00:00Z");
+            m["omnimem_version"] = json!("7.2.0");
+        }))
+        .unwrap();
+        assert_eq!(v2.skill_key, "mem:skill:gen:python-local");
+        assert_eq!(
+            v2.manifest,
+            json!({
+                "exported_at": "2026-11-28T10:00:00Z",
+                "omnimem_version": "7.2.0",
+                "name": "python-local",
+                "domain": "python",
+                "user": "local",
+            })
+        );
+        assert_eq!(v2.memories.len(), 1);
+        assert!(v2.feeds.is_empty());
+        assert!(v2.warnings.is_empty());
+
+        // Format 1 had no feeds.json, and a whole number may arrive as a float.
+        for version in [json!(1), json!(1.0), json!(2.0)] {
+            let bundle = validate_skill_import(&packed(&files, |m| {
+                m["format_version"] = version.clone();
+            }));
+            assert!(bundle.is_ok(), "{version}: {bundle:?}");
+        }
+        // A manifest that says nothing of when or by what reads as blank.
+        let bare = validate_skill_import(&packed(&files, unchanged)).unwrap();
+        assert_eq!(bare.manifest["exported_at"], "");
+        assert_eq!(bare.manifest["omnimem_version"], "");
+    }
+
+    #[test]
+    fn a_file_too_big_to_be_a_bundle_is_refused_unopened() {
+        assert_eq!(
+            validate_skill_import(&vec![0u8; MAX_ZIP_BYTES + 1]).unwrap_err(),
+            "Bundle too large (max 20 MB)"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_entry_is_refused() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        let mut data = packed(&files, unchanged);
+        mark_encrypted(&mut data, "SKILL.md");
+        assert_eq!(
+            validate_skill_import(&data).unwrap_err(),
+            "Encrypted zip entries are not supported"
+        );
+    }
+
+    #[test]
+    fn an_entry_that_declares_more_than_it_holds_is_refused() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        let mut data = packed(&files, unchanged);
+        declare_size(&mut data, "SKILL.md", 64 * 1024);
+        assert_eq!(
+            validate_skill_import(&data).unwrap_err(),
+            "Bundle entry SKILL.md does not match its declared size"
+        );
+    }
+
+    /// The zip reader keeps one entry a name, the last, so the duplicate
+    /// check has nothing to count; the checksum is what catches the swap.
+    #[test]
+    fn a_second_entry_of_the_same_name_cannot_stand_in_for_the_first() {
+        let mut files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        files.push(("memories/0001.json".to_owned(), b"{}".to_vec()));
+        let mut data = packed(&files, unchanged);
+        // Rename the extra entry over the first, in both of its headers.
+        let (from, to) = (b"memories/0001.json", b"memories/0000.json");
+        let mut renamed = 0;
+        for i in 0..data.len() - from.len() {
+            let local = i >= 30 && data[i - 30..i - 26] == [0x50, 0x4b, 0x03, 0x04];
+            let central = i >= 46 && data[i - 46..i - 42] == [0x50, 0x4b, 0x01, 0x02];
+            if (local || central) && &data[i..i + from.len()] == from {
+                data[i..i + to.len()].copy_from_slice(to);
+                renamed += 1;
+            }
+        }
+        assert_eq!(renamed, 2, "local header and central directory record");
+        assert_eq!(
+            validate_skill_import(&data).unwrap_err(),
+            "Checksum mismatch on memories/0000.json — the bundle is corrupt or was modified after export"
+        );
+    }
+
+    #[test]
+    fn a_bundle_that_declares_more_than_it_may_expand_to_is_refused() {
+        // Fifty-one entries each declaring the megabyte one entry may be.
+        let files: Files = (0..51)
+            .map(|i| (format!("memories/{i:04}.json"), b"{}".to_vec()))
+            .collect();
+        let mut data = zip_bytes(&files).unwrap();
+        for (name, _) in &files {
+            declare_size(&mut data, name, MAX_ENTRY_UNCOMPRESSED as u32);
+        }
+        assert_eq!(
+            validate_skill_import(&data).unwrap_err(),
+            "Bundle expands too large"
+        );
+    }
+
+    #[test]
+    fn folders_are_passed_over_and_stray_files_refused() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        let good = packed(&files, unchanged);
+
+        // The same bundle with a folder entry, as some zip tools add.
+        let mut archive = ZipArchive::new(Cursor::new(good.as_slice())).unwrap();
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        writer
+            .add_directory("memories/", SimpleFileOptions::default())
+            .unwrap();
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut contents = Vec::new();
+            file.read_to_end(&mut contents).unwrap();
+            writer
+                .start_file(name.as_str(), SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&contents).unwrap();
+        }
+        let with_folder = writer.finish().unwrap().into_inner();
+        assert_eq!(
+            validate_skill_import(&with_folder).unwrap().memories.len(),
+            1
+        );
+
+        for stray in ["notes.txt", "memories/1.json", "memories/0000.json.bak"] {
+            let mut files = files.clone();
+            files.push((stray.to_owned(), b"x".to_vec()));
+            assert_eq!(
+                validate_skill_import(&packed(&files, unchanged)).unwrap_err(),
+                format!("Unexpected entry in bundle: {stray}")
+            );
+        }
+    }
+
+    #[test]
+    fn a_bundle_needs_its_manifest_skill_and_body() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        assert_eq!(
+            validate_skill_import(&zip_bytes(&files).unwrap()).unwrap_err(),
+            "Bundle has no manifest.json — not an OmniMem skill export"
+        );
+        for missing in ["skill.json", "SKILL.md"] {
+            let files: Files = files
+                .iter()
+                .filter(|(n, _)| n != missing)
+                .cloned()
+                .collect();
+            assert_eq!(
+                validate_skill_import(&packed(&files, unchanged)).unwrap_err(),
+                "Bundle is missing skill.json or SKILL.md"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manifest_must_be_ours_in_a_version_we_read_with_checksums() {
+        let files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        let with_manifest = |manifest: &[u8]| {
+            let mut all = vec![("manifest.json".to_owned(), manifest.to_vec())];
+            all.extend(files.iter().cloned());
+            validate_skill_import(&zip_bytes(&all).unwrap()).unwrap_err()
+        };
+        assert_eq!(
+            with_manifest(b"{not json"),
+            "manifest.json is not valid JSON"
+        );
+        assert_eq!(
+            with_manifest(&[0xff, 0xfe]),
+            "manifest.json is not valid JSON"
+        );
+        assert_eq!(with_manifest(b"[]"), "manifest.json must be a JSON object");
+
+        assert_eq!(
+            refused_manifest(|m| m["format"] = json!("someone-elses-export")),
+            "Not an OmniMem skill export (wrong format marker)"
+        );
+        assert_eq!(
+            refused_manifest(|m| {
+                m.as_object_mut().unwrap().remove("format");
+            }),
+            "Not an OmniMem skill export (wrong format marker)"
+        );
+        for (version, shown) in [
+            (json!(3), "3"),
+            (json!(0), "0"),
+            (json!(1.5), "1.5"),
+            (json!("2"), "'2'"),
+            (Value::Null, "None"),
+        ] {
+            assert_eq!(
+                refused_manifest(|m| m["format_version"] = version),
+                format!(
+                    "Unsupported export format version {shown} (this instance reads versions 1, 2)"
+                )
+            );
+        }
+        assert_eq!(
+            refused_manifest(|m| {
+                m.as_object_mut().unwrap().remove("checksums");
+            }),
+            "manifest.json has no checksums"
+        );
+        assert_eq!(
+            refused_manifest(|m| m["checksums"] = json!([])),
+            "manifest.json has no checksums"
+        );
+        assert_eq!(
+            refused_manifest(|m| {
+                m["checksums"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("memories/0000.json");
+            }),
+            "Checksum mismatch on memories/0000.json — the bundle is corrupt or was modified after export"
+        );
+        assert_eq!(
+            refused_manifest(|m| m["skill_key"] = json!("mem:skill:gen:rust-local")),
+            "manifest skill_key does not match the skill's domain and user"
+        );
+        assert_eq!(
+            refused_manifest(|m| m["memory_count"] = json!(2)),
+            "manifest memory_count does not match the bundled memories"
+        );
+        assert_eq!(
+            refused_manifest(|m| {
+                m.as_object_mut().unwrap().remove("memory_count");
+            }),
+            "manifest memory_count does not match the bundled memories"
+        );
+    }
+
+    #[test]
+    fn a_skill_must_be_a_generated_one_with_a_name_a_domain_and_a_body() {
+        let files_with = |skill_json: &[u8], body: &[u8]| -> Files {
+            vec![
+                ("skill.json".to_owned(), skill_json.to_vec()),
+                ("SKILL.md".to_owned(), body.to_vec()),
+            ]
+        };
+        let raw = |skill_json: &[u8]| {
+            validate_skill_import(&packed(&files_with(skill_json, b"x"), unchanged)).unwrap_err()
+        };
+        assert_eq!(raw(b"{not json"), "skill.json is not valid JSON");
+        assert_eq!(raw(b"[]"), "skill.json must be a JSON object");
+        assert_eq!(
+            raw(br#"{"name": "x", "compiled_at": 1700000000}"#),
+            "skill.json fields must all be strings"
+        );
+
+        let with = |name: &str, value: &str| {
+            let mut s = skill(&[]);
+            s[name] = json!(value);
+            refused(&s, &[])
+        };
+        assert_eq!(
+            with("description", &"d".repeat(MAX_FIELD_VALUE + 1)),
+            "skill.json field 'description' is too large"
+        );
+        for (name, value) in [
+            ("domain", "Not A Domain"),
+            ("domain", ""),
+            ("user", "../etc"),
+        ] {
+            assert_eq!(
+                with(name, value),
+                "skill.json has an invalid domain or user",
+                "{name}={value:?}"
+            );
+        }
+        assert_eq!(with("name", ""), "skill.json has no name");
+        for flag in ["false", "True", ""] {
+            assert_eq!(
+                with("generated", flag),
+                "Only generated skills can be imported — the bundle's skill is not flagged generated:true"
+            );
+        }
+        assert_eq!(with("body", " \n "), "skill.json has an empty body");
+        assert_eq!(
+            with("body", &"b".repeat(MAX_SKILL_BODY + 1)),
+            "Skill body exceeds 100000 chars",
+            "the body has its own cap, above the one on other fields"
+        );
+        assert_eq!(
+            with("rule_manifest", "{not json"),
+            "skill.json rule_manifest is not valid JSON"
+        );
+        assert_eq!(
+            with("source_manifest", "{}"),
+            "skill.json source_manifest is not a list"
+        );
+
+        // A SKILL.md that was edited, with a checksum to match the edit.
+        let s = skill(&[]);
+        let edited = files_with(&serde_json::to_vec(&s).unwrap(), b"hand edited");
+        assert_eq!(
+            validate_skill_import(&packed(&edited, unchanged)).unwrap_err(),
+            "SKILL.md does not match the skill body in skill.json"
+        );
+
+        // Neither manifest is required of a skill.
+        let mut bare = skill(&[]);
+        for name in ["rule_manifest", "source_manifest"] {
+            bare.as_object_mut().unwrap().remove(name);
+        }
+        let bundle = validate_skill_import(&packed(&payload(&bare, &[]), unchanged)).unwrap();
+        assert!(bundle.memories.is_empty());
+    }
+
+    #[test]
+    fn a_bundled_memory_must_be_a_keyed_set_of_strings_with_content() {
+        assert_eq!(
+            refused(&skill(&[KEY_A]), &[json!("just text")]),
+            "memories/0000.json must be a JSON object"
+        );
+        let mut files = payload(&skill(&[KEY_A]), &[]);
+        files.push(("memories/0000.json".to_owned(), b"{not json".to_vec()));
+        assert_eq!(
+            validate_skill_import(&packed(&files, unchanged)).unwrap_err(),
+            "memories/0000.json is not valid JSON"
+        );
+
+        for key in [
+            json!("mem:project:omnimem"),
+            json!("mem:skill:gen:python-local"),
+            json!("mem:episodic:"),
+            json!("mem:episodic:has space"),
+            json!(42),
+            Value::Null,
+        ] {
+            assert_eq!(
+                refused_memory(|m| m["key"] = key.clone()),
+                "memories/0000.json has an invalid memory key",
+                "{key}"
+            );
+        }
+        assert_eq!(
+            refused_memory(|m| m["fields"] = json!(["content"])),
+            "memories/0000.json has no fields object"
+        );
+        assert_eq!(
+            refused_memory(|m| {
+                for i in 0..MAX_FIELDS_PER_MEMORY {
+                    m["fields"][format!("extra{i}")] = json!("x");
+                }
+            }),
+            "memories/0000.json has too many fields (max 64)"
+        );
+        for name in [String::new(), "n".repeat(MAX_FIELD_NAME + 1)] {
+            assert_eq!(
+                refused_memory(|m| m["fields"][name.as_str()] = json!("x")),
+                "memories/0000.json has an invalid field name"
+            );
+        }
+        assert_eq!(
+            refused_memory(|m| m["fields"]["tags"] = json!(["python"])),
+            "memories/0000.json field 'tags' is not a string"
+        );
+        assert_eq!(
+            refused_memory(|m| m["fields"]["lesson"] = json!("l".repeat(MAX_FIELD_VALUE + 1))),
+            "memories/0000.json field 'lesson' is too large"
+        );
+        for content in [Value::Null, json!("  \n ")] {
+            assert_eq!(
+                refused_memory(|m| {
+                    if content.is_null() {
+                        m["fields"].as_object_mut().unwrap().remove("content");
+                    } else {
+                        m["fields"]["content"] = content.clone();
+                    }
+                }),
+                "memories/0000.json has no content — nothing to embed on import"
+            );
+        }
+        assert_eq!(
+            refused_memory(|m| m["fields"]["content"] = json!("c".repeat(MAX_CONTENT + 1))),
+            "memories/0000.json content exceeds 50000 chars"
+        );
+
+        // A knowledge memory travels as an episodic one does.
+        let knowledge = "mem:knowledge:01K";
+        let bundle = validate_skill_import(&packed(
+            &payload(&skill(&[knowledge]), &[memory(knowledge)]),
+            unchanged,
+        ))
+        .unwrap();
+        assert_eq!(bundle.memories[0].0, knowledge);
+    }
+
+    #[test]
+    fn bundled_memories_must_be_distinct_cited_and_no_more_than_the_cap() {
+        assert_eq!(
+            refused(&skill(&[KEY_A]), &[memory(KEY_A), memory(KEY_A)]),
+            "Bundle contains memory key mem:episodic:01A twice"
+        );
+        assert_eq!(
+            refused(&skill(&[KEY_A]), &[memory(KEY_A), memory(KEY_B)]),
+            "Bundle carries memories the skill's source_manifest does not cite"
+        );
+        let too_many: Vec<Value> = vec![json!({}); MAX_MEMORIES + 1];
+        assert_eq!(
+            refused(&skill(&[KEY_A]), &too_many),
+            "Bundle carries too many memories (max 500)"
+        );
+    }
+
+    #[test]
+    fn sources_missing_from_a_bundle_are_warned_about_not_refused() {
+        let one = validate_skill_import(&packed(
+            &payload(&skill(&[KEY_A, KEY_B]), &[memory(KEY_A)]),
+            unchanged,
+        ))
+        .unwrap();
+        assert_eq!(
+            one.warnings,
+            [
+                "1 cited source memory is not in the bundle (missing on the exporting instance); \
+                 the skill will cite keys that may not resolve here"
+            ]
+        );
+
+        let two = validate_skill_import(&packed(
+            &payload(
+                &skill(&[KEY_A, KEY_B, "mem:episodic:01C"]),
+                &[memory(KEY_A)],
+            ),
+            |m| m["missing_sources"] = json!([KEY_B, "mem:episodic:01C"]),
+        ))
+        .unwrap();
+        assert_eq!(
+            two.warnings,
+            [
+                "2 cited source memories are not in the bundle (missing on the exporting \
+                 instance); the skill will cite keys that may not resolve here",
+                "The exporting instance already reported 2 source memories missing at export time",
+            ]
+        );
+
+        let none =
+            validate_skill_import(&packed(&payload(&skill(&[KEY_A]), &[memory(KEY_A)]), |m| {
+                m["missing_sources"] = json!([])
+            }))
+            .unwrap();
+        assert!(none.warnings.is_empty());
+    }
+
+    #[test]
+    fn bundled_feeds_must_be_a_short_list_of_named_web_feeds() {
+        let mut files = payload(&skill(&[KEY_A]), &[memory(KEY_A)]);
+        files.push(("feeds.json".to_owned(), b"{not json".to_vec()));
+        assert_eq!(
+            validate_skill_import(&packed(&files, unchanged)).unwrap_err(),
+            "feeds.json is not valid JSON"
+        );
+        assert_eq!(
+            refused_feeds(&json!({"feeds": []})),
+            "feeds.json must be a list of feed entries"
+        );
+        let many: Vec<Value> = (0..=MAX_BUNDLE_FEEDS)
+            .map(|i| json!({"name": format!("f{i}"), "url": format!("https://f{i}.example"), "skills": {"python": 1}}))
+            .collect();
+        assert_eq!(
+            refused_feeds(&json!(many)),
+            "feeds.json carries too many feeds (max 50)"
+        );
+        assert_eq!(
+            refused_feeds(&json!(["https://news.example/rss"])),
+            "feeds.json entry 0 must be an object"
+        );
+        assert_eq!(
+            refused_feeds(&json!([feed(), feed()])),
+            "feeds.json lists the url https://news.example/rss twice"
+        );
+
+        for name in [
+            Value::Null,
+            json!("   "),
+            json!(7),
+            json!("n".repeat(MAX_FEED_NAME + 1)),
+        ] {
+            assert_eq!(
+                refused_feed(|f| f["name"] = name.clone()),
+                "feeds.json entry 0 has an invalid name",
+                "{name}"
+            );
+        }
+        let long_url = format!("https://news.example/{}", "u".repeat(MAX_FEED_URL));
+        for url in [
+            Value::Null,
+            json!("ftp://news.example/rss"),
+            json!("news.example/rss"),
+            json!("javascript:alert(1)"),
+            json!(long_url),
+        ] {
+            assert_eq!(
+                refused_feed(|f| f["url"] = url.clone()),
+                "feeds.json entry 0 has an invalid url (must be http or https)",
+                "{url}"
+            );
+        }
+        // The second entry is named by its place in the list.
+        let mut second = feed();
+        second["url"] = json!("gopher://old.example");
+        assert_eq!(
+            refused_feeds(&json!([feed(), second])),
+            "feeds.json entry 1 has an invalid url (must be http or https)"
+        );
+    }
+
+    #[test]
+    fn a_bundled_feed_carries_one_influence_for_the_skills_own_domain() {
+        const ONE: &str = "feeds.json entry 0 must carry exactly one influence entry, for the bundle's domain 'python'";
+        assert_eq!(
+            refused_feed(|f| {
+                f.as_object_mut().unwrap().remove("skills");
+            }),
+            "feeds.json entry 0: skills must be a mapping of domain to influence score"
+        );
+        assert_eq!(
+            refused_feed(|f| f["skills"] = json!({"python": 11})),
+            "feeds.json entry 0: Influence for 'python' must be between 1 and 10, got 11"
+        );
+        assert_eq!(refused_feed(|f| f["skills"] = json!({})), ONE);
+        assert_eq!(refused_feed(|f| f["skills"] = json!({"rust": 4})), ONE);
+        assert_eq!(
+            refused_feed(|f| f["skills"] = json!({"python": 4, "rust": 2})),
+            ONE
+        );
+    }
+
+    #[test]
+    fn a_bundled_feeds_optional_settings_are_checked_and_kept() {
+        for topics in [
+            json!("ai, python"),
+            json!(["ai", 7]),
+            json!(["ai", ""]),
+            json!(["t".repeat(MAX_FEED_TOPIC_CHARS + 1)]),
+            json!(vec!["topic"; MAX_FEED_TOPICS + 1]),
+        ] {
+            assert_eq!(
+                refused_feed(|f| f["topics"] = topics.clone()),
+                "feeds.json entry 0 has invalid topics",
+                "{topics}"
+            );
+        }
+        for mode in [json!("full"), json!(1), json!("")] {
+            assert_eq!(
+                refused_feed(|f| f["mode"] = mode.clone()),
+                "feeds.json entry 0 has an invalid mode (summary or digest)",
+                "{mode}"
+            );
+        }
+        for project in [json!(7), json!("p".repeat(MAX_FEED_PROJECT + 1))] {
+            assert_eq!(
+                refused_feed(|f| f["project"] = project.clone()),
+                "feeds.json entry 0 has an invalid project label",
+                "{project}"
+            );
+        }
+        for licence in [json!(7), json!("whatever-i-like")] {
+            assert_eq!(
+                refused_feed(|f| f["licence"] = licence.clone()),
+                "feeds.json entry 0 has an unrecognised licence",
+                "{licence}"
+            );
+        }
+        for note in [json!(7), json!("n".repeat(MAX_LICENCE_NOTE + 1))] {
+            assert_eq!(
+                refused_feed(|f| {
+                    f["licence"] = json!("open");
+                    f["licence_note"] = note.clone();
+                }),
+                "feeds.json entry 0 has an invalid licence note",
+                "{note}"
+            );
+        }
+
+        let full = validated_feeds(&json!([{
+            "name": "  News  ",
+            "url": "http://news.example/rss",
+            "skills": {"python": "4"},
+            "topics": ["ai", "python"],
+            "mode": "digest",
+            "project": "reading",
+            "licence": "cc-by-4.0",
+            "licence_note": "Attribution required",
+            "surface_score": "9.0",
+        }]))
+        .unwrap();
+        assert_eq!(
+            Value::Object(full.feeds[0].clone()),
+            json!({
+                "name": "News",
+                "url": "http://news.example/rss",
+                "skills": {"python": 4},
+                "topics": ["ai", "python"],
+                "mode": "digest",
+                "project": "reading",
+                "licence": "cc-by-4.0",
+                "licence_note": "Attribution required",
+            }),
+            "what the list holds and nothing else"
+        );
+
+        // Blank and null settings are left out, and a note needs a licence.
+        let sparse = validated_feeds(&json!([{
+            "name": "News",
+            "url": "https://news.example/rss",
+            "skills": {"python": 4},
+            "topics": [],
+            "mode": null,
+            "project": "",
+            "licence": null,
+            "licence_note": "orphaned",
+        }]))
+        .unwrap();
+        assert_eq!(Value::Object(sparse.feeds[0].clone()), feed());
+        let noteless = validated_feeds(&json!([{
+            "name": "News",
+            "url": "https://news.example/rss",
+            "skills": {"python": 4},
+            "licence": "restricted",
+            "licence_note": "",
+        }]))
+        .unwrap();
+        assert_eq!(noteless.feeds[0]["licence"], "restricted");
+        assert!(!noteless.feeds[0].contains_key("licence_note"));
+    }
+
+    #[test]
+    fn merging_feeds_renames_a_clash_once_and_adds_only_new_domains() {
+        let feed = |v: Value| v.as_object().unwrap().clone();
+        let current = vec![
+            feed(json!({"name": "news", "url": "https://a", "skills": {"python": 9}})),
+            feed(json!({"name": "news (imported)", "url": "https://b"})),
+            feed(json!({"url": "https://nameless", "skills": {"go": 1}})),
+            feed(json!({"name": "no url"})),
+        ];
+        let bundle = vec![
+            // A known URL gaining a domain it didn't have.
+            feed(json!({"name": "renamed upstream", "url": "https://a", "skills": {"rust": 3}})),
+            // A known URL with nothing recorded against it yet.
+            feed(json!({"name": "b", "url": "https://b", "skills": {"python": 2}})),
+            // A new URL whose name, and its imported form, are both taken.
+            feed(json!({"name": "news", "url": "https://c", "skills": {"python": 1}})),
+            // A known URL whose entry has no name of its own.
+            feed(
+                json!({"name": "from the bundle", "url": "https://nameless", "skills": {"go": 5}}),
+            ),
+            // A new URL with a free name.
+            feed(json!({"name": "fresh", "url": "https://d", "skills": {"python": 6}})),
+        ];
+        let (merged, added, updated, skipped) = merge_feed_influences(&current, &bundle);
+        assert_eq!(added, ["fresh"]);
+        assert_eq!(updated, ["news", "news (imported)"]);
+        assert_eq!(skipped, ["news", "from the bundle"]);
+        assert_eq!(merged.len(), 5);
+        assert_eq!(merged[0]["skills"], json!({"python": 9, "rust": 3}));
+        assert_eq!(merged[0]["name"], "news", "the list's own name is kept");
+        assert_eq!(merged[1]["skills"], json!({"python": 2}));
+        assert_eq!(merged[2]["skills"], json!({"go": 1}));
+        assert_eq!(merged[4]["url"], "https://d");
+    }
 }

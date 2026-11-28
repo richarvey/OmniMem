@@ -761,3 +761,151 @@ pub(crate) async fn unsuppress(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn clusters(n: usize) -> Value {
+        Value::Array((0..n).map(|i| json!({"memories": [], "id": i})).collect())
+    }
+
+    fn slot(namespace: &str, project: &str) -> (String, String) {
+        (namespace.to_owned(), project.to_owned())
+    }
+
+    #[test]
+    fn no_scan_means_no_duplicates_to_report() {
+        assert_eq!(
+            cached_duplicates(&crate::Caches::default()),
+            (0, Vec::new(), 0)
+        );
+        // A scan that found nothing isn't one to open.
+        let mut caches = crate::Caches::default();
+        caches
+            .duplicates
+            .insert(slot("episodic", ""), (Instant::now(), clusters(0)));
+        assert_eq!(cached_duplicates(&caches), (0, Vec::new(), 0));
+    }
+
+    #[test]
+    fn one_scan_speaks_for_each_namespace_the_whole_one_where_there_is_one() {
+        let now = Instant::now();
+        let mut caches = crate::Caches::default();
+        // Scoped scans of two projects, then the whole namespace.
+        caches
+            .duplicates
+            .insert(slot("episodic", "alpha"), (now, clusters(1)));
+        caches
+            .duplicates
+            .insert(slot("episodic", "beta"), (now, clusters(2)));
+        caches
+            .duplicates
+            .insert(slot("episodic", ""), (now, clusters(5)));
+        caches
+            .duplicates
+            .insert(slot("knowledge", "alpha"), (now, clusters(3)));
+        let (found, scans, age) = cached_duplicates(&caches);
+        assert_eq!(found, 8, "episodic's five and knowledge's three");
+        assert_eq!(scans, [slot("episodic", ""), slot("knowledge", "alpha")]);
+        assert_eq!(age, 0);
+    }
+
+    #[test]
+    fn between_scoped_scans_the_newest_counts_and_a_days_old_one_is_forgotten() {
+        let now = Instant::now();
+        // Not every clock can be wound back this far from a fresh boot.
+        let (Some(earlier), Some(stale)) = (
+            now.checked_sub(Duration::from_secs(600)),
+            now.checked_sub(SCAN_MEMORY + Duration::from_secs(60)),
+        ) else {
+            return;
+        };
+        let mut caches = crate::Caches::default();
+        caches
+            .duplicates
+            .insert(slot("episodic", "alpha"), (earlier, clusters(4)));
+        caches
+            .duplicates
+            .insert(slot("episodic", "beta"), (now, clusters(1)));
+        caches
+            .duplicates
+            .insert(slot("knowledge", ""), (stale, clusters(9)));
+        let (found, scans, age) = cached_duplicates(&caches);
+        assert_eq!((found, age), (1, 0));
+        assert_eq!(scans, [slot("episodic", "beta")]);
+
+        // The older scoped scan alone gives its own age, in minutes.
+        caches.duplicates.remove(&slot("episodic", "beta"));
+        assert_eq!(
+            cached_duplicates(&caches),
+            (4, vec![slot("episodic", "alpha")], 10)
+        );
+    }
+
+    #[test]
+    fn a_menu_badge_is_empty_at_nothing_and_groups_its_thousands() {
+        assert_eq!(
+            nav_badge("nav-count-skills", 0, "proposal", "proposals"),
+            r#"<span class="nav-badge" id="nav-count-skills" hx-swap-oob="true"></span>"#
+        );
+        assert!(
+            nav_badge("nav-count-skills", 1, "proposal", "proposals")
+                .contains(r#"title="1 proposal">1</span>"#)
+        );
+        assert!(
+            nav_badge("nav-count-skills", 1234, "proposal", "proposals")
+                .contains(r#"title="1,234 proposals">1,234</span>"#)
+        );
+    }
+
+    #[test]
+    fn a_notice_joins_whatever_query_the_way_back_already_has() {
+        assert_eq!(
+            with_notice("/duplicates", "message", "Kept one, archived 2."),
+            "/duplicates?message=Kept%20one%2C%20archived%202."
+        );
+        assert_eq!(
+            with_notice("/duplicates?scan=1", "error", "Expired"),
+            "/duplicates?scan=1&error=Expired"
+        );
+    }
+
+    #[test]
+    fn only_the_heuristics_own_sentences_are_wording_only() {
+        for sentence in [
+            omnimem_store::HEURISTIC_LINK_EXPLANATION,
+            omnimem_store::HEURISTIC_EXPLANATION,
+        ] {
+            assert!(is_wording_only(
+                &json!({"explanation": format!("  {sentence} ")})
+            ));
+        }
+        assert!(!is_wording_only(&json!({"explanation": "They disagree"})));
+        assert!(!is_wording_only(&json!({})));
+    }
+
+    #[test]
+    fn a_scan_is_of_a_namespace_the_page_offers_or_of_episodic() {
+        let query =
+            |namespace: &str| HashMap::from([("namespace".to_owned(), namespace.to_owned())]);
+        assert_eq!(scan_namespace(&query("knowledge")), "knowledge");
+        assert_eq!(scan_namespace(&query("skill")), "episodic");
+        assert_eq!(scan_namespace(&HashMap::new()), "episodic");
+    }
+
+    #[test]
+    fn an_engines_refusal_is_a_notice_and_anything_else_an_error() {
+        assert_eq!(
+            notice(Ok("Resolved.".to_owned())).unwrap(),
+            Ok("Resolved.".to_owned())
+        );
+        assert_eq!(
+            notice(Err(EngineError::Invalid("gone".into()))).unwrap(),
+            Err("gone".to_owned())
+        );
+        assert!(notice(Err(EngineError::Io("disk".into()))).is_err());
+    }
+}

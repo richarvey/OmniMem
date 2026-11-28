@@ -562,4 +562,69 @@ mod tests {
         let bad = pairs(&[("skill_domain", "rust"), ("skill_influence", "11")]);
         assert!(feed_from_form(&bad, None).is_err());
     }
+
+    #[test]
+    fn yaml_scalars_read_as_python_printed_them() {
+        assert_eq!(scalar(&json!("text")), "text");
+        assert_eq!(scalar(&json!(true)), "True");
+        assert_eq!(scalar(&json!(false)), "False");
+        assert_eq!(scalar(&Value::Null), "");
+        assert_eq!(scalar(&json!(7)), "7");
+        let numbered = feed(&json!({"name": 2026, "topics": ["rust", 7, true]}));
+        assert_eq!(text(&numbered, "name"), "2026");
+        assert_eq!(text(&numbered, "url"), "");
+        assert_eq!(topics(&numbered), "rust, 7, True");
+        assert_eq!(topics(&feed(&json!({"topics": "rust"}))), "");
+    }
+
+    #[test]
+    fn skills_list_strongest_first_and_a_mapping_that_is_not_one_is_empty() {
+        let mapped = feed(&json!({"skills": {"rust": 3, "python": "8", "go": 8, "odd": "lots"}}));
+        assert_eq!(
+            skill_pairs(&mapped),
+            [
+                ("go".to_owned(), 8),
+                ("python".to_owned(), 8),
+                ("rust".to_owned(), 3),
+                ("odd".to_owned(), 0),
+            ]
+        );
+        assert!(skill_pairs(&feed(&json!({"skills": ["rust"]}))).is_empty());
+        assert!(skill_pairs(&feed(&json!({}))).is_empty());
+        assert!(skill_domains(None).is_empty());
+    }
+
+    #[test]
+    fn a_licence_is_declared_only_by_a_value_that_says_something() {
+        assert!(declares_licence(&feed(&json!({"licence": "open"}))));
+        for nothing in [json!(null), json!(false), json!("")] {
+            assert!(!declares_licence(&feed(&json!({"licence": nothing}))));
+        }
+        // A note written by hand wins over the one an identifier implies.
+        let noted = feed(&json!({"licence": "cc-by-4.0", "licence_note": " Ask first "}));
+        assert_eq!(
+            feed_licence(&noted),
+            ("open".to_owned(), "Ask first".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_form_with_no_licence_and_no_skills_builds_a_bare_feed() {
+        let form: FormPairs = [
+            ("name", " Rust "),
+            ("url", " https://example.org/feed "),
+            ("topics", " , "),
+        ]
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+        let built = feed_from_form(&form, Some(&feed(&json!({"name": "Rust"})))).unwrap();
+        assert_eq!(
+            Value::Object(built),
+            json!({"url": "https://example.org/feed", "name": "Rust", "topics": []})
+        );
+        assert_eq!(form_value(&form, "licence"), "");
+        let unknown: FormPairs = vec![("licence".to_owned(), "no-such-licence-class".to_owned())];
+        assert!(feed_from_form(&unknown, None).is_err());
+    }
 }

@@ -386,18 +386,19 @@ fn io(path: &Path, source: std::io::Error) -> EmbedError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::test_env::Settings;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    const COMMIT: &str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41";
+    pub(crate) const COMMIT: &str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41";
 
     /// A tiny HTTP server answering fixed paths (path, status, extra header
     /// lines, body), counting requests.
-    fn serve(routes: Vec<(String, u16, String, Vec<u8>)>) -> (String, Arc<AtomicUsize>) {
+    pub(crate) fn serve(routes: Vec<(String, u16, String, Vec<u8>)>) -> (String, Arc<AtomicUsize>) {
         let (addr, hits, _) = serve_logged(routes);
         (addr, hits)
     }
@@ -406,7 +407,7 @@ mod tests {
     /// whether it carried an Authorization header. `{port}` in a route's
     /// headers becomes the server's port, so a redirect can name the same
     /// server under another host (`localhost`), as the hub names its CDN.
-    fn serve_logged(
+    pub(crate) fn serve_logged(
         routes: Vec<(String, u16, String, Vec<u8>)>,
     ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -461,11 +462,15 @@ mod tests {
         (addr, hits, log)
     }
 
-    fn plain(path: String, status: u16, body: Vec<u8>) -> (String, u16, String, Vec<u8>) {
+    pub(crate) fn plain(
+        path: String,
+        status: u16,
+        body: Vec<u8>,
+    ) -> (String, u16, String, Vec<u8>) {
         (path, status, String::new(), body)
     }
 
-    fn scratch() -> PathBuf {
+    pub(crate) fn scratch() -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = env::temp_dir().join(format!(
             "omnimem-download-test-{}-{}",
@@ -743,5 +748,255 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(expected_sha256(&headers).as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn a_branch_is_asked_for_with_the_token() {
+        let body = format!(r#"{{"sha": "{COMMIT}"}}"#).into_bytes();
+        let (endpoint, _, log) = serve_logged(vec![plain(
+            "/api/models/o/m/revision/v1.0".into(),
+            200,
+            body,
+        )]);
+        // A trailing slash on the endpoint is not part of it.
+        let cache = scratch();
+        let dl = Downloader::new(
+            &format!("{endpoint}/"),
+            Some("hf_secret".into()),
+            cache.clone(),
+        )
+        .unwrap();
+        assert_eq!(dl.resolve_commit("o/m", "v1.0").unwrap(), COMMIT);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["/api/models/o/m/revision/v1.0 token"]
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_hub_error_or_an_answer_without_a_commit_resolves_nothing() {
+        let (endpoint, _) = serve(vec![
+            plain(
+                "/api/models/o/m/revision/busy".into(),
+                503,
+                b"busy".to_vec(),
+            ),
+            plain(
+                "/api/models/o/m/revision/short".into(),
+                200,
+                br#"{"sha": "abc123"}"#.to_vec(),
+            ),
+            plain(
+                "/api/models/o/m/revision/page".into(),
+                200,
+                b"<html>".to_vec(),
+            ),
+        ]);
+        let cache = scratch();
+        let dl = Downloader::new(&endpoint, None, cache.clone()).unwrap();
+        for (revision, expected) in [
+            ("busy", "HTTP 503"),
+            ("short", "no commit sha in the response"),
+            ("page", "no commit sha in the response"),
+            // No such route: the test server's 404.
+            ("gone", "HTTP 404"),
+        ] {
+            let Err(EmbedError::Download(message)) = dl.resolve_commit("o/m", revision) else {
+                panic!("{revision} must not resolve")
+            };
+            assert!(message.contains(expected), "{revision}: {message}");
+            assert!(
+                message.contains(&format!("/api/models/o/m/revision/{revision}")),
+                "{message}"
+            );
+        }
+        assert!(
+            !cache.join("models--o--m/refs").exists(),
+            "nothing was recorded"
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_hub_that_is_not_there_is_a_download_error() {
+        // Bind, note the port, drop: nothing answers there.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let cache = scratch();
+        let dl = Downloader::new(&endpoint, None, cache.clone()).unwrap();
+        let Err(error) = dl.resolve_commit("o/m", "main") else {
+            panic!("nothing is listening")
+        };
+        assert!(matches!(error, EmbedError::Download(_)));
+        assert!(error.is_model_unavailable());
+        assert!(
+            error
+                .to_string()
+                .starts_with("downloading the model failed: "),
+            "{error}"
+        );
+        let Err(error) = dl.fetch("o/m", COMMIT, "tokenizer.json") else {
+            panic!("nothing is listening")
+        };
+        assert!(matches!(error, EmbedError::Download(_)));
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_relative_redirect_is_followed_on_the_hub() {
+        let moved = format!("/o/m/resolve/{COMMIT}/moved.bin");
+        let (endpoint, _, log) = serve_logged(vec![
+            (
+                moved.clone(),
+                307,
+                "Location: /renamed/moved.bin\r\n".to_owned(),
+                Vec::new(),
+            ),
+            plain("/renamed/moved.bin".into(), 200, b"bytes".to_vec()),
+        ]);
+        let cache = scratch();
+        let dl = Downloader::new(&endpoint, Some("hf_secret".into()), cache.clone()).unwrap();
+        let Fetched::Present(file) = dl.fetch("o/m", COMMIT, "moved.bin").unwrap() else {
+            panic!("expected the file")
+        };
+        assert_eq!(fs::read(file).unwrap(), b"bytes");
+        // Still the hub, so the token goes along.
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                format!("{moved} token"),
+                "/renamed/moved.bin token".to_owned()
+            ]
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn redirects_that_lead_nowhere_are_refused() {
+        let looping = format!("/o/m/resolve/{COMMIT}/loop.bin");
+        let lost = format!("/o/m/resolve/{COMMIT}/lost.bin");
+        let (endpoint, hits) = serve(vec![
+            (
+                looping.clone(),
+                302,
+                format!("Location: {looping}\r\n"),
+                Vec::new(),
+            ),
+            plain(lost, 302, Vec::new()),
+        ]);
+        let cache = scratch();
+        let dl = Downloader::new(&endpoint, None, cache.clone()).unwrap();
+        let Err(EmbedError::Download(message)) = dl.fetch("o/m", COMMIT, "loop.bin") else {
+            panic!("a redirect loop must end")
+        };
+        assert!(message.contains("more than 10 redirects"), "{message}");
+        assert_eq!(hits.load(Ordering::SeqCst), MAX_REDIRECTS + 1);
+
+        let Err(EmbedError::Download(message)) = dl.fetch("o/m", COMMIT, "lost.bin") else {
+            panic!("a redirect with nowhere to go must be an error")
+        };
+        assert!(message.contains("a redirect with no location"), "{message}");
+        assert!(
+            !cache.join("models--o--m/snapshots").exists(),
+            "nothing was written"
+        );
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_cache_that_cannot_be_written_is_an_error_naming_the_path() {
+        let body = format!(r#"{{"sha": "{COMMIT}"}}"#).into_bytes();
+        let (endpoint, _) = serve(vec![
+            plain("/api/models/o/m/revision/main".into(), 200, body),
+            plain(
+                format!("/o/m/resolve/{COMMIT}/tokenizer.json"),
+                200,
+                b"{}".to_vec(),
+            ),
+        ]);
+        // The cache is a file, so nothing can be made inside it.
+        let dir = scratch();
+        let cache = dir.join("not-a-folder");
+        fs::write(&cache, b"").unwrap();
+        let dl = Downloader::new(&endpoint, None, cache.clone()).unwrap();
+        for result in [
+            dl.resolve_commit("o/m", "main").map(|_| ()),
+            dl.fetch("o/m", COMMIT, "tokenizer.json").map(|_| ()),
+            // Recording that a file is absent needs the cache too.
+            dl.fetch("o/m", COMMIT, "absent.json").map(|_| ()),
+        ] {
+            let Err(error) = result else {
+                panic!("nothing can be written into a file")
+            };
+            let EmbedError::Io { path, .. } = &error else {
+                panic!("expected an I/O error, got {error}")
+            };
+            assert!(path.starts_with(&*cache.to_string_lossy()), "{path}");
+            assert!(error.to_string().starts_with("could not read "), "{error}");
+            assert!(!error.is_model_unavailable());
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_forty_hex_characters_are_a_commit() {
+        assert!(is_commit(COMMIT));
+        assert!(is_commit(&COMMIT.to_ascii_uppercase()));
+        assert!(!is_commit(&COMMIT[1..]));
+        assert!(!is_commit(&format!("{COMMIT}0")));
+        assert!(!is_commit(&COMMIT.replace('1', "g")));
+        assert!(!is_commit("main"));
+    }
+
+    #[test]
+    fn offline_is_a_true_value_and_nothing_else() {
+        for on in ["1", "true", " TRUE ", "yes", "On"] {
+            let _settings = Settings::only(&[("HF_HUB_OFFLINE", on)]);
+            assert!(offline(), "{on:?}");
+        }
+        for off in ["0", "false", "no", "", "offline"] {
+            let _settings = Settings::only(&[("HF_HUB_OFFLINE", off)]);
+            assert!(!offline(), "{off:?}");
+        }
+        let _settings = Settings::only(&[]);
+        assert!(!offline());
+    }
+
+    #[test]
+    fn the_endpoint_and_token_come_from_the_environment() {
+        let body = format!(r#"{{"sha": "{COMMIT}"}}"#).into_bytes();
+        let (endpoint, _, log) = serve_logged(vec![plain(
+            "/api/models/o/m/revision/main".into(),
+            200,
+            body,
+        )]);
+        let cache = scratch();
+        let dl = {
+            let _settings = Settings::only(&[
+                ("HF_ENDPOINT", &format!(" {endpoint}/ ")),
+                ("HF_TOKEN", " hf_secret "),
+            ]);
+            Downloader::from_env(cache.clone()).unwrap()
+        };
+        assert_eq!(dl.endpoint, endpoint);
+        assert_eq!(dl.token.as_deref(), Some("hf_secret"));
+        assert_eq!(dl.resolve_commit("o/m", "main").unwrap(), COMMIT);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["/api/models/o/m/revision/main token"]
+        );
+
+        let dl = {
+            let _settings = Settings::only(&[("HF_TOKEN", "  ")]);
+            Downloader::from_env(cache.clone()).unwrap()
+        };
+        assert_eq!(dl.endpoint, DEFAULT_ENDPOINT);
+        assert_eq!(dl.token, None, "a blank token is no token");
+        let _ = fs::remove_dir_all(cache);
     }
 }

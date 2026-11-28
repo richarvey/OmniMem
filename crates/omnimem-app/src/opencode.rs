@@ -246,4 +246,109 @@ mod tests {
             "export const Mine = async () => ({})\n"
         );
     }
+
+    #[test]
+    fn the_config_folder_follows_xdg_config_home() {
+        let dir = scratch("xdg");
+        {
+            let _env = crate::TestEnv::set(&[("XDG_CONFIG_HOME", Some(dir.as_os_str()))]);
+            assert_eq!(config_dir(), Some(dir.join("opencode")));
+            assert_eq!(
+                plugin_path(None),
+                Some(dir.join("opencode/plugins/omnimem.js"))
+            );
+            // The folder OpenCode makes the first time it runs.
+            std::fs::create_dir_all(dir.join("opencode")).unwrap();
+            assert!(installed());
+        }
+        // Set to nothing is not set: `.config` in the home folder.
+        let _env = crate::TestEnv::set(&[("XDG_CONFIG_HOME", Some("".as_ref()))]);
+        let Some(config) = config_dir() else {
+            panic!("no home folder")
+        };
+        assert!(config.ends_with(".config/opencode"), "{}", config.display());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_is_found_on_the_path_and_means_opencode_is_here() {
+        let dir = scratch("cli");
+        let name = if cfg!(windows) {
+            "opencode.exe"
+        } else {
+            "opencode"
+        };
+        std::fs::write(dir.join(name), "").unwrap();
+        let nowhere = dir.join("no-such-folder");
+        let _env = crate::TestEnv::set(&[
+            ("PATH", Some(dir.as_os_str())),
+            ("XDG_CONFIG_HOME", Some(nowhere.as_os_str())),
+        ]);
+        // Wherever it found one (this machine may have its own), it is a
+        // file called opencode, and that alone makes OpenCode installed.
+        let cli = find_cli().expect("the command on the PATH");
+        assert!(cli.is_file(), "{}", cli.display());
+        assert_eq!(cli.file_name().unwrap(), name);
+        assert!(installed());
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn this_program_is_a_path_another_program_can_run() {
+        let program = this_program().unwrap();
+        assert!(program.is_absolute(), "{}", program.display());
+        assert!(program.is_file(), "{}", program.display());
+        assert!(!program.to_string_lossy().starts_with(r"\\?\"));
+        // Without a database of its own, the plugin runs the program alone.
+        assert_eq!(
+            hook_command(&program, None),
+            [program.to_string_lossy().into_owned()]
+        );
+        // A database is named in full, wherever the installer was run from.
+        let command = hook_command(&program, Some(Path::new("data/omnimem.db")));
+        assert_eq!(command[1], "--db");
+        assert!(Path::new(&command[2]).is_absolute(), "{}", command[2]);
+        assert!(Path::new(&command[2]).ends_with("data/omnimem.db"));
+    }
+
+    #[test]
+    fn a_windows_verbatim_path_loses_its_prefix_and_nothing_else_changes() {
+        for (given, plain) in [
+            (
+                r"\\?\C:\Program Files\OmniMem\omnimem.exe",
+                r"C:\Program Files\OmniMem\omnimem.exe",
+            ),
+            (
+                r"\\?\UNC\server\share\omnimem.exe",
+                r"\\server\share\omnimem.exe",
+            ),
+            // No plainer spelling: left for the shell to refuse.
+            (
+                r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\omnimem.exe",
+                r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\omnimem.exe",
+            ),
+            (r"C:\OmniMem\omnimem.exe", r"C:\OmniMem\omnimem.exe"),
+            ("/opt/OmniMem/omnimem", "/opt/OmniMem/omnimem"),
+        ] {
+            assert_eq!(without_verbatim(Path::new(given)), PathBuf::from(plain));
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_be_read_is_not_written_over() {
+        let dir = scratch("unreadable");
+        // A folder where the file should be.
+        let path = dir.join("omnimem.js");
+        std::fs::create_dir_all(&path).unwrap();
+        let source = plugin_source(&["omnimem".to_owned()]);
+        assert!(matches!(
+            plugin_state(&path, &source),
+            PluginState::Unreadable(_)
+        ));
+        let error = write_plugin(&path, &source).unwrap_err().to_string();
+        assert!(error.starts_with("couldn't read "), "{error}");
+        assert!(path.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

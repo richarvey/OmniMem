@@ -759,6 +759,80 @@ mod tests {
     }
 
     #[test]
+    fn a_certificate_that_cannot_be_read_for_its_names_or_dates_is_replaced_now() {
+        let wanted = vec![NAME.to_owned()];
+        // For an address and nothing else: no DNS name to match.
+        let (chain, key) = made(&["192.0.2.7"], (2026, 1, 1), (2026, 4, 1));
+        let by_address = certified_pem(&chain, &key).unwrap();
+        assert_eq!(renew_at(&by_address.cert[0], &wanted), None);
+        assert!(renew_at(&by_address.cert[0], &[]).is_some());
+        // A life that ends before it starts.
+        let (chain, key) = made(&[NAME], (2026, 4, 1), (2026, 1, 1));
+        let backwards = certified_pem(&chain, &key).unwrap();
+        assert_eq!(renew_at(&backwards.cert[0], &wanted), None);
+        // Not a certificate at all.
+        let nonsense = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x01]);
+        assert_eq!(renew_at(&nonsense, &wanted), None);
+        assert_eq!(days_left(&nonsense), None);
+
+        let (chain, key) = made(&[NAME], (2020, 1, 1), (2020, 1, 11));
+        let long_gone = certified_pem(&chain, &key).unwrap();
+        assert!(days_left(&long_gone.cert[0]).unwrap() < -365);
+    }
+
+    #[test]
+    fn a_kept_pair_that_cannot_be_used_is_asked_for_again() {
+        let root =
+            std::env::temp_dir().join(format!("omnimem-acme-unusable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let kept = Kept::open(&AcmeSetup {
+            folder: Some(root.clone()),
+            ..AcmeSetup::new(vec![NAME.into()], crate::tls::LETS_ENCRYPT)
+        })
+        .unwrap();
+        let folder = kept.bundle.parent().unwrap();
+        let (chain, key) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
+
+        // An older build's certificate with its key gone.
+        std::fs::write(folder.join("cert.pem"), &chain).unwrap();
+        assert!(kept.read().is_none());
+        // Its key, but another certificate's.
+        let (_, other) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
+        std::fs::write(folder.join("key.pem"), &other).unwrap();
+        assert!(kept.read().is_none());
+        std::fs::write(folder.join("key.pem"), &key).unwrap();
+        assert!(kept.read().is_some());
+
+        // A bundle that is there but isn't a file to read wins over the
+        // older pair, and is not usable either.
+        std::fs::create_dir(&kept.bundle).unwrap();
+        assert!(kept.read().is_none());
+        // And nothing can be published over it, which is said, not hidden.
+        let problem = kept.write(&chain, &key).unwrap_err();
+        assert!(
+            problem.starts_with(&format!("writing {}:", kept.bundle.display())),
+            "{problem}"
+        );
+        let left: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".new"))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "a failed write leaves nothing behind: {left:?}"
+        );
+
+        let nowhere = root.join("no-such-folder").join("identity.pem");
+        let problem = write_private(&nowhere, b"x").unwrap_err();
+        assert!(
+            problem.starts_with(&format!("writing {}:", nowhere.display())),
+            "{problem}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_key_that_is_not_the_certificates_is_never_kept() {
         let (chain, _) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
         let (_, other) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));

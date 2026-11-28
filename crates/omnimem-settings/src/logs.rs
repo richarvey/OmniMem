@@ -813,3 +813,122 @@ pub(crate) async fn secrets(State(state): State<PanelState>, mut multipart: Mult
         Err(failure) => failure,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use omnimem_engine::logs::{LogError, LogImport};
+
+    use super::*;
+
+    #[test]
+    fn an_import_is_summed_up_in_counts_and_nothing_else() {
+        let quiet = LogImport {
+            sessions_new: 1,
+            turns: 1,
+            ..LogImport::default()
+        };
+        assert_eq!(import_summary(&quiet), "Read 1 session and 1 turn");
+
+        let busy = LogImport {
+            sessions_new: 1,
+            sessions_updated: 1,
+            sessions_appended: 1,
+            turns: 40,
+            findings: [("aws-access-token".to_owned(), 2), ("jwt".to_owned(), 3)].into(),
+            quarantined: 2,
+            errors: vec![LogError {
+                path: "/home/dev/.claude/projects/a/b.jsonl".to_owned(),
+                message: "not a log".to_owned(),
+            }],
+            ..LogImport::default()
+        };
+        assert_eq!(
+            import_summary(&busy),
+            "Read 3 sessions and 40 turns. The scrub gate took out 5. 2 sessions are held for \
+             you to look at. 1 file couldn't be read"
+        );
+
+        let held = LogImport {
+            sessions_new: 1,
+            turns: 3,
+            quarantined: 1,
+            ..LogImport::default()
+        };
+        assert!(import_summary(&held).ends_with(". 1 session is held for you to look at"));
+    }
+
+    #[test]
+    fn a_log_read_before_is_nothing_new_and_unreadable_files_are_still_counted() {
+        let unchanged = LogImport {
+            files: 2,
+            files_unchanged: 2,
+            ..LogImport::default()
+        };
+        assert_eq!(
+            import_summary(&unchanged),
+            "Nothing new: what was there has been read already"
+        );
+        let same_sessions = LogImport {
+            sessions_unchanged: 1,
+            errors: vec![
+                LogError {
+                    path: "a".to_owned(),
+                    message: "x".to_owned(),
+                },
+                LogError {
+                    path: "b".to_owned(),
+                    message: "y".to_owned(),
+                },
+            ],
+            ..LogImport::default()
+        };
+        assert_eq!(
+            import_summary(&same_sessions),
+            "Nothing new: what was there has been read already. 2 files couldn't be read"
+        );
+        assert_eq!(
+            import_summary(&LogImport::default()),
+            "Read 0 sessions and 0 turns"
+        );
+    }
+
+    #[test]
+    fn chat_clients_get_an_export_link_and_every_client_a_snippet_naming_it() {
+        assert_eq!(
+            export_link(Client::ClaudeAi),
+            export_link(Client::ClaudeDesktop)
+        );
+        assert!(
+            export_link(Client::ClaudeAi)
+                .unwrap()
+                .starts_with("https://claude.ai/")
+        );
+        assert!(export_link(Client::LeChat).unwrap().contains("mistral.ai"));
+        assert_eq!(export_link(Client::ClaudeCode), None);
+        assert_eq!(export_link(Client::Lumo), None);
+        for client in Client::ALL {
+            let lines = snippet(client);
+            assert!(lines.contains("submit_session_log"), "{lines}");
+            assert!(
+                lines.contains(&format!("client \"{}\"", client.id())),
+                "{lines}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_names_the_tab_and_whether_it_is_a_problem() {
+        let ok = back("history", false, "Read 1 session");
+        assert_eq!(
+            ok.headers()[crate::pages::REDIRECT_HEADER],
+            "/logs?tab=history&message=Read%201%20session"
+        );
+        let bad = back("upload", true, "No file selected");
+        assert_eq!(
+            bad.headers()[crate::pages::REDIRECT_HEADER],
+            "/logs?tab=upload&error=No%20file%20selected"
+        );
+        assert_eq!(plural(1, "file", "files"), "1 file");
+        assert_eq!(plural(2, "file", "files"), "2 files");
+    }
+}

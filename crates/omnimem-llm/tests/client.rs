@@ -2,8 +2,10 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use omnimem_core::LanguageModel;
 use omnimem_llm::{AnthropicClient, AnthropicConfig};
@@ -138,12 +140,228 @@ fn gives_up_after_two_retries_and_never_retries_a_bad_request() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// Tests that set `ANTHROPIC_*` hold this: tests run in parallel threads of
+/// one process, and a setting one has put there would be read by another.
+static ENV: Mutex<()> = Mutex::new(());
+
+fn env_lock() -> MutexGuard<'static, ()> {
+    ENV.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn the_placeholder_key_counts_as_no_key() {
-    // SAFETY: tests in this file don't read the environment concurrently.
+    let _env = env_lock();
+    // SAFETY: every test in this file that touches these variables holds `ENV`.
     unsafe { std::env::set_var("ANTHROPIC_API_KEY", "your_key_here") };
     assert!(AnthropicConfig::from_env().is_none());
     unsafe { std::env::set_var("ANTHROPIC_API_KEY", " sk-real ") };
     assert_eq!(AnthropicConfig::from_env().unwrap().api_key, "sk-real");
     unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
+}
+
+#[test]
+fn the_base_url_comes_from_the_environment_without_its_trailing_slash() {
+    let _env = env_lock();
+    // SAFETY: every test in this file that touches these variables holds `ENV`.
+    unsafe {
+        std::env::set_var("ANTHROPIC_API_KEY", "sk-real");
+        std::env::set_var("ANTHROPIC_BASE_URL", " http://127.0.0.1:9/proxy/ ");
+    }
+    let proxied = AnthropicConfig::from_env().unwrap();
+    unsafe { std::env::set_var("ANTHROPIC_BASE_URL", "  ") };
+    let blank = AnthropicConfig::from_env().unwrap();
+    unsafe { std::env::set_var("ANTHROPIC_API_KEY", "  ") };
+    let no_key = AnthropicConfig::from_env();
+    unsafe {
+        std::env::remove_var("ANTHROPIC_BASE_URL");
+        std::env::remove_var("ANTHROPIC_API_KEY");
+    }
+    assert_eq!(proxied.base_url, "http://127.0.0.1:9/proxy");
+    assert_eq!(proxied.max_retries, 2);
+    assert_eq!(proxied.timeout, Duration::from_secs(120));
+    assert_eq!(blank.base_url, "https://api.anthropic.com");
+    assert!(no_key.is_none(), "a blank key is no key");
+}
+
+#[test]
+fn the_key_is_never_in_a_formatted_config() {
+    let mut config = AnthropicConfig::new("sk-ant-very-secret");
+    "http://127.0.0.1:9".clone_into(&mut config.base_url);
+    let formatted = format!("{config:?} {config:#?}");
+    assert!(!formatted.contains("sk-ant-very-secret"), "{formatted}");
+    assert!(formatted.contains("<redacted>"), "{formatted}");
+    assert!(formatted.contains("http://127.0.0.1:9"), "{formatted}");
+}
+
+/// Answer each connection with the scripted raw bytes, after reading its
+/// request; `None` closes the connection without a word. Counts connections.
+fn raw_server(responses: Vec<Option<String>>) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line.trim_end().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            if let Some(response) = response {
+                let _ = stream.write_all(response.as_bytes());
+            }
+        }
+    });
+    (url, hits)
+}
+
+fn ok(body: &str) -> Option<String> {
+    Some(format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+fn client_with_retries(url: &str, max_retries: u32) -> AnthropicClient {
+    let mut config = AnthropicConfig::new("sk-test");
+    url.clone_into(&mut config.base_url);
+    config.max_retries = max_retries;
+    AnthropicClient::new(config).unwrap()
+}
+
+#[test]
+fn a_dropped_connection_is_retried_after_the_backoff() {
+    let (url, hits) = raw_server(vec![None, ok(REPLY)]);
+    let started = Instant::now();
+    let text = client_with_retries(&url, 1).complete("m", "p", 10).unwrap();
+    assert_eq!(text, r#"["a", "b"]"#);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    // No retry-after to go by, so the first backoff: half a second.
+    assert!(started.elapsed() >= Duration::from_millis(500));
+}
+
+#[test]
+fn a_body_cut_short_is_retried() {
+    let cut = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 400\r\nconnection: close\r\n\r\n{\"content\": [";
+    let (url, hits) = raw_server(vec![Some(cut.to_owned()), ok(REPLY)]);
+    let text = client_with_retries(&url, 1).complete("m", "p", 10).unwrap();
+    assert_eq!(text, r#"["a", "b"]"#);
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn nothing_listening_is_a_request_error_once_the_retries_run_out() {
+    // Bind, note the port, drop: nothing answers there.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let url = format!("http://127.0.0.1:{port}");
+    let error = client_with_retries(&url, 0)
+        .complete("m", "p", 10)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("request failed: "), "{error}");
+}
+
+#[test]
+fn a_reply_that_is_not_json_is_an_error_and_is_not_asked_for_again() {
+    let (url, hits) = raw_server(vec![ok("<html>not the API</html>"), ok(REPLY)]);
+    let error = client_with_retries(&url, 2)
+        .complete("m", "p", 10)
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("unexpected response: "), "{error}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_error_that_is_not_json_is_quoted_up_to_two_hundred_characters() {
+    let page: &'static str =
+        Box::leak(format!("<html>{}</html>", "x".repeat(400)).into_boxed_str());
+    let (url, seen) = server(vec![(502, "", page)]);
+    let error = client_with_retries(&url, 0)
+        .complete("m", "p", 10)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        format!("Anthropic API returned 502: <html>{}", "x".repeat(194))
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_api_can_say_whether_to_retry() {
+    // A 529 would be retried, and a 400 would not, were it not for the header.
+    let (url, seen) = server(vec![
+        (
+            529,
+            "x-should-retry: false\r\nretry-after: 0\r\n",
+            r#"{"error": {"message": "Overloaded"}}"#,
+        ),
+        (200, "", REPLY),
+    ]);
+    let error = client(&url).complete("m", "p", 10).unwrap_err().to_string();
+    assert_eq!(error, "Anthropic API returned 529: Overloaded");
+    assert_eq!(seen.lock().unwrap().len(), 1);
+
+    let (url, seen) = server(vec![
+        (
+            400,
+            "x-should-retry: true\r\nretry-after: 0\r\n",
+            r#"{"error": {"message": "try that again"}}"#,
+        ),
+        (200, "", REPLY),
+    ]);
+    assert!(client(&url).complete("m", "p", 10).is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_retry_after_beyond_a_minute_is_ignored_for_the_backoff() {
+    let (url, seen) = server(vec![
+        (
+            429,
+            "retry-after: 3600\r\n",
+            r#"{"error": {"message": "slow down"}}"#,
+        ),
+        (200, "", REPLY),
+    ]);
+    let started = Instant::now();
+    assert!(client(&url).complete("m", "p", 10).is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(500), "{waited:?}");
+    assert!(waited < Duration::from_secs(30), "{waited:?}");
+}
+
+#[test]
+fn no_retries_means_one_request() {
+    let (url, seen) = server(vec![
+        (
+            529,
+            "retry-after: 0\r\n",
+            r#"{"error": {"message": "Overloaded"}}"#,
+        ),
+        (200, "", REPLY),
+    ]);
+    let error = client_with_retries(&url, 0)
+        .complete("m", "p", 10)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "Anthropic API returned 529: Overloaded");
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }

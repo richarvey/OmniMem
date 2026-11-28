@@ -26,3 +26,63 @@ pub use services::{
     open_engine, run_services,
 };
 pub use update::{check_once, run_update_checks};
+
+/// The lock every test in this crate holds while it sets a variable in the
+/// process environment, or runs something that reads its settings from it.
+/// Tests run in parallel threads of one process, so without it one test's
+/// `MCP_HOST` or `UPDATE_CHECK` is another's.
+#[cfg(test)]
+pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ENV.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Environment variables set for one test, under [`test_env_lock`], and put
+/// back as they were when this is dropped.
+#[cfg(test)]
+pub(crate) struct TestEnv {
+    before: Vec<(String, Option<std::ffi::OsString>)>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl TestEnv {
+    /// Set each variable to its value, or unset it for `None`.
+    pub(crate) fn set(values: &[(&str, Option<&std::ffi::OsStr>)]) -> Self {
+        let lock = test_env_lock();
+        let before = values
+            .iter()
+            .map(|(name, _)| ((*name).to_owned(), std::env::var_os(name)))
+            .collect();
+        for (name, value) in values {
+            // SAFETY: every test that sets a variable, or reads one of
+            // these, holds the lock.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+        Self {
+            before,
+            _lock: lock,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        for (name, value) in &self.before {
+            // SAFETY: the lock is held until after this.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+}

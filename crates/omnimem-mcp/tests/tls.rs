@@ -355,3 +355,62 @@ async fn a_fetched_certificate_kept_from_last_time_is_served_at_once() {
     );
     server.shutdown.cancel();
 }
+
+/// One file holding both, as OmniMem's own fetched certificate is kept: it
+/// is read once and has to be whole.
+#[tokio::test]
+async fn a_bundle_that_is_not_a_whole_identity_refuses_to_start() {
+    async fn refusal(path: &Path) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = ServerConfig {
+            tls: TlsSetup::On(TlsFiles::new(path, path)),
+            ..ServerConfig::default()
+        };
+        match serve(engine(), config, Some(listener), CancellationToken::new()).await {
+            Err(ServerError::Tls(problem)) => problem,
+            other => panic!("expected a TLS refusal, got {other:?}"),
+        }
+    }
+
+    let folder = Folder::new("bundle-refuses");
+    let path = folder.0.join("identity.pem");
+    let named = format!("MCP_TLS_CERT and MCP_TLS_KEY ({})", path.display());
+    let (cert, key) = certificate();
+
+    let missing = refusal(&path).await;
+    assert!(
+        missing.starts_with(&format!(
+            "MCP_TLS_CERT ({}) could not be read:",
+            path.display()
+        )),
+        "{missing}"
+    );
+
+    std::fs::write(&path, &key).unwrap();
+    assert_eq!(
+        refusal(&path).await,
+        format!("{named}: no certificate in the chain")
+    );
+
+    std::fs::write(&path, &cert).unwrap();
+    let no_key = refusal(&path).await;
+    assert!(
+        no_key.starts_with(&format!("{named}: the key is not PEM:")),
+        "{no_key}"
+    );
+
+    let (_, another) = certificate();
+    std::fs::write(&path, format!("{cert}\n{another}")).unwrap();
+    let mismatch = refusal(&path).await;
+    assert!(
+        mismatch.starts_with(&format!(
+            "{named}: the key does not go with the certificate:"
+        )),
+        "{mismatch}"
+    );
+
+    std::fs::write(&path, format!("{cert}\n{key}")).unwrap();
+    let server = start(TlsFiles::new(&path, &path)).await;
+    assert!(healthy(&server, &cert).await);
+    server.shutdown.cancel();
+}

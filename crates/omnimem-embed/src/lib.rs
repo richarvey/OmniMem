@@ -16,6 +16,8 @@ mod download;
 mod engine;
 mod error;
 mod model;
+#[cfg(test)]
+mod test_env;
 
 pub use engine::{Embedder, Pooling};
 pub use error::EmbedError;

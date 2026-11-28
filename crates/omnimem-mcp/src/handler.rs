@@ -936,4 +936,180 @@ mod tests {
         let restore = schema::<RestoreFromFile>();
         assert_eq!(restore["properties"]["dry_run"]["default"], true);
     }
+
+    #[test]
+    fn a_tool_without_arguments_still_has_an_object_schema() {
+        let none = schema::<NoArgs>();
+        assert_eq!(none["type"], "object");
+        assert_eq!(none["properties"], json!({}));
+        assert!(!none.contains_key("$schema") && !none.contains_key("title"));
+    }
+
+    fn review(new_skill: bool, shown: &str) -> SkillReview {
+        SkillReview {
+            domain: "python".into(),
+            skill_id: "mem:skill:gen:python-local".into(),
+            new_skill,
+            description: String::new(),
+            shown: shown.into(),
+            added: 1,
+            removed: 0,
+            rules: json!({}),
+            created_at: 0.0,
+            body_sha: String::new(),
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn the_skill_question_says_what_changes_and_cuts_a_long_diff_short() {
+        let short = skill_approval_message(&review(true, "- use boring queues"));
+        assert_eq!(
+            short,
+            "An agent wants to create the \"python\" skill.\n1 line added, 0 removed.\n\n\
+             The draft:\n- use boring queues\n\n\
+             Accept to write it. Decline to leave things as they are."
+        );
+
+        let long = SkillReview {
+            description: "Background work in Python".into(),
+            added: 12,
+            removed: 3,
+            rules: json!({"do": 2, "dont": 1}),
+            ..review(false, &"é".repeat(DIFF_PREVIEW_CHARS + 25))
+        };
+        let message = skill_approval_message(&long);
+        assert!(
+            message.starts_with(
+                "An agent wants to change the \"python\" skill.\n12 lines added, 3 removed. \
+                 Rules: 2 do, 1 dont.\nDescription: Background work in Python\n\nThe diff:\n"
+            ),
+            "{message}"
+        );
+        // Cut by characters, not bytes, and the rest is counted.
+        assert_eq!(message.matches('é').count(), DIFF_PREVIEW_CHARS);
+        assert!(
+            message.contains("\n... and 25 more characters (see the Skills page"),
+            "{message}"
+        );
+    }
+
+    fn resolution(winner: Option<&str>, reason: Option<&str>, retire: Retire) -> ResolutionReview {
+        ResolutionReview {
+            request: ResolveRequest::new(
+                "mem:episodic:01A",
+                "mem:episodic:01B",
+                if winner.is_some() {
+                    "supersedes"
+                } else {
+                    "both_valid"
+                },
+                winner,
+                reason,
+                retire,
+            )
+            .unwrap(),
+            content_a: "we deploy on fridays".into(),
+            content_b: "é".repeat(450),
+        }
+    }
+
+    #[test]
+    fn the_contradiction_question_shows_both_sides_and_what_happens_to_the_loser() {
+        let message = contradiction_approval_message(&resolution(
+            Some("mem:episodic:01A"),
+            Some("fridays are back"),
+            Retire::Archive,
+        ));
+        assert!(
+            message
+                .contains("A (mem:episodic:01A):\nwe deploy on fridays\n\nB (mem:episodic:01B):\n"),
+            "{message}"
+        );
+        // A long memory is cut at 400 characters and marked as cut.
+        assert_eq!(message.matches('é').count(), 400);
+        assert!(message.contains(&format!("{}...\n\nOutcome: supersedes", "é".repeat(3))));
+        assert!(message.contains("\nCurrent: A (mem:episodic:01A)\nReason: fridays are back"));
+        assert!(message.contains("\nThe out-of-date memory will be archived."));
+
+        let other_side = contradiction_approval_message(&resolution(
+            Some("mem:episodic:01B"),
+            None,
+            Retire::Deprioritise,
+        ));
+        assert!(other_side.contains("\nCurrent: B (mem:episodic:01B)\nReason: (none given)"));
+        assert!(other_side.contains("\nThe out-of-date memory will be deprioritised."));
+
+        let kept = contradiction_approval_message(&resolution(None, None, Retire::No));
+        assert!(kept.contains("Outcome: both_valid\nReason: (none given)\n\nAccept to record it."));
+        assert!(!kept.contains("Current:") && !kept.contains("out-of-date"));
+    }
+
+    fn resolve(arguments: Value) -> Result<ResolveRequest, String> {
+        let parsed: CheckContradictions = serde_json::from_value(arguments).unwrap();
+        resolve_request(&parsed).map_err(|e| match e {
+            CallError::Invalid(message) => message,
+            CallError::Internal(message) | CallError::UnknownTool(message) => {
+                panic!("not the caller's mistake: {message}")
+            }
+        })
+    }
+
+    #[test]
+    fn a_resolve_request_takes_retire_loser_as_a_flag_or_a_word() {
+        let with = |retire: Value| {
+            resolve(json!({
+                "mode": "resolve", "key_a": " mem:episodic:01A ", "key_b": "mem:episodic:01B",
+                "outcome": "supersedes", "winner": "mem:episodic:01B", "retire_loser": retire,
+            }))
+        };
+        for (given, expected) in [
+            (Value::Null, Retire::No),
+            (json!(false), Retire::No),
+            (json!(true), Retire::Deprioritise),
+            (json!("deprioritise"), Retire::Deprioritise),
+            (json!("Archive"), Retire::Archive),
+        ] {
+            let request = with(given.clone()).unwrap();
+            assert_eq!(request.retire, expected, "{given}");
+            assert_eq!(request.key_a, "mem:episodic:01A");
+        }
+        assert_eq!(
+            with(json!("shred")).unwrap_err(),
+            "Unknown retire_loser 'shred'. Use true, false, deprioritise or archive."
+        );
+
+        // Each missing piece is named, a blank one included.
+        for (arguments, missing) in [
+            (json!({}), "key_a"),
+            (
+                json!({"key_a": "  ", "key_b": "b", "outcome": "both_valid"}),
+                "key_a",
+            ),
+            (json!({"key_a": "a", "outcome": "both_valid"}), "key_b"),
+            (json!({"key_a": "a", "key_b": "b"}), "outcome"),
+        ] {
+            assert_eq!(
+                resolve(arguments).unwrap_err(),
+                format!("mode='resolve' needs {missing}.")
+            );
+        }
+        assert!(
+            resolve(json!({"key_a": "a", "key_b": "b", "outcome": "coin_toss"}))
+                .unwrap_err()
+                .contains("coin_toss")
+        );
+    }
+
+    #[test]
+    fn only_a_validation_failure_is_the_callers_to_read_as_is() {
+        let invalid = CallError::from(EngineError::Invalid("Content cannot be empty".into()));
+        assert!(matches!(invalid, CallError::Invalid(m) if m == "Content cannot be empty"));
+        let broken = CallError::from(EngineError::Embedding("the model fell over".into()));
+        assert!(
+            matches!(broken, CallError::Internal(m) if m == "embedding failed: the model fell over")
+        );
+        let unreadable = CallError::from(EngineError::Io("disk full".into()));
+        assert!(matches!(unreadable, CallError::Internal(m) if m == "disk full"));
+    }
 }

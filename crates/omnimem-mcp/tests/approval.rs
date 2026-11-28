@@ -661,6 +661,43 @@ async fn the_default_call_is_the_scan_and_a_bad_resolve_is_refused_unasked() {
     stop.cancel();
 }
 
+#[tokio::test]
+async fn retire_loser_takes_a_word_and_the_person_is_told_what_it_does() {
+    let (engine, base, stop) = start(HumanApproval::Human).await;
+    link_pair(&engine);
+    let mut client = Client::connect(&base, true).await;
+
+    let mut args = resolve_args();
+    args["retire_loser"] = json!("shred");
+    let (refused, questions) = client
+        .call("check_contradictions", args.clone(), &Reply::Accept)
+        .await;
+    assert_eq!(
+        refused,
+        "Unknown retire_loser 'shred'. Use true, false, deprioritise or archive."
+    );
+    assert!(questions.is_empty(), "nobody is asked about a bad request");
+    assert!(resolution(&engine, KEY_A).is_none());
+
+    args["retire_loser"] = json!("archive");
+    args["reason"] = Value::Null;
+    let (result, questions) = client
+        .call("check_contradictions", args, &Reply::Accept)
+        .await;
+    assert_eq!(result["status"], "resolved", "{result}");
+    let message = questions[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("The out-of-date memory will be archived."),
+        "{message}"
+    );
+    assert!(message.contains("Reason: (none given)"), "{message}");
+    assert_eq!(
+        engine.store().get(KEY_A).unwrap().unwrap()["state"],
+        "archived"
+    );
+    stop.cancel();
+}
+
 /// #38: each gate opens and closes on its own. With one gate set to the
 /// agent and the other left to a person, the agent's call commits through
 /// the open one and asks through the closed one.

@@ -209,4 +209,59 @@ mod tests {
         assert!(!backup.symlink_metadata().unwrap().is_symlink());
         assert!(std::fs::read_to_string(&backup).unwrap().contains("run me"));
     }
+
+    #[test]
+    fn what_cannot_be_written_is_an_error_and_the_file_stays_as_it_was() {
+        let dir = scratch("errors");
+        // The folder the file should go in is a file.
+        std::fs::write(dir.join("file"), "x").unwrap();
+        let error = replace(&dir.join("file").join("config.toml"), "new", false).unwrap_err();
+        assert!(error.to_string().starts_with("creating "), "{error}");
+
+        // Something that can't be cleared is where the copy would go.
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::create_dir_all(backup_path(&path).join("kept")).unwrap();
+        let error = replace(&path, "new", false).unwrap_err();
+        assert!(error.to_string().starts_with("clearing "), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert!(backup_path(&path).join("kept").is_dir());
+
+        // A folder where the file should be: nothing to copy, nothing changed.
+        let folder = dir.join("folder.toml");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(replace(&folder, "new", false).is_err());
+        assert!(folder.is_dir());
+        let error = read_toml(&folder).unwrap_err();
+        assert!(error.to_string().starts_with("couldn't read "), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toml_is_read_as_it_is_or_refused_by_name() {
+        let dir = scratch("toml");
+        let path = dir.join("config.toml");
+        assert!(read_toml(&path).unwrap().is_empty(), "no file yet");
+        std::fs::write(
+            &path,
+            "[server]\nheaders = { AUTHORIZATION = \"Bearer t0k\" }\n",
+        )
+        .unwrap();
+        let doc = read_toml(&path).unwrap();
+        // Header names are matched whatever their case.
+        assert_eq!(
+            authorization_in(doc["server"].get("headers")).as_deref(),
+            Some("Bearer t0k")
+        );
+        assert_eq!(authorization_in(doc["server"].get("missing")), None);
+        assert_eq!(authorization_in(doc.get("server")), None);
+
+        std::fs::write(&path, "[server").unwrap();
+        let error = read_toml(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("config.toml isn't valid TOML ("),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

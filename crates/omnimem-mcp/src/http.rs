@@ -614,6 +614,13 @@ mod tests {
             Some(("http://host.ts.net:8443".into(), "host.ts.net".into()))
         );
         assert_eq!(split_url("not a url"), None);
+        assert_eq!(split_url("https:///path"), None);
+        // Credentials are no part of an origin, and an IPv6 host loses its
+        // brackets and port.
+        assert_eq!(
+            split_url("https://user:pw@[::1]:8443/x?y#z"),
+            Some(("https://[::1]:8443".into(), "::1".into()))
+        );
     }
 
     #[test]

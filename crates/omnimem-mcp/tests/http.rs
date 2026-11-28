@@ -570,3 +570,264 @@ async fn an_allowed_origin_reaches_mcp_through_both_checks() {
         );
     }
 }
+
+#[tokio::test]
+async fn the_bearer_scheme_may_be_written_in_lower_case() {
+    let (base, shutdown) = start(Some("s3cret")).await;
+    let initialise = |authorization: &'static str| {
+        let base = base.clone();
+        async move {
+            reqwest::Client::new()
+                .post(format!("{base}/mcp"))
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header("authorization", authorization)
+                .body(r#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}"#)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    assert!(initialise("bearer s3cret").await.status().is_success());
+    assert!(initialise("Bearer  s3cret ").await.status().is_success());
+
+    for wrong in ["Basic s3cret", "s3cret", "Bearer", "Bearer "] {
+        let refused = initialise(wrong).await;
+        assert_eq!(
+            refused.status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+            "{wrong:?}"
+        );
+        assert_eq!(refused.headers()["www-authenticate"], "Bearer");
+        assert_eq!(
+            message(&refused.text().await.unwrap()),
+            json!({"error": "invalid_token", "error_description": "Authentication required"})
+        );
+    }
+    shutdown.cancel();
+}
+
+fn engine() -> Arc<Engine> {
+    Arc::new(Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Words),
+        EngineConfig::default(),
+    ))
+}
+
+#[tokio::test]
+async fn without_a_listener_the_configured_address_is_bound_or_the_failure_names_it() {
+    // A port something else holds: this test's own listener.
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let config = ServerConfig {
+        port,
+        ..ServerConfig::default()
+    };
+    let refused = serve(engine(), config.clone(), None, CancellationToken::new()).await;
+    match refused {
+        Err(omnimem_mcp::ServerError::Bind { addr, .. }) => {
+            assert_eq!(addr, format!("127.0.0.1:{port}"));
+        }
+        other => panic!("expected the bind to fail, got {other:?}"),
+    }
+
+    // Once it is free, the same configuration serves there.
+    drop(taken);
+    let shutdown = CancellationToken::new();
+    let served = tokio::spawn(serve(engine(), config, None, shutdown.clone()));
+    let mut answered = false;
+    for _ in 0..100 {
+        if let Ok(response) = reqwest::get(format!("http://127.0.0.1:{port}/healthz")).await {
+            assert_eq!(response.text().await.unwrap(), r#"{"status": "ok"}"#);
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(answered, "nothing answered on the configured port");
+    shutdown.cancel();
+    assert!(matches!(served.await, Ok(Ok(()))));
+}
+
+#[tokio::test]
+async fn a_bind_beyond_loopback_with_no_authentication_never_listens() {
+    let config = ServerConfig {
+        host: "0.0.0.0".into(),
+        port: 0,
+        ..ServerConfig::default()
+    };
+    let refused = serve(engine(), config, None, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("refusing to start: MCP_HOST=0.0.0.0 is not loopback"),
+        "{refused}"
+    );
+}
+
+/// The settings panel's routes sit beside `/mcp`: inside the Host guard, and
+/// outside the MCP token, which must never be what opens them.
+#[tokio::test]
+async fn routes_mounted_beside_mcp_get_the_host_guard_but_not_the_mcp_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = ServerConfig {
+        port,
+        auth_token: Some("s3cret".into()),
+        ..ServerConfig::default()
+    };
+    let panel = axum::Router::new().route(
+        "/admin/ping",
+        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+            // What the panel would see of an MCP credential: it is passed
+            // through untouched, and it is the panel that must ignore it.
+            if headers.contains_key("authorization") {
+                "pong, with a token"
+            } else {
+                "pong"
+            }
+        }),
+    );
+    let shutdown = CancellationToken::new();
+    tokio::spawn(omnimem_mcp::serve_with(
+        engine(),
+        config,
+        Some(listener),
+        shutdown.clone(),
+        Some(panel),
+    ));
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+
+    let open = client
+        .get(format!("{base}/admin/ping"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), reqwest::StatusCode::OK);
+    assert_eq!(open.text().await.unwrap(), "pong");
+
+    let foreign = client
+        .get(format!("{base}/admin/ping"))
+        .header("host", "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), reqwest::StatusCode::MISDIRECTED_REQUEST);
+    let cross_site = client
+        .get(format!("{base}/admin/ping"))
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(cross_site.text().await.unwrap(), "Forbidden Origin");
+
+    // And /mcp beside it still wants its token.
+    let mut anonymous = session(&base, None);
+    let (status, _) = anonymous
+        .post(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+        .await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    shutdown.cancel();
+}
+
+/// Listening on every interface with only loopback names allowed: a remote
+/// client's Host is refused with 421, which the startup hint explains.
+#[tokio::test]
+async fn a_server_on_every_interface_still_answers_only_to_the_names_it_goes_by() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = ServerConfig {
+        host: "0.0.0.0".into(),
+        port,
+        auth_token: Some("s3cret".into()),
+        ..ServerConfig::default()
+    };
+    let shutdown = CancellationToken::new();
+    tokio::spawn(serve(engine(), config, Some(listener), shutdown.clone()));
+    let base = format!("http://127.0.0.1:{port}");
+    assert_eq!(
+        post_as_host(&base, "192.0.2.10:8765", Some("s3cret")).await,
+        reqwest::StatusCode::MISDIRECTED_REQUEST
+    );
+    // The wildcard address is not a name anyone is reached by.
+    assert_eq!(
+        post_as_host(&base, "0.0.0.0", Some("s3cret")).await,
+        reqwest::StatusCode::MISDIRECTED_REQUEST
+    );
+    assert!(
+        post_as_host(&base, &format!("127.0.0.1:{port}"), Some("s3cret"))
+            .await
+            .is_success()
+    );
+    shutdown.cancel();
+}
+
+/// OAuth over a real connection, with and without the shared token beside
+/// it: discovery needs neither, and `/mcp` says where to sign in.
+#[tokio::test]
+async fn oauth_is_served_over_a_real_connection() {
+    for auth_token in [None, Some("s3cret".to_owned())] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config = ServerConfig {
+            port,
+            auth_token: auth_token.clone(),
+            oauth: omnimem_mcp::OAuthSetup::On(omnimem_mcp::OAuthConfig::new(
+                format!("http://127.0.0.1:{port}"),
+                "admin",
+                "secret123",
+            )),
+            ..ServerConfig::default()
+        };
+        let shutdown = CancellationToken::new();
+        tokio::spawn(serve(engine(), config, Some(listener), shutdown.clone()));
+        let base = format!("http://127.0.0.1:{port}");
+        let client = reqwest::Client::new();
+
+        let resource = client
+            .get(format!("{base}/.well-known/oauth-protected-resource/mcp"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resource.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            message(&resource.text().await.unwrap())["resource"],
+            format!("{base}/mcp")
+        );
+
+        let unauthenticated = client.post(format!("{base}/mcp")).send().await.unwrap();
+        assert_eq!(unauthenticated.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauthenticated.headers()["www-authenticate"]
+                .to_str()
+                .unwrap(),
+            format!(
+                r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp""#
+            )
+        );
+
+        // A registration is counted against the address it came from.
+        let registered = client
+            .post(format!("{base}/register"))
+            .header("content-type", "application/json")
+            .body(r#"{"redirect_uris": ["http://localhost:3000/cb"]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(registered.status(), reqwest::StatusCode::CREATED);
+
+        if let Some(token) = auth_token {
+            assert!(
+                post_as_host(&base, &format!("127.0.0.1:{port}"), Some(&token))
+                    .await
+                    .is_success()
+            );
+        }
+        shutdown.cancel();
+    }
+}

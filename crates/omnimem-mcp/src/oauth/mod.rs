@@ -2702,5 +2702,782 @@ mod tests {
         assert_eq!(id.len(), 36);
         assert_eq!(&id[14..15], "4");
         assert_eq!(token_urlsafe().len(), 43);
+        // A Host header's form of a URL, and nothing for what isn't one.
+        assert_eq!(
+            authority("HTTPS://MCP.Example.com:443/x"),
+            "mcp.example.com"
+        );
+        assert_eq!(
+            authority("https://mcp.example.com:8443"),
+            "mcp.example.com:8443"
+        );
+        assert_eq!(authority("not a url"), "");
+    }
+
+    #[test]
+    fn a_base_url_that_cannot_be_served_says_what_is_wrong_with_it() {
+        let refused = |base: &str| {
+            let config = OAuthConfig::new(base, "admin", password());
+            match OAuth::new(config, Arc::new(Store::open_in_memory().unwrap())) {
+                Err(problem) => problem,
+                Ok(_) => panic!("{base} should have been refused"),
+            }
+        };
+        assert_eq!(
+            refused("http://mcp.example.com"),
+            "OAUTH_BASE_URL=http://mcp.example.com must use https (plain http only for localhost)"
+        );
+        assert_eq!(
+            refused("https://admin:pw@mcp.example.com"),
+            "OAUTH_BASE_URL=https://admin:pw@mcp.example.com must not contain user credentials"
+        );
+        assert!(refused("https://mcp.example.com/#x").ends_with("must not have a fragment"));
+        assert!(refused("https://mcp.example.com/?a=1").ends_with("must not have a query string"));
+        assert!(refused("mcp.example.com").contains("is not a URL"));
+        assert_eq!(refused(" , "), "OAUTH_BASE_URL= ,  is empty");
+        // In a list, the entry at fault is named.
+        assert_eq!(
+            refused("https://a.example,ftp://b.example"),
+            "OAUTH_BASE_URL=https://a.example,ftp://b.example has an entry ftp://b.example that \
+             must use https (plain http only for localhost)"
+        );
+    }
+
+    #[test]
+    fn a_registration_echoes_every_field_it_keeps_and_names_every_one_it_refuses() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = register(
+            &oauth,
+            r#"{
+                "redirect_uris": ["https://a.example/cb"],
+                "client_name": "Tide Tables",
+                "client_uri": "https://A.example",
+                "logo_uri": "",
+                "contacts": ["ops@a.example"],
+                "tos_uri": "https://a.example/tos",
+                "policy_uri": "https://a.example/privacy",
+                "jwks_uri": "https://a.example/jwks.json",
+                "jwks": {"keys": []},
+                "software_id": "tide-tables",
+                "software_version": "1.2",
+                "application_type": "web",
+                "response_types": ["code"],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "scope": "openid omnimem",
+                "token_endpoint_auth_method": "client_secret_basic"
+            }"#,
+        );
+        // In the order the SDK's model serialised them, URLs normalised, the
+        // empty logo left out, the scope the one there is.
+        let names: Vec<&str> = client
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "response_types",
+                "scope",
+                "client_name",
+                "client_uri",
+                "contacts",
+                "tos_uri",
+                "policy_uri",
+                "jwks_uri",
+                "jwks",
+                "software_id",
+                "software_version",
+                "redirect_uris",
+                "token_endpoint_auth_method",
+                "grant_types",
+                "application_type",
+                "client_id",
+                "client_secret",
+                "client_id_issued_at",
+                "client_secret_expires_at",
+            ]
+        );
+        assert_eq!(client["client_uri"], "https://a.example/");
+        assert_eq!(client["contacts"], json!(["ops@a.example"]));
+        assert_eq!(client["jwks"], json!({"keys": []}));
+        assert_eq!(client["scope"], "omnimem");
+        assert_eq!(client["application_type"], "web");
+        assert_eq!(client["token_endpoint_auth_method"], "client_secret_basic");
+        assert_eq!(client["client_secret_expires_at"], 0);
+
+        let refused = |body: &str| match oauth.register(IP, body.as_bytes()) {
+            Err(Failure::OAuth {
+                status: StatusCode::BAD_REQUEST,
+                error: "invalid_client_metadata",
+                description,
+            }) => description,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+        assert_eq!(
+            refused(
+                r#"{
+                    "redirect_uris": "https://a.example/cb",
+                    "token_endpoint_auth_method": "telepathy",
+                    "application_type": "desktop",
+                    "response_types": "code",
+                    "scope": 7,
+                    "client_uri": "ftp://a.example",
+                    "logo_uri": "not a url",
+                    "contacts": ["ops@a.example", 5]
+                }"#
+            ),
+            "redirect_uris: Input should be a valid list\n\
+             token_endpoint_auth_method: Input should be 'none', 'client_secret_post', \
+             'client_secret_basic' or 'private_key_jwt'\n\
+             application_type: Input should be 'web' or 'native'\n\
+             response_types: Input should be a valid list\n\
+             scope: Input should be a valid string\n\
+             client_uri: Input should be a valid URL\n\
+             logo_uri: Input should be a valid URL\n\
+             contacts.1: Input should be a valid string"
+        );
+        let long = "x".repeat(MAX_TEXT_FIELD + 1);
+        let many: Vec<&str> = vec!["a"; MAX_LIST_ITEMS + 1];
+        assert_eq!(
+            refused(&format!(
+                r#"{{"redirect_uris": [], "contacts": ["{long}"], "grant_types": {}}}"#,
+                serde_json::to_string(&many).unwrap()
+            )),
+            format!(
+                "redirect_uris: List should have at least 1 item after validation, not 0\n\
+                 contacts.0: String should have at most {MAX_TEXT_FIELD} characters\n\
+                 grant_types: List should have at most {MAX_LIST_ITEMS} items"
+            )
+        );
+        assert_eq!(refused("[]"), ": Input should be an object");
+        assert!(refused("{").starts_with(": Invalid JSON: "));
+        let redirect = r#""redirect_uris": ["https://a.example/cb"]"#;
+        assert_eq!(
+            refused(&format!(
+                r#"{{{redirect}, "grant_types": ["refresh_token"]}}"#
+            )),
+            "grant_types must include 'authorization_code'"
+        );
+        assert!(
+            refused(&format!(
+                r#"{{{redirect}, "grant_types": ["authorization_code", "{JWT_BEARER}"]}}"#
+            ))
+            .starts_with(&format!("grant_types must not include '{JWT_BEARER}'"))
+        );
+        assert_eq!(
+            refused(&format!(r#"{{{redirect}, "response_types": ["token"]}}"#)),
+            "response_types must include 'code' for authorization_code grant"
+        );
+    }
+
+    /// What an authorisation request that can't go to the login page gets.
+    fn refused_authorisation(oauth: &OAuth, pairs: &[(&str, &str)]) -> Authorize {
+        oauth.authorize(IP, &params(pairs)).unwrap()
+    }
+
+    #[test]
+    fn an_authorisation_request_is_checked_before_anyone_signs_in() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = confidential(&oauth);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+
+        // With no client to send it back to, the error is shown here.
+        let Authorize::BadRequest(body) = refused_authorisation(&oauth, &[("state", "st")]) else {
+            panic!("expected an error page");
+        };
+        assert_eq!(
+            body,
+            json!({
+                "error": "invalid_request",
+                "error_description": "client_id: Field required\nresponse_type: Field required\n\
+                    code_challenge: Field required",
+                "state": "st",
+            })
+        );
+
+        // With a known client and its one redirect, it goes back there.
+        let long_state = "s".repeat(1025);
+        let Authorize::Redirect(back) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&client)),
+                ("response_type", "code"),
+                ("code_challenge", "too-short"),
+                ("code_challenge_method", "plain"),
+                ("state", &long_state),
+            ],
+        ) else {
+            panic!("expected a redirect back to the client");
+        };
+        let back = Url::parse(&back).unwrap();
+        assert!(back.as_str().starts_with(CALLBACK), "{back}");
+        let sent: HashMap<String, String> = back.query_pairs().into_owned().collect();
+        assert_eq!(sent["error"], "invalid_request");
+        assert_eq!(
+            sent["error_description"],
+            "state: String should have at most 1024 characters\n\
+             code_challenge: Input should be 43 to 128 characters of [A-Za-z0-9._~-]\n\
+             code_challenge_method: Input should be 'S256'"
+        );
+
+        // A redirect that isn't a URL can't be sent anywhere at all.
+        let Authorize::BadRequest(body) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&client)),
+                ("response_type", "code"),
+                ("code_challenge", &challenge),
+                ("redirect_uri", "not a url"),
+            ],
+        ) else {
+            panic!("expected an error page");
+        };
+        assert_eq!(
+            body["error_description"],
+            "redirect_uri: Input should be a valid URL"
+        );
+
+        // Another server's resource is refused, back at the client.
+        let Authorize::Redirect(back) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&client)),
+                ("response_type", "code"),
+                ("code_challenge", &challenge),
+                ("resource", "https://other.example/mcp"),
+            ],
+        ) else {
+            panic!("expected a redirect back to the client");
+        };
+        assert!(back.contains("error=invalid_target"), "{back}");
+
+        // A client with two redirects has to say which.
+        let two = register(
+            &oauth,
+            r#"{"redirect_uris": ["https://a.example/cb", "https://b.example/cb"]}"#,
+        );
+        let Authorize::BadRequest(body) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&two)),
+                ("response_type", "code"),
+                ("code_challenge", &challenge),
+            ],
+        ) else {
+            panic!("expected an error page");
+        };
+        assert_eq!(
+            body["error_description"],
+            "redirect_uri must be specified unless the client has exactly one registered URI"
+        );
+    }
+
+    #[test]
+    fn a_scope_asked_for_twice_is_granted_once() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = confidential(&oauth);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+        let Authorize::Redirect(login) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&client)),
+                ("response_type", "code"),
+                ("code_challenge", &challenge),
+                ("redirect_uri", CALLBACK),
+                ("scope", "omnimem openid omnimem"),
+            ],
+        ) else {
+            panic!("expected the login page");
+        };
+        let session = login.split("session=").nth(1).unwrap();
+        let back = oauth.complete_sign_in(session).unwrap().unwrap();
+        let code = back.split("code=").nth(1).unwrap();
+        let tokens = exchange(&oauth, &client, code, VERIFIER).unwrap();
+        assert_eq!(tokens["scope"], "omnimem");
+        // The sign-in is used up: a second submission of the form finds nothing.
+        assert_eq!(oauth.complete_sign_in(session).unwrap(), None);
+    }
+
+    #[test]
+    fn the_login_page_falls_back_to_what_it_has_for_an_unnamed_app() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = register(
+            &oauth,
+            r#"{"redirect_uris": ["myapp:callback"], "client_name": "  ", "token_endpoint_auth_method": "none"}"#,
+        );
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+        let Authorize::Redirect(login) = refused_authorisation(
+            &oauth,
+            &[
+                ("client_id", id(&client)),
+                ("response_type", "code"),
+                ("code_challenge", &challenge),
+            ],
+        ) else {
+            panic!("expected the login page");
+        };
+        let session = login.split("session=").nth(1).unwrap();
+        // No name worth showing and no host in the redirect: the client's ID
+        // and the redirect as registered.
+        assert_eq!(
+            oauth.sign_in_pending("", session),
+            Some(SignInPrompt {
+                client: id(&client).to_owned(),
+                redirect_host: "myapp:callback".into(),
+            })
+        );
+        assert_eq!(oauth.sign_in_pending("", "no-such-session"), None);
+    }
+
+    #[test]
+    fn the_token_endpoint_names_each_field_it_is_missing() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = confidential(&oauth);
+        let secret = client["client_secret"].as_str().unwrap();
+        let ask = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("client_id", id(&client)), ("client_secret", secret)];
+            all.extend_from_slice(pairs);
+            error_of(oauth.token("", &params(&all), None))
+        };
+        assert_eq!(
+            ask(&[]),
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                ": Unable to extract tag using discriminator 'grant_type'".into()
+            )
+        );
+        assert_eq!(
+            ask(&[
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", "not a url")
+            ])
+            .2,
+            "authorization_code.code: Field required\n\
+             authorization_code.redirect_uri: Input should be a valid URL\n\
+             authorization_code.code_verifier: Field required"
+        );
+        assert_eq!(
+            ask(&[("grant_type", "refresh_token")]).2,
+            "refresh_token.refresh_token: Field required"
+        );
+        assert_eq!(
+            ask(&[("grant_type", JWT_BEARER)]).2,
+            format!("{JWT_BEARER}.assertion: Field required")
+        );
+        // No client is registered for the assertion grant, so it stops there.
+        assert_eq!(
+            ask(&[("grant_type", JWT_BEARER), ("assertion", "a.b.c")]),
+            (
+                StatusCode::BAD_REQUEST,
+                "unsupported_grant_type",
+                "Unsupported grant type (supported grant types are ['authorization_code', \
+                 'refresh_token'])"
+                    .into()
+            )
+        );
+        assert_eq!(
+            ask(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "x"),
+                ("resource", "https://other.example/mcp"),
+            ]),
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "The requested resource is not this MCP endpoint".into()
+            )
+        );
+        assert_eq!(
+            ask(&[("grant_type", "refresh_token"), ("refresh_token", "x")]),
+            (
+                StatusCode::UNAUTHORIZED,
+                "invalid_grant",
+                "refresh token does not exist".into()
+            )
+        );
+        // The code leg: the redirect has to be the one the sign-in used, and
+        // the verifier has to be a verifier.
+        let code = sign_in(&oauth, &client);
+        let with_code = |redirect: &str, verifier: &str| {
+            ask(&[
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", redirect),
+                ("code_verifier", verifier),
+            ])
+            .2
+        };
+        assert_eq!(
+            with_code("https://claude.ai/elsewhere", VERIFIER),
+            "redirect_uri did not match the one used when creating auth code"
+        );
+        assert_eq!(
+            with_code(CALLBACK, "short"),
+            "code_verifier: Input should be 43 to 128 characters of [A-Za-z0-9._~-]"
+        );
+    }
+
+    #[test]
+    fn a_client_is_authenticated_the_way_it_registered() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 120);
+        let client = confidential(&oauth);
+        let refused = |pairs: &[(&str, &str)], authorization: Option<&str>| {
+            let (status, error, description) =
+                error_of(oauth.token("", &params(pairs), authorization));
+            assert_eq!(
+                (status, error),
+                (StatusCode::UNAUTHORIZED, "invalid_client")
+            );
+            description
+        };
+        assert_eq!(refused(&[("client_id", "")], None), "Missing client_id");
+        assert_eq!(refused(&[("client_id", "nope")], None), "Invalid client_id");
+        assert_eq!(
+            refused(&[("client_id", id(&client))], None),
+            "Client secret is required"
+        );
+        assert_eq!(
+            refused(&[("client_id", id(&client)), ("client_secret", "")], None),
+            "Client secret is required"
+        );
+
+        let basic = register(
+            &oauth,
+            r#"{"redirect_uris": ["https://a.example/cb"], "token_endpoint_auth_method": "client_secret_basic"}"#,
+        );
+        for header in ["Basic !!!not-base64!!!", "Basic bm8tY29sb24"] {
+            assert_eq!(
+                refused(&[("client_id", id(&basic))], Some(header)),
+                "Invalid Basic authentication header",
+                "{header}"
+            );
+        }
+        assert_eq!(
+            refused(&[("client_id", id(&basic))], Some("Bearer abc")),
+            "Missing or invalid Basic authentication in Authorization header"
+        );
+
+        // Records a registration here can't make, as an older or damaged
+        // store might hold them.
+        let hash = secret_hash("s3cret");
+        store
+            .with_oauth(|o| {
+                o.save_client("no-method", &json!({"client_id": "no-method"}))?;
+                o.save_client(
+                    "no-secret",
+                    &json!({"client_id": "no-secret", "token_endpoint_auth_method": "client_secret_post"}),
+                )?;
+                o.save_client(
+                    "expired",
+                    &json!({
+                        "client_id": "expired", "token_endpoint_auth_method": "client_secret_post",
+                        "client_secret_sha256": hash, "client_secret_expires_at": 1,
+                    }),
+                )?;
+                o.save_client("not-an-object", &json!("text"))
+            })
+            .unwrap();
+        assert_eq!(
+            refused(&[("client_id", "no-method")], None),
+            "Unsupported auth method: None"
+        );
+        assert_eq!(
+            refused(
+                &[("client_id", "no-secret"), ("client_secret", "s3cret")],
+                None
+            ),
+            "Client is registered for secret-based authentication but has no stored secret"
+        );
+        assert_eq!(
+            refused(
+                &[("client_id", "expired"), ("client_secret", "s3cret")],
+                None
+            ),
+            "Client secret has expired"
+        );
+        assert_eq!(
+            refused(&[("client_id", "not-an-object")], None),
+            "Invalid client_id"
+        );
+    }
+
+    #[test]
+    fn revocation_checks_the_client_and_leaves_other_clients_tokens_alone() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let (client, tokens) = issue(&oauth);
+        let (other, others) = issue(&oauth);
+        let secret = |c: &Value| c["client_secret"].as_str().unwrap().to_owned();
+        let revoke = |as_client: &Value, pairs: &[(&str, &str)]| {
+            let owner_secret = secret(as_client);
+            let mut all = vec![
+                ("client_id", id(as_client)),
+                ("client_secret", owner_secret.as_str()),
+            ];
+            all.extend_from_slice(pairs);
+            oauth.revoke(&params(&all), None)
+        };
+        let refused = |result: Result<(), Failure>| error_of(result.map(|()| Value::Null));
+
+        // RFC 7009 names a client that can't authenticate differently.
+        assert_eq!(
+            refused(oauth.revoke(
+                &params(&[
+                    ("token", "x"),
+                    ("client_id", id(&client)),
+                    ("client_secret", "wrong")
+                ]),
+                None
+            )),
+            (
+                StatusCode::UNAUTHORIZED,
+                "unauthorized_client",
+                "Invalid client_secret".into()
+            )
+        );
+        assert_eq!(
+            refused(revoke(&client, &[("token_type_hint", "id_token")])),
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "token: Field required\n\
+                 token_type_hint: Input should be 'access_token' or 'refresh_token'"
+                    .into()
+            )
+        );
+
+        // Another client's tokens: not an error, and not revoked.
+        let access = others["access_token"].as_str().unwrap();
+        let refresh_token = others["refresh_token"].as_str().unwrap();
+        revoke(&client, &[("token", access)]).unwrap();
+        revoke(
+            &client,
+            &[
+                ("token", refresh_token),
+                ("token_type_hint", "refresh_token"),
+            ],
+        )
+        .unwrap();
+        assert!(oauth.verify_access(access).unwrap());
+        refresh(&oauth, &other, refresh_token).unwrap();
+
+        // Its own refresh token, with and without the hint saying so.
+        let own = tokens["refresh_token"].as_str().unwrap();
+        revoke(
+            &client,
+            &[("token", own), ("token_type_hint", "refresh_token")],
+        )
+        .unwrap();
+        assert_eq!(
+            error_of(refresh(&oauth, &client, own)).2,
+            "refresh token does not exist"
+        );
+        let (again, more) = issue(&oauth);
+        let unhinted = more["refresh_token"].as_str().unwrap();
+        revoke(
+            &again,
+            &[("token", unhinted), ("token_type_hint", "access_token")],
+        )
+        .unwrap();
+        assert_eq!(
+            error_of(refresh(&oauth, &again, unhinted)).2,
+            "refresh token does not exist"
+        );
+        // A token nobody issued is not an error either.
+        revoke(&again, &[("token", "never-issued")]).unwrap();
+    }
+
+    #[test]
+    fn urls_too_long_or_not_urls_are_left_alone() {
+        let long = format!("https://a.example/{}", "x".repeat(MAX_URL_FIELD));
+        assert_eq!(normalise_url(&long), None);
+        assert_eq!(redirect_uri(&long), None);
+        assert_eq!(
+            normalise_url("HTTPS://A.example").as_deref(),
+            Some("https://a.example/")
+        );
+        assert_eq!(with_query("not a url", &[("error", "x")]), "not a url");
+        // A listed http address answers for its default port too.
+        let local = UrlSet::parse("http://localhost").unwrap();
+        assert_eq!(local.for_host("localhost:80").issuer, "http://localhost/");
+        // `*` with a Host no URL can be made from: this machine.
+        let any = UrlSet::parse("*").unwrap();
+        assert_eq!(any.for_host("not a host").issuer, "http://localhost/");
+    }
+
+    #[test]
+    fn a_full_client_table_of_live_clients_refuses_the_next_registration() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 120);
+        store
+            .with_oauth(|o| {
+                for i in 0..CLIENT_LIMIT {
+                    o.save_client(&format!("c{i}"), &json!({"client_id": format!("c{i}")}))?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let refused = oauth
+            .register(IP, br#"{"redirect_uris": ["https://a.example/cb"]}"#)
+            .map(|_| Value::Null);
+        assert_eq!(
+            error_of(refused),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "temporarily_unavailable",
+                "Too many registered clients; try again later".into()
+            )
+        );
+        #[allow(clippy::redundant_closure_for_method_calls)]
+        let count = store.with_oauth(|o| o.client_count()).unwrap();
+        assert_eq!(count, CLIENT_LIMIT, "nobody live was purged to make room");
+    }
+
+    #[test]
+    fn a_flood_of_sign_in_starts_is_sent_back_to_the_client_as_unavailable() {
+        let oauth = provider(Arc::new(Store::open_in_memory().unwrap()), 120);
+        let client = register(
+            &oauth,
+            r#"{"redirect_uris": ["https://a.example/cb?tenant=2"]}"#,
+        );
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes()));
+        let ask = |ip: &str| {
+            oauth
+                .authorize(
+                    ip,
+                    &params(&[
+                        ("client_id", id(&client)),
+                        ("response_type", "code"),
+                        ("code_challenge", &challenge),
+                        ("state", "st"),
+                    ]),
+                )
+                .unwrap()
+        };
+        let address = "198.51.100.9";
+        let mut last = None;
+        for _ in 0..UNAUTHENTICATED_ATTEMPTS {
+            let Authorize::Redirect(login) = ask(address) else {
+                panic!("expected the login page");
+            };
+            last = Some(login);
+        }
+        let Authorize::Redirect(back) = ask(address) else {
+            panic!("expected a redirect back to the client");
+        };
+        let sent: HashMap<String, String> = Url::parse(&back)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert_eq!(sent["error"], "temporarily_unavailable");
+        assert_eq!(
+            sent["error_description"],
+            "Too many sign-in attempts from this address; try again later"
+        );
+        assert_eq!(sent["tenant"], "2", "the redirect keeps its own query");
+        assert_eq!(sent["state"], "st");
+        // Another address still gets the login page.
+        assert!(
+            matches!(ask("198.51.100.10"), Authorize::Redirect(l) if l.contains("/oauth/login"))
+        );
+
+        // A redirect that already has a query gains the code after it.
+        let login = last.unwrap();
+        let session = login.split("session=").nth(1).unwrap();
+        let back = oauth.complete_sign_in(session).unwrap().unwrap();
+        assert!(
+            back.starts_with("https://a.example/cb?tenant=2&code=") && back.ends_with("&state=st"),
+            "{back}"
+        );
+    }
+
+    #[test]
+    fn a_stored_client_is_read_with_6x_defaults_and_the_assertion_grant_is_never_served() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 120);
+        store
+            .with_oauth(|o| {
+                // No grant types recorded: the two every client had.
+                o.save_client(
+                    "bare",
+                    &json!({"client_id": "bare", "token_endpoint_auth_method": "none"}),
+                )?;
+                o.save_client(
+                    "asserting",
+                    &json!({
+                        "client_id": "asserting", "token_endpoint_auth_method": "none",
+                        "grant_types": ["authorization_code", JWT_BEARER],
+                    }),
+                )
+            })
+            .unwrap();
+        let ask = |pairs: &[(&str, &str)]| error_of(oauth.token("", &params(pairs), None));
+        assert_eq!(
+            ask(&[
+                ("client_id", "bare"),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", "x")
+            ])
+            .2,
+            "refresh token does not exist"
+        );
+        assert_eq!(
+            ask(&[
+                ("client_id", "bare"),
+                ("grant_type", JWT_BEARER),
+                ("assertion", "a.b.c")
+            ])
+            .1,
+            "unsupported_grant_type"
+        );
+        assert_eq!(
+            ask(&[
+                ("client_id", "asserting"),
+                ("grant_type", JWT_BEARER),
+                ("assertion", "a.b.c")
+            ]),
+            (
+                StatusCode::BAD_REQUEST,
+                "unsupported_grant_type",
+                "The JWT bearer grant is not supported by this authorization server".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_refresh_token_from_before_the_cap_was_recorded_gets_a_fresh_one() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let oauth = provider(store.clone(), 0);
+        let client = confidential(&oauth);
+        store
+            .with_oauth(|o| {
+                o.save_token(
+                    TokenKind::Refresh,
+                    "old-refresh-token",
+                    &json!({
+                        "client_id": id(&client), "resource": "https://mcp.example.com/mcp",
+                        "scopes": ["omnimem"],
+                    }),
+                    now() + 60.0,
+                )
+            })
+            .unwrap();
+        let tokens = refresh(&oauth, &client, "old-refresh-token").unwrap();
+        let renewed = store
+            .with_oauth(|o| {
+                o.token(
+                    TokenKind::Refresh,
+                    tokens["refresh_token"].as_str().unwrap(),
+                )
+            })
+            .unwrap()
+            .unwrap();
+        let cap = renewed["absolute_expires_at"].as_f64().unwrap() - now();
+        let max = oauth.config.refresh_max_seconds as f64;
+        assert!((max - 5.0..=max).contains(&cap), "{cap}");
     }
 }

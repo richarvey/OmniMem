@@ -1844,4 +1844,40 @@ mod identifier_tests {
             "2024-1001"
         ));
     }
+
+    #[test]
+    fn names_in_kana_hangul_and_compatibility_ideographs_are_identifiers() {
+        assert_eq!(query_identifiers("forget 김철수"), ["김철수"]);
+        assert_eq!(query_identifiers("たなか さん"), ["たなか", "さん"]);
+        assert_eq!(
+            query_identifiers("customer \u{F900}\u{F901}"),
+            ["\u{F900}\u{F901}"]
+        );
+        // One character is not a name, and a mixed token is not a CJK one.
+        assert!(query_identifiers("the 金 account").is_empty());
+        assert!(query_identifiers("ab김철").is_empty());
+        // Each identifier once, however often the query repeats it.
+        assert_eq!(
+            query_identifiers("api_key api_key and API_KEY"),
+            ["api_key"]
+        );
+        assert!(query_identifiers("a@b").is_empty(), "too short to be one");
+    }
+
+    #[test]
+    fn a_token_is_found_at_the_end_of_the_text_and_past_a_near_miss() {
+        assert!(contains_token("write to alice@acme.io", "alice@acme.io"));
+        assert!(contains_token(
+            "malice@acme.io is not alice@acme.io",
+            "alice@acme.io"
+        ));
+        assert!(contains_token(
+            "alice@acme.io.uk moved, alice@acme.io stayed.",
+            "alice@acme.io"
+        ));
+        assert!(!contains_token("only malice@acme.io here", "alice@acme.io"));
+        // A CJK name has no word boundaries to respect.
+        assert!(contains_token("顧客張偉さんからの注文", "張偉"));
+        assert!(!contains_token("nothing of the sort", "張偉"));
+    }
 }

@@ -11,7 +11,9 @@
 
 use std::path::PathBuf;
 
-use omnimem_embed::{EmbedConfig, Embedder, Pooling};
+use omnimem_embed::{
+    DEFAULT_MODEL, DEFAULT_MODEL_REVISION, DEFAULT_ONNX_FILE, EmbedConfig, Embedder, Pooling,
+};
 use serde_json::Value;
 
 /// Two float32 pipelines on different ONNX Runtime builds agree to about
@@ -117,4 +119,186 @@ fn a_mixed_length_batch_matches_python_and_its_own_singles() {
 fn an_empty_batch_is_empty() {
     let Some(engine) = engine() else { return };
     assert!(engine.embed_batch(&[]).unwrap().is_empty());
+}
+
+/// The pinned snapshot in the Hugging Face cache, when it is already there.
+fn cached_snapshot() -> Option<PathBuf> {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let hub = set("HF_HUB_CACHE")
+        .map(PathBuf::from)
+        .or_else(|| set("HF_HOME").map(|home| PathBuf::from(home).join("hub")))
+        .or_else(|| {
+            set("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".cache")))
+                .map(|cache| cache.join("huggingface").join("hub"))
+        })?;
+    let snapshot = hub
+        .join(format!("models--sentence-transformers--{DEFAULT_MODEL}"))
+        .join("snapshots")
+        .join(DEFAULT_MODEL_REVISION);
+    if !snapshot.join(DEFAULT_ONNX_FILE).is_file() || !snapshot.join("tokenizer.json").is_file() {
+        eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+        return None;
+    }
+    Some(snapshot)
+}
+
+/// The default model with settings of the test's own, only when the cache
+/// already holds it: these tests never fetch it.
+fn cached_engine(config: &EmbedConfig) -> Option<Embedder> {
+    cached_snapshot()?;
+    Some(Embedder::load(config).expect("the cached model loads"))
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+#[test]
+fn prefixes_go_before_queries_and_passages_and_nowhere_else() {
+    let config = EmbedConfig {
+        query_prefix: Some("query: ".into()),
+        passage_prefix: Some("passage:".into()),
+        threads: Some(1),
+        ..EmbedConfig::default()
+    };
+    let Some(engine) = cached_engine(&config) else {
+        return;
+    };
+    let texts = ["how are vectors stored", "sqlite"];
+    let queries = engine.embed_queries(&texts).unwrap();
+    let passages = engine.embed_passages(&texts).unwrap();
+    let plain = engine.embed_batch(&texts).unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        // One space between, whether or not the setting kept its own.
+        assert_close(
+            &queries[i],
+            &engine.embed(&format!("query: {text}")).unwrap(),
+            &format!("query {text:?}"),
+        );
+        assert_close(
+            &passages[i],
+            &engine.embed(&format!("passage: {text}")).unwrap(),
+            &format!("passage {text:?}"),
+        );
+        assert!(cosine(&queries[i], &plain[i]) < 0.999, "{text:?}");
+        assert!(cosine(&passages[i], &plain[i]) < 0.999, "{text:?}");
+    }
+    // Without a prefix the vectors are still the Python engine's, on one
+    // thread as on many.
+    for item in fixture()["singles"].as_array().unwrap() {
+        let text = item["text"].as_str().unwrap();
+        assert_close(
+            &engine.embed(text).unwrap(),
+            &as_vector(&item["vector"]),
+            &format!("{text:?}"),
+        );
+    }
+}
+
+#[test]
+fn the_store_embeds_passages_and_recall_embeds_queries() {
+    use omnimem_core::TextEmbedder;
+
+    let config = EmbedConfig {
+        query_prefix: Some("query:".into()),
+        ..EmbedConfig::default()
+    };
+    let Some(engine) = cached_engine(&config) else {
+        return;
+    };
+    let embedder: &dyn TextEmbedder = &engine;
+    assert_eq!(embedder.dimension(), engine.dimension());
+    let texts = ["rust", "an embedding model"];
+    // No passage prefix: what is stored is the text itself.
+    let stored = embedder.embed_texts(&texts).unwrap();
+    let queries = embedder.embed_queries(&texts).unwrap();
+    let plain = engine.embed_batch(&texts).unwrap();
+    let prefixed = engine
+        .embed_batch(&["query: rust", "query: an embedding model"])
+        .unwrap();
+    assert_eq!((stored.len(), queries.len()), (2, 2));
+    for i in 0..texts.len() {
+        assert_close(&stored[i], &plain[i], "stored");
+        assert_close(&queries[i], &prefixed[i], "query");
+        assert!(cosine(&queries[i], &plain[i]) < 0.999);
+    }
+}
+
+#[test]
+fn a_lower_token_cap_cuts_the_text_short() {
+    let config = EmbedConfig {
+        max_seq_length: Some(8),
+        ..EmbedConfig::default()
+    };
+    let Some(short) = cached_engine(&config) else {
+        return;
+    };
+    let Some(full) = cached_engine(&EmbedConfig::default()) else {
+        return;
+    };
+    assert_eq!(short.max_seq_length(), 8);
+    // Two special tokens and the first six words: the endings never arrive.
+    let one = "one two three four five six seven eight nine ten";
+    let other = "one two three four five six red green blue grey";
+    let cut = short.embed(one).unwrap();
+    assert_close(&cut, &short.embed(other).unwrap(), "another ending");
+    assert_close(
+        &cut,
+        &short.embed("one two three four five six").unwrap(),
+        "no ending",
+    );
+    assert!(cosine(&full.embed(one).unwrap(), &full.embed(other).unwrap()) < 0.999);
+}
+
+/// `EMBEDDING_MODEL` as a directory: the same files, found without the hub
+/// or its cache.
+#[cfg(unix)]
+#[test]
+fn a_directory_holding_the_models_files_is_the_same_model() {
+    let Some(snapshot) = cached_snapshot() else {
+        return;
+    };
+    // Named like a model whose card asks for prefixes, which is only ever
+    // a hint in the log: nothing is put before the text unless it is set.
+    let dir = std::env::temp_dir().join(format!("omnimem-bge-small-en-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("onnx")).unwrap();
+    std::fs::create_dir_all(dir.join("1_Pooling")).unwrap();
+    for file in [
+        DEFAULT_ONNX_FILE,
+        "tokenizer.json",
+        "1_Pooling/config.json",
+        "sentence_bert_config.json",
+        "config.json",
+    ] {
+        if snapshot.join(file).is_file() {
+            std::os::unix::fs::symlink(snapshot.join(file), dir.join(file)).unwrap();
+        }
+    }
+    let config = EmbedConfig {
+        model: dir.to_string_lossy().into_owned(),
+        ..EmbedConfig::default()
+    };
+    assert!(config.suggested_prefixes().is_some());
+    let engine = Embedder::load(&config).expect("the directory holds the model");
+    let fx = fixture();
+    assert_eq!(
+        engine.dimension(),
+        fx["dimension"].as_u64().unwrap() as usize
+    );
+    let texts = ["rust"];
+    let stored = engine.embed_passages(&texts).unwrap();
+    assert_close(&stored[0], &engine.embed("rust").unwrap(), "no prefix");
+    for item in fx["singles"].as_array().unwrap() {
+        let text = item["text"].as_str().unwrap();
+        assert_close(
+            &engine.embed(text).unwrap(),
+            &as_vector(&item["vector"]),
+            &format!("{text:?}"),
+        );
+    }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
 }

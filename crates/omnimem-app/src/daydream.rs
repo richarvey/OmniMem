@@ -188,4 +188,66 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn claude_codes_settings_are_the_file_in_its_folder() {
+        let dir = scratch("where");
+        {
+            let _env = crate::TestEnv::set(&[("CLAUDE_CONFIG_DIR", Some(dir.as_os_str()))]);
+            assert_eq!(claude_settings_path(), Some(dir.join("settings.json")));
+        }
+        let _env = crate::TestEnv::set(&[("CLAUDE_CONFIG_DIR", None)]);
+        let Some(path) = claude_settings_path() else {
+            panic!("no home folder")
+        };
+        // Never `~/.claude.json`, which running sessions rewrite.
+        assert!(
+            path.ends_with(".claude/settings.json"),
+            "{}",
+            path.display()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_path_that_is_not_a_file_is_an_error() {
+        let dir = scratch("folder");
+        // A folder where the file should be.
+        let path = dir.join("settings.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let error = raise_claude_keeps_days(&path, KEEP_DAYS).unwrap_err();
+        assert!(error.to_string().starts_with("reading "), "{error}");
+        assert!(path.is_dir());
+        assert!(!claude_session_end_hook(&path));
+        assert_eq!(claude_keeps_days(&path), 30, "Claude Code's default");
+
+        // An empty file is settings with nothing set yet.
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, "\n").unwrap();
+        assert!(
+            raise_claude_keeps_days(&empty, KEEP_DAYS)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(claude_keeps_days(&empty), 365);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_flatpak_is_told_why_it_cannot_change_claude_codes_settings() {
+        {
+            let _env =
+                crate::TestEnv::set(&[("FLATPAK_ID", Some("com.squarecows.OmniMem".as_ref()))]);
+            assert_eq!(
+                refuse_in_flatpak().unwrap_err().to_string(),
+                "the Flatpak can only read Claude Code's folder, so it can't change its settings"
+            );
+        }
+        {
+            let _env = crate::TestEnv::set(&[("FLATPAK_ID", Some("".as_ref()))]);
+            assert!(refuse_in_flatpak().is_ok());
+        }
+        let _env = crate::TestEnv::set(&[("FLATPAK_ID", None)]);
+        assert!(refuse_in_flatpak().is_ok());
+    }
 }

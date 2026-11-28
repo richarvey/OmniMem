@@ -879,4 +879,77 @@ mod tests {
         assert_eq!(id_from_name("rollout-é.jsonl"), "");
         assert_eq!(id_from_name("notes.txt"), "");
     }
+    #[test]
+    fn decompressing_stops_at_its_limit_and_says_there_was_more() {
+        let plain = b"one line of a rollout\n".repeat(200);
+        let packed = zstd::encode_all(&plain[..], 3).unwrap();
+        assert!(is_zstd(&packed) && !is_zstd(&plain));
+
+        let (all, more) = decompress(&packed, plain.len() as u64);
+        assert!(!more);
+        assert_eq!(all, plain);
+        let (head, more) = decompress(&packed, 100);
+        assert!(more, "the caller is told it didn't get the whole of it");
+        assert_eq!(head, plain[..100]);
+        // A stream that breaks partway gives what came before the break.
+        let (partial, more) = decompress(&packed[..packed.len() - 4], u64::MAX);
+        assert!(!more);
+        assert!(plain.starts_with(&partial));
+        // And bytes that only start like one give nothing.
+        let (nothing, more) = decompress(&[0x28, 0xb5, 0x2f, 0xfd, 0xff, 0xff], 100);
+        assert!(nothing.is_empty() && !more);
+    }
+
+    #[test]
+    fn a_line_is_a_rollouts_by_its_envelope_or_its_bare_first_record() {
+        let line = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert!(enveloped(&line(r#"{"type":"event_msg","payload":{}}"#)));
+        assert!(!enveloped(&line(r#"{"type":"event_msg"}"#)));
+        assert!(!enveloped(&line(r#"{"type":7,"payload":{}}"#)));
+        assert!(bare_meta(&line(
+            r#"{"id":"3f1c","timestamp":"2025-08-08T10:00:00.000Z"}"#
+        )));
+        for other in [
+            r#"{"id":"3f1c"}"#,
+            r#"{"id":7,"timestamp":"2025-08-08T10:00:00.000Z"}"#,
+            r#"{"id":"3f1c","timestamp":"t","type":"message"}"#,
+            r#"{"id":"3f1c","timestamp":"t","payload":{}}"#,
+        ] {
+            assert!(!bare_meta(&line(other)), "{other}");
+        }
+        assert!(is_rollout(Path::new(
+            "/x/rollout-2026-11-20T10-15-02-abc.jsonl"
+        )));
+        assert!(is_rollout(Path::new("rollout-a.jsonl.zst")));
+        assert!(!is_rollout(Path::new("rollout-a.json")));
+        assert!(!is_rollout(Path::new("notes.jsonl")));
+    }
+
+    #[test]
+    fn a_tool_is_known_by_its_name_whatever_generation_called_it() {
+        let call = |name: &str, arguments: Value| {
+            let made = tool_call(name, &arguments);
+            (made.kind, made.status, made.file.is_some())
+        };
+        let json = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(
+            call("exec_command", json(r#"{"cmd":"ls"}"#)),
+            (ToolKind::Shell, ToolStatus::Unknown, false)
+        );
+        assert_eq!(
+            call("followup_task", json(r#"{"message":"carry on"}"#)).0,
+            ToolKind::Agent
+        );
+        // A patch through the shell tool, and as a freeform tool's whole input.
+        let patch = "*** Begin Patch\n*** Add File: a.txt\n+x\n*** End Patch";
+        let through_shell = Value::Array(vec!["apply_patch".into(), patch.into()]);
+        assert!(call("shell", serde_json::json!({"command": through_shell})).2);
+        assert!(call("apply_patch", Value::String(patch.to_owned())).2);
+        // Three words that aren't a patch are a command like any other.
+        assert_eq!(
+            call("shell", json(r#"{"command":["apply_patch","a","b"]}"#)),
+            (ToolKind::Shell, ToolStatus::Unknown, false)
+        );
+        assert_eq!(call("shell", json("{}")).0, ToolKind::Shell);
+    }
 }

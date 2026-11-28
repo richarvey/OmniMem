@@ -507,4 +507,79 @@ mod tests {
         std::fs::write(&path, "mcp_servers = [\"x\"]\n").unwrap();
         assert!(write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None).is_err());
     }
+
+    #[test]
+    fn vibe_home_moves_its_folder_and_everything_kept_in_it() {
+        let dir = scratch("home");
+        {
+            let _env = crate::TestEnv::set(&[("VIBE_HOME", Some(dir.as_os_str()))]);
+            assert_eq!(home(), Some(dir.clone()));
+            assert_eq!(config_path(), Some(dir.join("config.toml")));
+            assert_eq!(hooks_path(None), Some(dir.join("hooks.toml")));
+            assert!(installed(), "the folder Vibe makes is there");
+        }
+        // Set to nothing is not set: the folder in the home folder.
+        let _env = crate::TestEnv::set(&[("VIBE_HOME", Some("".as_ref()))]);
+        let Some(home) = home() else {
+            panic!("no home folder")
+        };
+        assert!(home.ends_with(".vibe"), "{}", home.display());
+        assert_eq!(hooks_path(None), Some(home.join("hooks.toml")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_command_is_found_on_the_path_and_means_vibe_is_here() {
+        let dir = scratch("cli");
+        let name = if cfg!(windows) { "vibe.exe" } else { "vibe" };
+        std::fs::write(dir.join(name), "").unwrap();
+        let nowhere = dir.join("no-such-folder");
+        let _env = crate::TestEnv::set(&[
+            ("PATH", Some(dir.as_os_str())),
+            ("VIBE_HOME", Some(nowhere.as_os_str())),
+        ]);
+        // Wherever it found one (this machine may have its own), it is a
+        // file called vibe, and that alone makes Vibe installed.
+        let cli = find_cli().expect("the command on the PATH");
+        assert!(cli.is_file(), "{}", cli.display());
+        assert_eq!(cli.file_name().unwrap(), name);
+        assert!(installed());
+        drop(_env);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_that_are_not_what_vibe_reads_are_left_alone() {
+        let dir = scratch("odd");
+        let hooks = dir.join("hooks.toml");
+        for odd in ["hooks = 3\n", "[hooks]\nname = \"x\"\n", "[[hooks"] {
+            std::fs::write(&hooks, odd).unwrap();
+            assert!(
+                matches!(hooks_state(&hooks, "omnimem"), HooksState::Unreadable(_)),
+                "{odd}"
+            );
+            assert!(write_hooks(&hooks, "omnimem").is_err(), "{odd}");
+            assert_eq!(std::fs::read_to_string(&hooks).unwrap(), odd);
+        }
+
+        let config = dir.join("config.toml");
+        for odd in [
+            "mcp_servers = 3\n",
+            "mcp_servers = [1, 2]\n",
+            "[mcp_servers]\nname = \"omnimem\"\n",
+        ] {
+            std::fs::write(&config, odd).unwrap();
+            assert!(
+                write_mcp_server(&config, "http://127.0.0.1:8765/mcp", None).is_err(),
+                "{odd}"
+            );
+            assert_eq!(std::fs::read_to_string(&config).unwrap(), odd);
+        }
+        std::fs::write(&config, "mcp_servers = 3\n").unwrap();
+        assert_eq!(
+            mcp_servers(&config).unwrap_err().to_string(),
+            "config.toml's mcp_servers isn't a list of servers"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

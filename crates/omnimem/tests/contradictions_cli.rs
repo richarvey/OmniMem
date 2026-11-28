@@ -270,6 +270,89 @@ fn pending_proposals_are_listed_accepted_and_discarded() {
     assert_eq!(links(&db, KEY_A)[0]["resolution"]["resolved_by"], "cli");
 }
 
+#[test]
+fn a_proposed_winner_is_named_and_a_proposal_is_discarded_once() {
+    let scratch = Scratch::new("winner");
+    // Nothing linked: the list says so, and prints nothing to read as a pair.
+    let empty = scratch.0.join("empty.db");
+    drop(Store::open(&empty).unwrap());
+    let none = scratch.run(&empty, &["contradictions"]);
+    assert!(none.status.success() && none.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&none.stderr).contains("no contradictions in dispute"),
+        "{}",
+        String::from_utf8_lossy(&none.stderr)
+    );
+
+    let db = linked(&scratch);
+    {
+        let store = std::sync::Arc::new(Store::open(&db).unwrap());
+        let engine = omnimem_engine::Engine::new(
+            store,
+            std::sync::Arc::new(NoEmbedder),
+            omnimem_engine::EngineConfig::default(),
+        );
+        let request = omnimem_engine::ResolveRequest::new(
+            KEY_A,
+            KEY_B,
+            "supersedes",
+            Some(KEY_B),
+            Some("the team changed its mind"),
+            omnimem_engine::Retire::No,
+        )
+        .unwrap();
+        engine.propose_resolution(&request, "mcp").unwrap();
+    }
+    let listed = stdout(&scratch.run(&db, &["contradictions"]));
+    assert!(
+        listed.lines().any(
+            |line| line == format!("pending  {KEY_A}  {KEY_B}  supersedes, {KEY_B} is current")
+        ),
+        "{listed}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&scratch.run(&db, &["contradictions"]).stderr)
+            .contains("no contradictions in dispute")
+    );
+
+    let args = ["contradictions", "discard", KEY_A, KEY_B, "--json"];
+    let discarded = scratch.run(&db, &args);
+    assert!(discarded.status.success());
+    assert_eq!(stdout(&discarded).trim_end(), r#"{"status":"discarded"}"#);
+    let again = scratch.run(&db, &args);
+    assert!(!again.status.success() && again.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("no pending resolution for that pair"),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    // Thrown away, the pair is as open as it was.
+    assert!(links(&db, KEY_A)[0].get("resolution").is_none());
+
+    // What to do with the loser is checked before anyone is asked anything.
+    let sideways = scratch.piped(
+        &db,
+        &[
+            "contradictions",
+            "resolve",
+            KEY_A,
+            KEY_B,
+            "--outcome",
+            "both_wrong",
+            "--retire-loser",
+            "sideways",
+        ],
+        None,
+    );
+    assert!(!sideways.status.success());
+    assert!(
+        String::from_utf8_lossy(&sideways.stderr).contains("Unknown retire_loser 'sideways'"),
+        "{}",
+        String::from_utf8_lossy(&sideways.stderr)
+    );
+    assert!(links(&db, KEY_A)[0].get("resolution").is_none());
+}
+
 struct NoEmbedder;
 
 impl omnimem_core::TextEmbedder for NoEmbedder {

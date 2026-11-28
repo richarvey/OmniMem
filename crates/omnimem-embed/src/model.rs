@@ -370,6 +370,9 @@ fn hf_snapshot_dir(repo: &str, revision: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download::tests::{COMMIT, plain, scratch, serve, serve_logged};
+    use crate::test_env::Settings;
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn known_models_suggest_their_prefixes_until_one_is_set() {
@@ -491,6 +494,410 @@ mod tests {
         assert_eq!(files.max_seq_length(Some(2)), 256);
         assert_eq!(files.max_seq_length(Some(4096)), 512);
         assert_eq!(files.max_seq_length(Some(128)), 128);
+    }
+
+    #[test]
+    fn truthiness_covers_every_kind_of_value() {
+        assert!(truthy(&serde_json::json!("yes")));
+        assert!(!truthy(&serde_json::json!("")));
+        assert!(truthy(&serde_json::json!([0])));
+        assert!(!truthy(&serde_json::json!([])));
+        assert!(truthy(&serde_json::json!({"a": null})));
+        assert!(!truthy(&serde_json::json!({})));
+        assert!(truthy(&serde_json::json!(0.5)));
+        assert!(!truthy(&serde_json::json!(0.0)));
+    }
+
+    #[test]
+    fn a_refused_pooling_says_what_the_model_asked_for() {
+        let described = |config: &str| {
+            let (_d, files) = scratch_model(&[(POOLING_CONFIG_FILE, config)]);
+            match files.pooling() {
+                Err(EmbedError::UnsupportedPooling { repo, described }) => {
+                    assert_eq!(repo, "local");
+                    described
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            described(r#"{"word_embedding_dimension": 384}"#),
+            "no pooling mode at all"
+        );
+        assert_eq!(
+            described(r#"{"pooling_mode_mean_tokens": true, "pooling_mode_max_tokens": 1}"#),
+            "[Mean, Max]"
+        );
+        // An unknown mode is named, whatever else is on, in a fixed order.
+        assert_eq!(
+            described(
+                r#"{"pooling_mode_weightedmean_tokens": true, "pooling_mode_lasttoken": true,
+                    "pooling_mode_mean_tokens": true, "pooling_mode_mean_sqrt_len_tokens": false}"#
+            ),
+            r#"["pooling_mode_lasttoken", "pooling_mode_weightedmean_tokens"]"#
+        );
+
+        let (_d, files) = scratch_model(&[(POOLING_CONFIG_FILE, "{}")]);
+        let error = files.pooling().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "local pools with no pooling mode at all, which this engine does not implement \
+             (supported: mean, cls, max, one at a time)"
+        );
+        assert!(!error.is_model_unavailable());
+    }
+
+    #[test]
+    fn a_config_file_that_cannot_be_read_is_ignored() {
+        for broken in ["not json", "[1, 2]", "\"mean\"", ""] {
+            let (_d, files) = scratch_model(&[
+                (POOLING_CONFIG_FILE, broken),
+                (SBERT_CONFIG_FILE, broken),
+                (MODEL_CONFIG_FILE, broken),
+            ]);
+            assert_eq!(files.pooling().unwrap(), Pooling::Mean, "{broken:?}");
+            assert_eq!(
+                files.max_seq_length(None),
+                DEFAULT_MAX_SEQ_LENGTH,
+                "{broken:?}"
+            );
+            assert_eq!(files.max_seq_length(Some(4096)), 4096, "{broken:?}");
+        }
+        // A model with no sentence-transformers config has the default cap,
+        // still held to its position table.
+        let (_d, files) =
+            scratch_model(&[(MODEL_CONFIG_FILE, r#"{"max_position_embeddings": 128}"#)]);
+        assert_eq!(files.max_seq_length(None), 128);
+        let (_d, files) = scratch_model(&[(SBERT_CONFIG_FILE, r#"{"max_seq_length": 1}"#)]);
+        assert_eq!(files.max_seq_length(None), DEFAULT_MAX_SEQ_LENGTH);
+    }
+
+    fn model(name: &str) -> EmbedConfig {
+        EmbedConfig {
+            model: name.to_owned(),
+            ..EmbedConfig::default()
+        }
+    }
+
+    fn revision(name: &str, revision: &str) -> EmbedConfig {
+        EmbedConfig {
+            revision: Some(revision.to_owned()),
+            ..model(name)
+        }
+    }
+
+    #[test]
+    fn a_local_directory_is_the_model_and_nothing_is_fetched_for_it() {
+        let (dir, _) = scratch_model(&[(TOKENIZER_FILE, "{}")]);
+        let name = dir.path().to_string_lossy().into_owned();
+        let config = model(&name);
+        assert_eq!(config.repo(), name);
+        assert_eq!(config.effective_revision(), "main");
+
+        let files = ModelFiles::locate(&config).unwrap();
+        assert_eq!(files.repo(), name);
+        assert_eq!(files.snapshot_commit(), None);
+        assert_eq!(
+            files.required(TOKENIZER_FILE).unwrap(),
+            dir.path().join(TOKENIZER_FILE)
+        );
+        let error = files.required(DEFAULT_ONNX_FILE).unwrap_err();
+        let EmbedError::ModelUnavailable { repo, file, detail } = &error else {
+            panic!("expected the file to be unavailable, got {error}")
+        };
+        assert_eq!(repo, &name);
+        assert_eq!(file, DEFAULT_ONNX_FILE);
+        assert!(detail.ends_with("model.onnx does not exist"), "{detail}");
+        assert!(error.is_model_unavailable());
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "the embedding engine needs onnx/model.onnx from {name} and could not find it"
+            )),
+            "{message}"
+        );
+        assert!(message.contains("point EMBEDDING_MODEL at a directory"));
+    }
+
+    #[test]
+    fn the_environment_is_read_trimmed_and_a_bad_number_is_ignored() {
+        {
+            let _settings = Settings::only(&[
+                ("EMBEDDING_MODEL", " BAAI/bge-small-en-v1.5 "),
+                ("EMBEDDING_ONNX_FILE", "onnx/model_quantized.onnx"),
+                ("EMBEDDING_MODEL_REVISION", "v1.5"),
+                ("EMBEDDING_MAX_SEQ_LENGTH", " 128 "),
+                ("EMBEDDING_THREADS", "lots"),
+                ("EMBEDDING_QUERY_PREFIX", "query: "),
+                ("EMBEDDING_PASSAGE_PREFIX", "   "),
+            ]);
+            assert_eq!(
+                EmbedConfig::from_env(),
+                EmbedConfig {
+                    model: "BAAI/bge-small-en-v1.5".into(),
+                    onnx_file: "onnx/model_quantized.onnx".into(),
+                    revision: Some("v1.5".into()),
+                    max_seq_length: Some(128),
+                    threads: None,
+                    query_prefix: Some("query:".into()),
+                    passage_prefix: None,
+                }
+            );
+        }
+        {
+            let _settings = Settings::only(&[("EMBEDDING_THREADS", "4"), ("EMBEDDING_MODEL", "")]);
+            assert_eq!(
+                EmbedConfig::from_env(),
+                EmbedConfig {
+                    threads: Some(4),
+                    ..EmbedConfig::default()
+                }
+            );
+        }
+        let _settings = Settings::only(&[]);
+        assert_eq!(EmbedConfig::from_env(), EmbedConfig::default());
+    }
+
+    #[test]
+    fn the_hub_cache_is_where_hugging_face_would_look() {
+        {
+            let _settings = Settings::only(&[("HF_HUB_CACHE", "/srv/hub"), ("HF_HOME", "/srv/hf")]);
+            assert_eq!(hub_cache_dir(), PathBuf::from("/srv/hub"));
+        }
+        {
+            let _settings = Settings::only(&[("HF_HUB_CACHE", ""), ("HF_HOME", "/srv/hf")]);
+            assert_eq!(hub_cache_dir(), PathBuf::from("/srv/hf/hub"));
+        }
+        let _settings = Settings::only(&[]);
+        assert!(hub_cache_dir().ends_with("huggingface/hub"));
+    }
+
+    /// A hub cache holding `o/m` at `COMMIT`, which its `main` names.
+    fn cached_model() -> (PathBuf, PathBuf) {
+        let cache = scratch();
+        let base = cache.join("models--o--m");
+        let snapshot = base.join("snapshots").join(COMMIT);
+        fs::create_dir_all(snapshot.join("onnx")).unwrap();
+        fs::write(snapshot.join(DEFAULT_ONNX_FILE), b"graph").unwrap();
+        fs::write(snapshot.join(TOKENIZER_FILE), b"{}").unwrap();
+        fs::create_dir_all(base.join("refs")).unwrap();
+        fs::write(base.join("refs/main"), format!("{COMMIT}\n")).unwrap();
+        (cache, snapshot)
+    }
+
+    #[test]
+    fn a_cached_snapshot_is_found_by_its_commit_or_through_a_branch() {
+        let (cache, snapshot) = cached_model();
+        // Nothing answers at the endpoint: a request would be an error.
+        let _settings = Settings::only(&[
+            ("HF_HUB_CACHE", &cache.to_string_lossy()),
+            ("HF_ENDPOINT", "http://127.0.0.1:9"),
+        ]);
+        for config in [
+            revision("o/m", COMMIT),
+            model("o/m"),
+            revision("o/m", "main"),
+        ] {
+            let files = ModelFiles::locate(&config).unwrap();
+            assert_eq!(files.repo(), "o/m");
+            assert_eq!(files.snapshot_commit().as_deref(), Some(COMMIT));
+            assert_eq!(
+                files.required(DEFAULT_ONNX_FILE).unwrap(),
+                snapshot.join(DEFAULT_ONNX_FILE)
+            );
+        }
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn offline_a_model_that_is_not_cached_is_unavailable_and_nothing_is_asked() {
+        let (cache, _) = cached_model();
+        let (endpoint, hits) = serve(vec![]);
+        let _settings = Settings::only(&[
+            ("HF_HUB_CACHE", &cache.to_string_lossy()),
+            ("HF_ENDPOINT", &endpoint),
+            ("HF_HUB_OFFLINE", "1"),
+        ]);
+        // A branch the cache has no record of, and a branch whose record
+        // names a snapshot that isn't there.
+        fs::write(cache.join("models--o--m/refs/stale"), "0".repeat(40)).unwrap();
+        for branch in ["v2", "stale"] {
+            let Err(error) = ModelFiles::locate(&revision("o/m", branch)) else {
+                panic!("{branch} is not cached")
+            };
+            let EmbedError::ModelUnavailable { repo, file, detail } = &error else {
+                panic!("expected the model to be unavailable, got {error}")
+            };
+            assert_eq!((repo.as_str(), file.as_str()), ("o/m", DEFAULT_ONNX_FILE));
+            assert_eq!(
+                detail,
+                &format!(
+                    "revision {branch} is not in the Hugging Face cache at {} and HF_HUB_OFFLINE is set",
+                    cache.display()
+                )
+            );
+            assert!(error.is_model_unavailable());
+        }
+        // A cached snapshot that lacks a file stays as it is.
+        let files = ModelFiles::locate(&model("o/m")).unwrap();
+        assert!(matches!(
+            files.required("onnx/model_quantized.onnx"),
+            Err(EmbedError::ModelUnavailable { .. })
+        ));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_revision_that_is_not_a_name_is_refused_before_anything_is_looked_for() {
+        let (cache, _) = cached_model();
+        let (endpoint, hits) = serve(vec![]);
+        let _settings = Settings::only(&[
+            ("HF_HUB_CACHE", &cache.to_string_lossy()),
+            ("HF_ENDPOINT", &endpoint),
+        ]);
+        for bad in ["../../etc", "refs/main", "a b", ""] {
+            let Err(EmbedError::Download(message)) = ModelFiles::locate(&revision("o/m", bad))
+            else {
+                panic!("{bad:?} is not a revision")
+            };
+            assert!(
+                message.contains("is not a branch, tag or commit name"),
+                "{message}"
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    fn hub_file(file: &str, body: &str) -> (String, u16, String, Vec<u8>) {
+        plain(
+            format!("/o/m/resolve/{COMMIT}/{file}"),
+            200,
+            body.as_bytes().to_vec(),
+        )
+    }
+
+    fn main_is_commit() -> (String, u16, String, Vec<u8>) {
+        plain(
+            "/api/models/o/m/revision/main".into(),
+            200,
+            format!(r#"{{"sha": "{COMMIT}"}}"#).into_bytes(),
+        )
+    }
+
+    #[test]
+    fn a_model_that_is_not_cached_is_fetched_into_the_hub_cache() {
+        let (endpoint, hits, log) = serve_logged(vec![
+            main_is_commit(),
+            hub_file(DEFAULT_ONNX_FILE, "graph"),
+            hub_file(TOKENIZER_FILE, "{}"),
+            hub_file(POOLING_CONFIG_FILE, r#"{"pooling_mode_cls_token": true}"#),
+            hub_file("onnx/model_quantized.onnx", "smaller graph"),
+        ]);
+        let cache = scratch();
+        let _settings = Settings::only(&[
+            ("HF_HUB_CACHE", &cache.to_string_lossy()),
+            ("HF_ENDPOINT", &endpoint),
+            ("HF_TOKEN", "hf_secret"),
+        ]);
+        let files = ModelFiles::locate(&model("o/m")).unwrap();
+        let base = cache.join("models--o--m");
+        let snapshot = base.join("snapshots").join(COMMIT);
+        assert_eq!(files.snapshot_commit().as_deref(), Some(COMMIT));
+        assert_eq!(
+            fs::read(files.required(DEFAULT_ONNX_FILE).unwrap()).unwrap(),
+            b"graph"
+        );
+        assert_eq!(
+            files.required(TOKENIZER_FILE).unwrap(),
+            snapshot.join(TOKENIZER_FILE)
+        );
+        assert_eq!(files.pooling().unwrap(), Pooling::Cls);
+        assert_eq!(fs::read_to_string(base.join("refs/main")).unwrap(), COMMIT);
+        // The config files the repository lacks are remembered as absent.
+        for absent in [SBERT_CONFIG_FILE, MODEL_CONFIG_FILE] {
+            assert!(base.join(".no_exist").join(COMMIT).join(absent).is_file());
+        }
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "/api/models/o/m/revision/main token".to_owned(),
+                format!("/o/m/resolve/{COMMIT}/onnx/model.onnx token"),
+                format!("/o/m/resolve/{COMMIT}/tokenizer.json token"),
+                format!("/o/m/resolve/{COMMIT}/1_Pooling/config.json token"),
+                format!("/o/m/resolve/{COMMIT}/sentence_bert_config.json token"),
+                format!("/o/m/resolve/{COMMIT}/config.json token"),
+            ]
+        );
+
+        // The next start finds the snapshot and asks for nothing.
+        let again = ModelFiles::locate(&model("o/m")).unwrap();
+        assert_eq!(
+            again.required(DEFAULT_ONNX_FILE).unwrap(),
+            snapshot.join(DEFAULT_ONNX_FILE)
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+
+        // A file the snapshot lacks is fetched when it is first needed.
+        assert_eq!(
+            fs::read(again.required("onnx/model_quantized.onnx").unwrap()).unwrap(),
+            b"smaller graph"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 7);
+        let error = again.required("onnx/model_fp16.onnx").unwrap_err();
+        assert!(
+            matches!(error, EmbedError::ModelUnavailable { .. }),
+            "{error}"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 8);
+        let _ = fs::remove_dir_all(cache);
+    }
+
+    #[test]
+    fn a_repository_without_the_graph_is_unavailable_and_a_hub_error_is_not() {
+        // The tokeniser is there but the ONNX export isn't.
+        let (endpoint, _) = serve(vec![main_is_commit(), hub_file(TOKENIZER_FILE, "{}")]);
+        let cache = scratch();
+        {
+            let _settings = Settings::only(&[
+                ("HF_HUB_CACHE", &cache.to_string_lossy()),
+                ("HF_ENDPOINT", &endpoint),
+            ]);
+            let Err(error) = ModelFiles::locate(&model("o/m")) else {
+                panic!("the repository has no graph")
+            };
+            let EmbedError::ModelUnavailable { repo, file, detail } = &error else {
+                panic!("expected the model to be unavailable, got {error}")
+            };
+            assert_eq!((repo.as_str(), file.as_str()), ("o/m", DEFAULT_ONNX_FILE));
+            assert_eq!(detail, "the repository has no such file");
+        }
+        let _ = fs::remove_dir_all(cache);
+
+        // The hub answering with an error says nothing about the model.
+        let (endpoint, _) = serve(vec![
+            main_is_commit(),
+            plain(
+                format!("/o/m/resolve/{COMMIT}/onnx/model.onnx"),
+                503,
+                b"busy".to_vec(),
+            ),
+        ]);
+        let cache = scratch();
+        let _settings = Settings::only(&[
+            ("HF_HUB_CACHE", &cache.to_string_lossy()),
+            ("HF_ENDPOINT", &endpoint),
+        ]);
+        let Err(EmbedError::Download(message)) = ModelFiles::locate(&model("o/m")) else {
+            panic!("a hub error must be a download error")
+        };
+        assert!(message.contains("HTTP 503"), "{message}");
+        let Err(EmbedError::Download(message)) = ModelFiles::locate(&revision("o/m", "v9")) else {
+            panic!("a branch the hub doesn't have must be a download error")
+        };
+        assert!(message.contains("/api/models/o/m/revision/v9"), "{message}");
+        let _ = fs::remove_dir_all(cache);
     }
 
     /// A self-deleting directory, to keep dev-dependencies at zero.

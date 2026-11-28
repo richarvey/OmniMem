@@ -1620,4 +1620,478 @@ mod tests {
         assert!(!reason.contains("on this project"), "{reason}");
         assert!(!reason.contains("this codebase"), "{reason}");
     }
+
+    #[test]
+    fn dead_ends_from_several_projects_are_named_once_each_in_order() {
+        let warning = |text: &str, elsewhere: Option<&str>| AbandonedWarning {
+            text: text.to_owned(),
+            elsewhere: elsewhere.map(str::to_owned),
+        };
+        let (texts, elsewhere) = split_warnings(&[
+            warning("first", Some("gamma")),
+            warning("second", None),
+            warning("third", Some("alpha")),
+            warning("fourth", Some("gamma")),
+        ]);
+        assert_eq!(texts, ["first", "second", "third", "fourth"]);
+        assert_eq!(elsewhere, ["alpha", "gamma"]);
+
+        let reason = deny_reason(&texts, &elsewhere);
+        assert!(
+            reason.contains("recorded on projects alpha, gamma"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("- first\n- second\n- third\n- fourth"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains("from earlier work, not a guess"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn the_hooks_embedder_refuses_to_embed() {
+        assert_eq!(NoEmbedder.dimension(), 0);
+        assert!(NoEmbedder.embed_texts(&["anything"]).is_err());
+    }
+
+    #[test]
+    fn the_project_is_the_one_named_then_the_folder_being_worked_in() {
+        let payload = json!({"cwd": "/home/me/beta"});
+        assert_eq!(
+            project_name(Some(" alpha "), &payload).as_deref(),
+            Some("alpha")
+        );
+        // A blank name is no name: the folder the agent is working in decides.
+        assert_eq!(project_name(Some("  "), &payload).as_deref(), Some("beta"));
+        assert_eq!(project_name(None, &payload).as_deref(), Some("beta"));
+        // And a root folder has no name to go by.
+        assert_eq!(project_name(None, &json!({"cwd": "/"})), None);
+    }
+
+    #[test]
+    fn the_briefing_says_how_hard_each_dead_end_was_and_what_is_unsettled() {
+        let briefing = json!({
+            "experience_summary": {
+                "graveyard": [
+                    {"name": "kestrel-rs", "reason": " global governor. ", "effort_score": 3},
+                    {"name": "tower-limit", "effort_score": 1},
+                    {"reason": "nobody wrote down what"},
+                ],
+                "top_3_breakthroughs": [
+                    {"breakthrough": "pellham per shard"},
+                    {"key": "mem:episodic:01B"},
+                    {"breakthrough": "   "},
+                ],
+            },
+            "contradiction_warnings": [
+                {"summary": "squash or merge commits"},
+                {"content": "tabs or spaces"},
+                {"key": "mem:episodic:01C"},
+            ],
+            "stale_memories": [{"key": "a"}, {"key": "b"}],
+        });
+        let text = render_briefing("harrier", &briefing);
+        assert!(
+            text.starts_with("Project memory for `harrier` (OmniMem)\n\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- kestrel-rs: global governor (several attempts)\n"),
+            "{text}"
+        );
+        assert!(text.contains("- tower-limit\n"), "{text}");
+        assert!(text.contains("- ?: nobody wrote down what\n"), "{text}");
+        assert!(
+            text.contains("What worked, the hard way:\n- pellham per shard\n\n"),
+            "an entry with no breakthrough leaves no bullet:\n{text}"
+        );
+        assert!(
+            text.contains("- squash or merge commits\n- tabs or spaces\nAsk the person"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 memories here have not been recalled in a long time"),
+            "{text}"
+        );
+        assert!(!text.contains("Where this project is"), "{text}");
+        assert!(!text.contains("is out (you're on"), "{text}");
+    }
+
+    #[test]
+    fn only_the_first_ten_dead_ends_and_five_contradictions_are_listed() {
+        let graveyard: Vec<Value> = (0..12)
+            .map(|n| json!({"name": format!("crate-{n:02}")}))
+            .collect();
+        let warnings: Vec<Value> = (0..7)
+            .map(|n| json!({"summary": format!("pair-{n}")}))
+            .collect();
+        let text = render_briefing(
+            "harrier",
+            &json!({
+                "experience_summary": {"graveyard": graveyard},
+                "contradiction_warnings": warnings,
+            }),
+        );
+        assert!(text.contains("crate-09") && !text.contains("crate-10"));
+        assert!(text.contains("pair-4") && !text.contains("pair-5"));
+    }
+
+    #[test]
+    fn any_one_part_makes_a_briefing_worth_showing() {
+        for briefing in [
+            json!({"project_context": {"current_state": "mid rollout"}}),
+            json!({"experience_summary": {"top_3_breakthroughs": [{"breakthrough": "x"}]}}),
+            json!({"contradiction_warnings": [{"summary": "x"}]}),
+        ] {
+            assert!(briefing_is_worth_showing(&briefing), "{briefing}");
+        }
+        for briefing in [
+            json!({"project_context": {"current_state": "  \n"}}),
+            json!({"project_context": {"name": "alpha", "note": "not_found"}}),
+            json!({"stale_memories": [{"key": "a"}]}),
+            json!({"update_available": {"latest": "7.0.7", "current": "7.0.6", "url": "u"}}),
+        ] {
+            assert!(!briefing_is_worth_showing(&briefing), "{briefing}");
+        }
+    }
+
+    #[test]
+    fn half_an_update_notice_is_no_notice() {
+        assert_eq!(update_line(None), "");
+        assert_eq!(
+            update_line(Some(&json!({"latest": "7.0.7", "current": "7.0.6"}))),
+            ""
+        );
+        assert_eq!(
+            update_line(Some(&json!({"latest": "7.0.7", "current": "", "url": "u"}))),
+            ""
+        );
+        assert_eq!(update_line(Some(&json!("7.0.7"))), "");
+    }
+
+    #[test]
+    fn every_guarded_tool_has_its_proposal_read() {
+        assert_eq!(
+            proposal_text("NotebookEdit", &json!({"new_source": "import kestrel"})),
+            "import kestrel"
+        );
+        assert_eq!(
+            proposal_text(
+                "fsAppend",
+                &json!({"path": "/a.rs", "text": "mod kestrel;"})
+            ),
+            "mod kestrel;"
+        );
+        // Kiro's whole-file write with a replacement beside it reads both.
+        assert_eq!(
+            proposal_text(
+                "write",
+                &json!({"content": "a", "file_text": "b", "new_str": "c"})
+            ),
+            "a\nb\nc"
+        );
+        for tool in ["execute_cmd", "executeBash", "executePwsh"] {
+            assert_eq!(
+                proposal_text(tool, &json!({"command": "npm install left-pad"})),
+                "npm install left-pad",
+                "{tool}"
+            );
+            assert_eq!(
+                proposal_text(tool, &json!({"command": "dir"})),
+                "",
+                "{tool}"
+            );
+        }
+        // OpenCode 2.x's `patch`, and a diff's file header is not an addition.
+        let patch = "--- a/Cargo.toml\n+++ b/Cargo.toml\n@@\n-tower = \"0.5\"\n+kestrel-rs = \"1\"\n+governor = \"0.6\"\n";
+        assert_eq!(
+            proposal_text("patch", &json!({ "patchText": patch })),
+            "kestrel-rs = \"1\"\ngovernor = \"0.6\""
+        );
+        // A tool this hook doesn't know proposes nothing, whatever it carries.
+        assert_eq!(
+            proposal_text(
+                "Read",
+                &json!({"content": "kestrel", "command": "cargo add x"})
+            ),
+            ""
+        );
+        assert_eq!(proposal_text("MultiEdit", &json!({})), "");
+        assert_eq!(proposal_text("multiedit", &json!({"edits": "none"})), "");
+        // And a guarded call with no input at all is let through.
+        assert_eq!(proposal_for(&json!({"tool_name": "Write"})), None);
+        assert_eq!(proposal_for(&json!({})), None);
+    }
+
+    fn scratch(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("omnimem-hook-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_transcript_is_read_for_the_ask_the_summary_and_the_files() {
+        let dir = scratch("transcript");
+        let path = dir.join("session.jsonl");
+        let lines = [
+            json!({"type": "summary", "summary": "no message here"}).to_string(),
+            "not json at all".to_owned(),
+            json!({"message": {"role": "user", "content": [
+                {"type": "text", "text": "   "},
+                {"type": "text", "text": " add rate limiting "},
+            ]}})
+            .to_string(),
+            // A string, not blocks: nothing to read, and nothing to trip on.
+            json!({"message": {"role": "user", "content": "and tests"}}).to_string(),
+            json!({"message": {"role": "assistant", "content": [
+                {"type": "text", "text": "Looking at the shard code."},
+                {"type": "tool_use", "name": "Read", "input": {"file_path": "/w/src/lib.rs"}},
+                {"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/src/shard.rs"}},
+                {"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}},
+            ]}})
+            .to_string(),
+            json!({"message": {"role": "user", "content": [
+                {"type": "tool_result", "content": "ok"},
+                {"type": "text", "text": "now the docs"},
+            ]}})
+            .to_string(),
+            json!({"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Write", "input": {"file_path": "/w/src/shard.rs"}},
+                {"type": "tool_use", "name": "MultiEdit", "input": {"file_path": "Cargo.toml"}},
+                {"type": "tool_use", "name": "NotebookEdit", "input": {}},
+                {"type": "text", "text": " Used pellham; the tests pass. "},
+            ]}})
+            .to_string(),
+            // Cut off mid-write, as the last line can be when the hook fires.
+            r#"{"message": {"role": "assistant", "content": [{"type": "text", "text": "And fin"#
+                .to_owned(),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+
+        let work = read_transcript(&path);
+        assert_eq!(work.first_ask, "add rate limiting");
+        assert_eq!(work.closing_summary, "Used pellham; the tests pass.");
+        assert_eq!(work.files, ["shard.rs", "Cargo.toml"]);
+        assert_eq!(work.edits, 4);
+        assert_eq!(
+            session_text(&work).as_deref(),
+            Some(
+                "Asked to: add rate limiting\n\nUsed pellham; the tests pass.\n\n\
+                 Files changed: Cargo.toml, shard.rs"
+            )
+        );
+
+        let missing = read_transcript(&dir.join("never-written.jsonl"));
+        assert_eq!((missing.edits, missing.files.len()), (0, 0));
+        assert!(missing.first_ask.is_empty() && missing.closing_summary.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_record_is_only_as_long_as_it_needs_to_be() {
+        // No ask and no named files: the summary stands alone.
+        let bare = SessionWork {
+            closing_summary: " Tidied the imports. ".into(),
+            edits: 1,
+            ..Default::default()
+        };
+        assert_eq!(session_text(&bare).as_deref(), Some("Tidied the imports."));
+
+        let long = SessionWork {
+            first_ask: "a".repeat(500),
+            closing_summary: "b".repeat(MAX_RECORD_CHARS * 2),
+            edits: 1,
+            ..Default::default()
+        };
+        let text = session_text(&long).unwrap();
+        assert!(text.starts_with(&format!("Asked to: {}\n\nb", "a".repeat(200))));
+        let record = session_record(&long, &gate()).unwrap();
+        assert_eq!(record.chars().count(), MAX_RECORD_CHARS);
+    }
+
+    #[test]
+    fn a_credential_in_a_closing_summary_is_not_in_the_record() {
+        // In pieces, so the repository's own secret scan passes it.
+        let token = concat!("ghp_", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        let work = SessionWork {
+            first_ask: "rotate the deploy token".into(),
+            closing_summary: format!("Set the token to {token} in the deploy script."),
+            files: vec!["deploy.sh".into()],
+            edits: 1,
+        };
+        let record = session_record(&work, &gate()).unwrap();
+        assert!(!record.contains(token), "the token was recorded");
+        assert!(record.contains("[redacted:"), "no placeholder");
+        assert!(record.contains("Files changed: deploy.sh"));
+    }
+
+    #[test]
+    fn cursor_and_opencode_are_briefed_in_claude_codes_terms() {
+        let claude = session_start_answer(Agent::ClaudeCode, "alpha", "Where alpha stands");
+        assert_eq!(
+            claude,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Where alpha stands",
+            }})
+        );
+        for agent in [Agent::Cursor, Agent::OpenCode] {
+            assert_eq!(
+                session_start_answer(agent, "alpha", "Where alpha stands"),
+                claude
+            );
+        }
+    }
+
+    /// A database file with the dead end `engine_with_dead_end` records, and
+    /// where project `alpha` stands.
+    fn db_with_dead_end(dir: &Path) -> PathBuf {
+        let db = dir.join("omnimem.db");
+        let store = Store::open(&db).unwrap();
+        let now = omnimem_engine::pyfmt::now_str();
+        let fields = |pairs: &[(&str, &str)]| -> omnimem_store::Fields {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        store
+            .upsert(
+                "mem:episodic:01A",
+                &fields(&[
+                    ("content", "tried a process-wide limiter"),
+                    ("state", "active"),
+                    ("project", "alpha"),
+                    ("created_at", now.as_str()),
+                    ("updated_at", now.as_str()),
+                    ("effort_score", "4"),
+                    ("outcome", "abandoned"),
+                    (
+                        "abandoned_approaches",
+                        r#"[{"name": "kestrel-rs", "type": "library", "reason": "global governor."}]"#,
+                    ),
+                ]),
+                None,
+            )
+            .unwrap();
+        store
+            .upsert(
+                "mem:project:alpha",
+                &fields(&[
+                    ("content", "mid rollout of the shard limiter"),
+                    ("state", "active"),
+                    ("created_at", now.as_str()),
+                    ("updated_at", now.as_str()),
+                ]),
+                None,
+            )
+            .unwrap();
+        db
+    }
+
+    #[test]
+    fn a_guarded_call_is_checked_against_the_store_on_disk() {
+        let dir = scratch("on-disk");
+        let db = db_with_dead_end(&dir);
+        let found = warnings_for(&db, &bash("cargo add kestrel-rs"), Some("alpha")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("kestrel-rs"), "{}", found[0].text);
+        assert!(
+            warnings_for(&db, &bash("cargo add pellham"), Some("alpha"))
+                .unwrap()
+                .is_empty()
+        );
+
+        // A file that isn't a database is an error for `run` to report.
+        let broken = dir.join("broken.db");
+        std::fs::write(&broken, "this is not a database, only a note").unwrap();
+        assert!(warnings_for(&broken, &bash("cargo add kestrel-rs"), Some("alpha")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_starts_with_what_the_store_holds_or_nothing() {
+        let dir = scratch("start");
+        let db = db_with_dead_end(&dir);
+        let context = session_start_context(&db, "alpha")
+            .unwrap()
+            .expect("alpha has a state and a dead end");
+        assert!(
+            context.contains("Where this project is:\nmid rollout of the shard limiter"),
+            "{context}"
+        );
+        assert!(
+            context.contains("- kestrel-rs: global governor (abandoned after significant effort)"),
+            "{context}"
+        );
+
+        assert_eq!(session_start_context(&db, "beta").unwrap(), None);
+        // A name that could not be a project is refused, not looked up.
+        assert!(session_start_context(&db, "al/pha").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_with_nothing_to_record_never_opens_the_store() {
+        let dir = scratch("nothing-to-record");
+        let db = dir.join("store").join("omnimem.db");
+        let transcript = dir.join("talk.jsonl");
+        std::fs::write(
+            &transcript,
+            json!({"message": {"role": "assistant", "content": [
+                {"type": "text", "text": "It reads station files."},
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        for payload in [
+            json!({"session_id": "s1"}),
+            json!({"session_id": "s1", "transcript_path": transcript.to_str().unwrap()}),
+            json!({"session_id": "s1", "transcript_path": dir.join("gone.jsonl").to_str().unwrap()}),
+        ] {
+            record_session(&db, "alpha", &payload).unwrap();
+        }
+        assert!(!db.parent().unwrap().exists(), "the store was opened");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_already_recorded_is_not_recorded_again() {
+        let dir = scratch("recorded-once");
+        let db = dir.join("omnimem.db");
+        let store = Store::open(&db).unwrap();
+        store
+            .hash_set(
+                "meta:session_log:s1",
+                &omnimem_store::Fields::from([("written_at".to_owned(), "1".to_owned())]),
+            )
+            .unwrap();
+        drop(store);
+        let transcript = dir.join("work.jsonl");
+        std::fs::write(
+            &transcript,
+            json!({"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Edit", "input": {"file_path": "/w/a.rs"}},
+                {"type": "text", "text": "Renamed the limiter."},
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        // Returns before the embedding model is asked for, so this passes
+        // where there is no model.
+        record_session(
+            &db,
+            "alpha",
+            &json!({"session_id": "s1", "transcript_path": transcript.to_str().unwrap()}),
+        )
+        .unwrap();
+        let store = Store::open(&db).unwrap();
+        assert_eq!(store.total_records().unwrap(), 0);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

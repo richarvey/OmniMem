@@ -464,3 +464,169 @@ pub(crate) async fn handler(
 ) -> Response {
     page_handler(state, query.get("refresh").map(String::as_str) == Some("1")).await
 }
+
+#[cfg(test)]
+mod tests {
+    use omnimem_store::DashboardCounts;
+
+    use super::*;
+
+    const NOW: f64 = 1_790_000_000.0;
+
+    #[test]
+    fn a_share_is_a_percentage_to_one_decimal_and_nothing_of_nothing_is_zero() {
+        assert_eq!(pct(1, 3), 33.3);
+        assert_eq!(pct(2, 3), 66.7);
+        assert_eq!(pct(5, 5), 100.0);
+        assert_eq!(pct(0, 0), 0.0);
+        assert_eq!(pct(7, 0), 0.0);
+    }
+
+    #[test]
+    fn an_empty_store_charts_as_zeroes_not_as_gaps() {
+        let charts = charts(&DashboardCounts::default(), NOW);
+        assert_eq!(charts["states"], json!([]), "an empty namespace has no bar");
+        assert_eq!(charts["growth"]["columns"].as_array().unwrap().len(), 26);
+        assert_eq!(charts["growth"]["total"], 0);
+        assert_eq!(charts["growth"]["peak"], 1, "never a division by nothing");
+        assert_eq!(charts["projects"], json!([]));
+        assert_eq!(charts["projects_by_recent"], false);
+        assert_eq!(charts["experience"]["total"], 0);
+        assert_eq!(charts["experience"]["effort_avg"], 0.0);
+        assert_eq!(charts["experience"]["efforts"].as_array().unwrap().len(), 5);
+        assert_eq!(charts["articles"]["month"], 0);
+        assert_eq!(charts["disputed"], 0);
+    }
+
+    #[test]
+    fn each_namespace_with_memories_gets_a_bar_split_by_state() {
+        let counts = DashboardCounts {
+            by_namespace_state: vec![
+                ("episodic".to_owned(), "active".to_owned(), 6),
+                ("episodic".to_owned(), "deprioritised".to_owned(), 1),
+                ("episodic".to_owned(), "archived".to_owned(), 1),
+                ("knowledge".to_owned(), "active".to_owned(), 2),
+                ("skill".to_owned(), "active".to_owned(), 3),
+            ],
+            ..DashboardCounts::default()
+        };
+        let charts = charts(&counts, NOW);
+        assert_eq!(
+            charts["states"],
+            json!([
+                {
+                    "namespace": "episodic", "total": 8,
+                    "active": 6, "deprioritised": 1, "archived": 1,
+                    "active_pct": 75.0, "deprioritised_pct": 12.5, "archived_pct": 12.5,
+                },
+                {
+                    "namespace": "knowledge", "total": 2,
+                    "active": 2, "deprioritised": 0, "archived": 0,
+                    "active_pct": 100.0, "deprioritised_pct": 0.0, "archived_pct": 0.0,
+                },
+            ]),
+            "skills are counted elsewhere on the page"
+        );
+    }
+
+    #[test]
+    fn growth_stacks_each_week_and_ignores_what_falls_outside_the_chart() {
+        let counts = DashboardCounts {
+            created_weekly: vec![
+                ("episodic".to_owned(), 25, 3),
+                ("knowledge".to_owned(), 25, 1),
+                ("episodic".to_owned(), 0, 2),
+                // A week past the chart, one before it, and a namespace it
+                // doesn't draw.
+                ("episodic".to_owned(), 26, 9),
+                ("episodic".to_owned(), -1, 9),
+                ("skill".to_owned(), 3, 9),
+            ],
+            ..DashboardCounts::default()
+        };
+        let charts = charts(&counts, NOW);
+        let growth = &charts["growth"];
+        assert_eq!(growth["total"], 6);
+        assert_eq!(growth["peak"], 4);
+        assert_eq!(growth["half"], 2);
+        let last = &growth["columns"][25];
+        assert_eq!(last["total"], 4);
+        assert_eq!(last["by_namespace"], json!([3, 1, 0, 0]));
+        let segments = last["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), 2, "an empty namespace draws nothing");
+        // Three of a peak of four fills three quarters of the 180 high box.
+        assert_eq!(segments[0]["namespace"], "episodic");
+        assert_eq!(segments[0]["h"], 135.0);
+        assert_eq!(segments[0]["y"], 45.0);
+        assert_eq!(segments[1]["namespace"], "knowledge");
+        assert_eq!(segments[1]["y"], 0.0);
+        assert_eq!(growth["columns"][0]["total"], 2);
+        assert_eq!(growth["columns"][0]["tick"], true);
+        assert_eq!(growth["columns"][4]["tick_minor"], true);
+        assert_eq!(growth["columns"][3]["segments"], json!([]));
+    }
+
+    #[test]
+    fn projects_are_drawn_by_recent_updates_when_there_are_any() {
+        let mut counts = DashboardCounts {
+            projects: vec![("alpha".to_owned(), 10, 4), ("beta".to_owned(), 20, 1)],
+            ..DashboardCounts::default()
+        };
+        let recent = charts(&counts, NOW);
+        assert_eq!(recent["projects_by_recent"], true);
+        assert_eq!(recent["projects"][0]["pct"], 100.0);
+        assert_eq!(recent["projects"][1]["pct"], 25.0);
+
+        // Nothing updated lately: the bars are each project's total.
+        for project in &mut counts.projects {
+            project.2 = 0;
+        }
+        let totals = charts(&counts, NOW);
+        assert_eq!(totals["projects_by_recent"], false);
+        assert_eq!(totals["projects"][0]["pct"], 50.0);
+        assert_eq!(totals["projects"][1]["pct"], 100.0);
+    }
+
+    #[test]
+    fn experience_and_intake_are_summed_and_scaled() {
+        let counts = DashboardCounts {
+            outcomes: vec![
+                ("succeeded".to_owned(), 6),
+                ("pivoted".to_owned(), 1),
+                ("abandoned".to_owned(), 1),
+                ("unheard-of".to_owned(), 5),
+            ],
+            efforts: vec![(1, 2), (4, 1), (5, 1)],
+            // Day 29 is today; day 30 and day -1 are outside the month.
+            articles_daily: vec![(29, 4), (0, 2), (30, 7), (-1, 7)],
+            trust: vec![("accepted".to_owned(), 9), ("disputed".to_owned(), 2)],
+            ..DashboardCounts::default()
+        };
+        let charts = charts(&counts, NOW);
+        let experience = &charts["experience"];
+        assert_eq!(experience["total"], 8, "only the three outcomes count");
+        assert_eq!(experience["succeeded_pct"], 75.0);
+        assert_eq!(experience["pivoted_pct"], 12.5);
+        assert_eq!(experience["effort_n"], 4);
+        // (1 + 1 + 4 + 5) / 4.
+        assert_eq!(experience["effort_avg"], 2.75);
+        assert_eq!(
+            experience["efforts"][0],
+            json!({"score": 1, "count": 2, "pct": 100.0})
+        );
+        assert_eq!(experience["efforts"][1]["count"], 0);
+        assert_eq!(experience["efforts"][3]["pct"], 50.0);
+
+        assert_eq!(charts["articles"]["month"], 6);
+        let spark = charts["articles"]["spark"].as_str().unwrap();
+        let points: Vec<&str> = spark.split(' ').collect();
+        assert_eq!(points.len(), 30);
+        assert_eq!(
+            points[0], "0.0,20.0",
+            "two of a peak of four is half way up"
+        );
+        assert_eq!(points[29], "240.0,2.0");
+        assert_eq!(points[1], "8.3,38.0", "a day with nothing is on the floor");
+        assert_eq!(charts["disputed"], 2);
+    }
+}

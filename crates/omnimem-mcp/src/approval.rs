@@ -102,3 +102,16 @@ pub async fn ask_human(peer: &Peer<RoleServer>, message: &str, timeout: Duration
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_answer_has_the_status_a_tool_result_carries() {
+        assert_eq!(Answer::Accepted.status(), "approved");
+        assert_eq!(Answer::Declined.status(), "declined");
+        assert_eq!(Answer::Cancelled.status(), "cancelled");
+        assert_eq!(Answer::Unsupported.status(), "awaiting_approval");
+    }
+}
