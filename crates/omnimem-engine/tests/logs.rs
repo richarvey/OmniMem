@@ -1287,8 +1287,17 @@ fn a_whole_file_saved_again_after_the_last_read_is_read_again() {
     );
 
     // The same bytes saved again: the same size, but newer than the last
-    // read, so it is read once more rather than taken as unchanged.
+    // read, so it is read once more rather than taken as unchanged. The
+    // mtime is set explicitly: a filesystem with whole-second timestamps
+    // could otherwise leave it at or below the recorded read time.
     std::fs::write(&path, &bytes).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
     let second = e.import_log_path(&path, &disk()).unwrap();
     assert_eq!(
         (
