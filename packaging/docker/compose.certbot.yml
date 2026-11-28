@@ -1,0 +1,61 @@
+# Standalone: docker compose -f compose.certbot.yml up -d. Use the same folder
+# and project name as before to keep existing data and certificate volumes.
+services:
+  omnimem:
+    image: omnimem-server:7.2.0-dev
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "443:8765"
+    volumes:
+      - omnimem-data:/data
+      - omnimem-tls:/tls:ro
+    env_file:
+      - omnimem.env
+    environment:
+      MCP_PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+      MCP_TLS_CERT: /tls/identity.pem
+      MCP_TLS_KEY: /tls/identity.pem
+    depends_on:
+      certbot:
+        condition: service_healthy
+
+  certbot:
+    image: certbot/certbot:v5.10.0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      EMAIL: ${EMAIL:?set EMAIL in .env}
+      CERTBOT_ARGS: ${CERTBOT_ARGS:-}
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - omnimem-tls:/tls
+      - ./certbot-publish.py:/certbot-publish.py:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        trap 'exit 0' TERM INT
+        python3 /certbot-publish.py
+        while :; do
+          if certbot certonly --standalone --non-interactive --agree-tos \
+            --keep-until-expiring -m "$$EMAIL" -d "$$DOMAIN" $$CERTBOT_ARGS \
+            && python3 /certbot-publish.py; then
+            delay=12h
+          else
+            delay=5m
+          fi
+          sleep "$$delay" &
+          wait $$!
+        done
+    healthcheck:
+      test: ["CMD", "python3", "/certbot-publish.py", "--check"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  omnimem-data:
+  letsencrypt:
+  omnimem-tls:

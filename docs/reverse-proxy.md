@@ -1,6 +1,6 @@
 # Authentication and Reverse Proxies
 
-OmniMem serves everything on port 8765: the MCP endpoint, the OAuth routes when OAuth is on, and the [settings panel](settings-panel.md) at `/admin`. The panel signs people in itself and only opens over HTTPS (or from the same machine), so a proxy that terminates TLS needs to send `X-Forwarded-Proto: https`, which Caddy, Traefik and nginx's usual configs do. `ADMIN_PANEL=false` keeps `/admin` off the network if all you want to expose is MCP.
+OmniMem serves everything on port 8765: the MCP endpoint, the OAuth routes when OAuth is on, and the [settings panel](settings-panel.md) at `/admin`. The panel signs people in itself and only opens over HTTPS (or from the same machine). A proxy that terminates TLS must be trusted to report the browser's protocol. `ADMIN_PANEL=false` keeps `/admin` off the network if all you want to expose is MCP.
 
 This page covers the bearer token and some proxy configs. [Using it from multiple machines](remote-access.md) covers OAuth for claude.ai and the 421 and 403 errors.
 
@@ -55,11 +55,14 @@ Whichever proxy you use, three things matter:
 
 Run OmniMem with `MCP_HOST=127.0.0.1` when the proxy is on the same machine, so the only way in is through the proxy.
 
+For `/admin`, `ADMIN_TRUSTED_PROXIES` defaults to `127.0.0.1,::1`. If the proxy connects from another machine or container, set it to the proxy's actual source IP as seen by OmniMem. List literal addresses separated by commas. The proxy must remove incoming `Forwarded` and `X-Forwarded-Proto` headers and set the protocol itself, for example `X-Forwarded-Proto: https`. OmniMem accepts a single hop, and if both headers are set they must agree.
+
 ### Caddy
 
 ```
 mcp.example.com {
     reverse_proxy 127.0.0.1:8765 {
+        header_up -Forwarded
         flush_interval -1
     }
 }
@@ -81,6 +84,7 @@ server {
         proxy_pass http://127.0.0.1:8765;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header Forwarded "";
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_read_timeout 1h;
@@ -98,6 +102,7 @@ services:
     image: richarvey/omnimem
     environment:
       MCP_HOST: 0.0.0.0
+      ADMIN_TRUSTED_PROXIES: ${TRAEFIK_PROXY_IP}
       OAUTH_ENABLED: "true"
       OAUTH_BASE_URL: https://mcp.example.com
       OAUTH_ADMIN_USER: admin
@@ -180,7 +185,7 @@ A few things to know:
 
 ### In Docker
 
-Set `MCP_ACME_DOMAIN` and publish port 443 to the container (`-p 443:8765`), and that is all of it: the certificate lives on the `/data` volume. If port 443 can't reach the container but port 80 can, `packaging/docker/docker-compose.yml` has a commented-out certbot container that fetches the certificate over port 80 and hands it to OmniMem as two files. The [Docker guide](../guides/docker.md#https-with-lets-encrypt) walks through both. The image's health check only looks for an open port when either is set, since it can't speak HTTPS.
+Use the 7.2 image and `packaging/docker/compose.acme.yml` for native ACME on port 443, or `packaging/docker/compose.certbot.yml` for validation on port 80. The [Docker guide](../guides/docker.md#https-with-lets-encrypt) covers building the image and selecting the right file. Both wait for an HTTPS response from `/healthz`; an open socket alone doesn't mean the first certificate is ready.
 
 A proxy is still the better choice when the machine serves anything else on port 443.
 

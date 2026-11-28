@@ -150,7 +150,7 @@ first="$(serial)"
 [ -n "$first" ] || fail "could not read the certificate's serial number"
 echo "fetched a certificate ($first)"
 
-kept="$(find "$work/data/acme" -name key.pem)"
+kept="$(find "$work/data/acme" -name identity.pem)"
 [ -n "$kept" ] || fail "the key was not kept in the data folder"
 for file in "$kept" "$(dirname "$kept")/account.json"; do
     [ "$(stat -c %a "$file")" = 600 ] || fail "$file is not mode 600"

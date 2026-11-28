@@ -3188,6 +3188,7 @@ dependencies = [
  "omnimem-store",
  "omnimem-transcripts",
  "regex",
+ "reqwest",
  "serde_json",
  "tokio",
  "tokio-util",

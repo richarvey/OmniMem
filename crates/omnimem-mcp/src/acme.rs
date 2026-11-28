@@ -34,14 +34,13 @@ use instant_acme::{
 use omnimem_core::env::{ACME_DOMAIN, ACME_ROOT};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
-use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::tls::{AcmeSetup, provider};
+use crate::tls::{AcmeSetup, certified_pem, provider};
 
 /// The protocol a certificate authority offers when it comes to check a
 /// name, and nothing else ever does.
@@ -165,8 +164,7 @@ impl HasAlpn for tokio_rustls::server::TlsStream<TcpStream> {
 #[derive(Debug, Clone)]
 pub(crate) struct Kept {
     account: PathBuf,
-    cert: PathBuf,
-    key: PathBuf,
+    bundle: PathBuf,
 }
 
 impl Kept {
@@ -199,67 +197,76 @@ impl Kept {
         }
         Ok(Self {
             account: folder.join("account.json"),
-            cert: folder.join("cert.pem"),
-            key: folder.join("key.pem"),
+            bundle: folder.join("identity.pem"),
         })
     }
 
     /// The certificate on disk, if there is a whole one.
     fn read(&self) -> Option<CertifiedKey> {
-        if !self.cert.exists() {
-            return None;
-        }
-        let pair = std::fs::read_to_string(&self.cert)
-            .and_then(|chain| Ok((chain, std::fs::read_to_string(&self.key)?)))
-            .map_err(|e| e.to_string())
-            .and_then(|(chain, key)| certified(&chain, &key));
+        let folder = self.bundle.parent()?;
+        let pair = match std::fs::read_to_string(&self.bundle) {
+            Ok(pem) => certified_pem(&pem, &pem),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Earlier builds kept two files. Use them without reissuing;
+                // the next renewal publishes the first complete bundle.
+                let chain = match std::fs::read_to_string(folder.join("cert.pem")) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+                    other => other,
+                };
+                chain
+                    .and_then(|chain| Ok((chain, std::fs::read_to_string(folder.join("key.pem"))?)))
+                    .map_err(|e| e.to_string())
+                    .and_then(|(chain, key)| certified_pem(&chain, &key))
+            }
+            Err(e) => Err(e.to_string()),
+        };
         match pair {
             Ok(certificate) => Some(certificate),
             Err(problem) => {
-                warn!(folder = %self.cert.parent().unwrap_or(&self.cert).display(), "the certificate kept from last time can't be used, asking for a new one: {problem}");
+                warn!(folder = %folder.display(), "the certificate kept from last time can't be used, asking for a new one: {problem}");
                 None
             }
         }
     }
 
-    /// The key first, each file whole or not at all.
-    fn write(&self, chain: &str, key: &str) -> Result<(), String> {
-        write_private(&self.key, key.as_bytes())?;
-        write_private(&self.cert, chain.as_bytes())
+    /// Publish the same verified pair to disk and to the resolver. One
+    /// rename commits the chain and key, including across a server restart.
+    fn write(&self, chain: &str, key: &str) -> Result<CertifiedKey, String> {
+        let pem = format!("{chain}\n{key}");
+        let certificate = certified_pem(&pem, &pem)?;
+        write_private(&self.bundle, pem.as_bytes())?;
+        Ok(certificate)
     }
 }
 
 /// Written beside and renamed, readable by this user only.
 fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let beside = path.with_extension("new");
+    let suffix = getrandom::u64().map_err(|e| format!("creating a private temporary file: {e}"))?;
+    let beside = path.with_extension(format!("{suffix:016x}.new"));
     let failed = |e: io::Error| format!("writing {}: {e}", path.display());
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
     let mut file = options.open(&beside).map_err(failed)?;
-    file.write_all(contents).map_err(failed)?;
-    file.sync_all().map_err(failed)?;
-    drop(file);
-    std::fs::rename(&beside, path).map_err(failed)
-}
-
-/// A PEM chain and its PEM key as what rustls serves, checked to go together.
-fn certified(chain: &str, key: &str) -> Result<CertifiedKey, String> {
-    let chain = CertificateDer::pem_slice_iter(chain.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("the certificate is not PEM: {e}"))?;
-    if chain.is_empty() {
-        return Err("no certificate came back".into());
+    let publish = || -> io::Result<()> {
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&beside, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(path.parent().expect("the ACME directory"))?.sync_all()?;
+        Ok(())
+    };
+    if let Err(e) = publish() {
+        let _ = std::fs::remove_file(&beside);
+        return Err(failed(e));
     }
-    let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
-        .map_err(|e| format!("the key is not PEM: {e}"))?;
-    CertifiedKey::from_der(chain, key, &provider())
-        .map_err(|e| format!("the key does not go with the certificate: {e}"))
+    Ok(())
 }
 
 /// When to replace a certificate: two thirds of the way through its life, or
@@ -482,9 +489,7 @@ impl Fetching {
             .poll_certificate(&patience)
             .await
             .map_err(|e| e.to_string())?;
-        let certificate = certified(&chain, &key)?;
-        self.kept.write(&chain, &key)?;
-        Ok(certificate)
+        self.kept.write(&chain, &key)
     }
 
     /// The account from last time, or a new one. Setting `MCP_ACME_DOMAIN`
@@ -697,7 +702,7 @@ mod tests {
         );
 
         let (chain, key) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
-        let real = certified(&chain, &key).unwrap();
+        let real = certified_pem(&chain, &key).unwrap();
         let real_leaf = leaf(&real);
         certificates.serve(real);
         let answer = answer_for(NAME, &[7; 32]).unwrap();
@@ -736,7 +741,7 @@ mod tests {
     #[test]
     fn a_certificate_is_renewed_two_thirds_of_the_way_through_its_life() {
         let (chain, key) = made(&[NAME, "second.test"], (2026, 1, 1), (2026, 4, 1));
-        let pair = certified(&chain, &key).unwrap();
+        let pair = certified_pem(&chain, &key).unwrap();
         let wanted = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
         // 90 days from 1 January: day 60 is 2 March.
         let day = |at: SystemTime| at.duration_since(UNIX_EPOCH).unwrap().as_secs() / 86_400;
@@ -757,9 +762,9 @@ mod tests {
     fn a_key_that_is_not_the_certificates_is_never_kept() {
         let (chain, _) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
         let (_, other) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
-        let problem = certified(&chain, &other).unwrap_err();
+        let problem = certified_pem(&chain, &other).unwrap_err();
         assert!(problem.contains("does not go with"), "{problem}");
-        assert!(certified("", &other).is_err());
+        assert!(certified_pem("", &other).is_err());
     }
 
     #[test]
@@ -772,9 +777,9 @@ mod tests {
         };
         let real = Kept::open(&setup(crate::tls::LETS_ENCRYPT)).unwrap();
         let staging = Kept::open(&setup(crate::tls::LETS_ENCRYPT_STAGING)).unwrap();
-        assert_ne!(real.cert, staging.cert);
+        assert_ne!(real.bundle, staging.bundle);
         assert!(
-            real.cert
+            real.bundle
                 .parent()
                 .unwrap()
                 .file_name()
@@ -783,13 +788,32 @@ mod tests {
                 .unwrap()
                 .starts_with("acme-v02.api.letsencrypt.org-"),
             "{}",
-            real.cert.display()
+            real.bundle.display()
         );
         assert!(real.read().is_none(), "nothing kept yet");
 
         let (chain, key) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
-        real.write(&chain, &key).unwrap();
-        assert!(real.read().is_some());
+        let folder = real.bundle.parent().unwrap();
+        write_private(&folder.join("cert.pem"), chain.as_bytes()).unwrap();
+        write_private(&folder.join("key.pem"), key.as_bytes()).unwrap();
+        let old = leaf(&real.read().expect("the legacy pair"));
+
+        let (renewal, next_key) = made(&[NAME], (2026, 3, 1), (2026, 6, 1));
+        std::fs::write(real.bundle.with_extension("unfinished.new"), &renewal).unwrap();
+        assert_eq!(leaf(&real.read().unwrap()), old, "interrupted first write");
+        let new = leaf(&real.write(&renewal, &next_key).unwrap());
+        assert_ne!(old, new);
+        assert_eq!(
+            leaf(&real.read().unwrap()),
+            new,
+            "prefer the committed bundle"
+        );
+        assert!(real.write(&chain, &next_key).is_err());
+        assert_eq!(
+            leaf(&real.read().unwrap()),
+            new,
+            "a bad renewal keeps the pair"
+        );
         assert!(
             staging.read().is_none(),
             "a real certificate is not a staging one"
@@ -798,17 +822,9 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&real.key), 0o600);
-            assert_eq!(mode(real.key.parent().unwrap()), 0o700);
+            assert_eq!(mode(&real.bundle), 0o600);
+            assert_eq!(mode(folder), 0o700);
         }
-
-        // Half a pair, as after a crash between the two renames.
-        let (_, another) = made(&[NAME], (2026, 1, 1), (2026, 4, 1));
-        write_private(&real.key, another.as_bytes()).unwrap();
-        assert!(
-            real.read().is_none(),
-            "a pair that doesn't go together is fetched again"
-        );
 
         let nowhere = AcmeSetup::new(vec![NAME.into()], crate::tls::LETS_ENCRYPT);
         assert!(Kept::open(&nowhere).unwrap_err().contains(ACME_DOMAIN));

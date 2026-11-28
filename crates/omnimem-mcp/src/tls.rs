@@ -250,6 +250,18 @@ pub fn load(files: &TlsFiles) -> Result<Arc<rustls::ServerConfig>, String> {
 
 /// The two files as a certificate and the key that signs for it.
 pub(crate) fn certified(files: &TlsFiles) -> Result<CertifiedKey, String> {
+    // A publisher can commit the whole identity with one rename. Take one
+    // snapshot too: two opens could straddle that rename during startup.
+    if files.cert == files.key {
+        let pem = std::fs::read_to_string(&files.cert).map_err(|e| {
+            format!(
+                "{TLS_CERT} ({}) could not be read: {e}",
+                files.cert.display()
+            )
+        })?;
+        return certified_pem(&pem, &pem)
+            .map_err(|e| format!("{TLS_CERT} and {TLS_KEY} ({}): {e}", files.cert.display()));
+    }
     let chain = CertificateDer::pem_file_iter(&files.cert)
         .and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|e| unreadable(TLS_CERT, &files.cert, &e))?;
@@ -268,6 +280,20 @@ pub(crate) fn certified(files: &TlsFiles) -> Result<CertifiedKey, String> {
             files.cert.display()
         )
     })
+}
+
+/// A PEM chain and its PEM key as what rustls serves, checked to go together.
+pub(crate) fn certified_pem(chain: &str, key: &str) -> Result<CertifiedKey, String> {
+    let chain = CertificateDer::pem_slice_iter(chain.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("the certificate is not PEM: {e}"))?;
+    if chain.is_empty() {
+        return Err("no certificate in the chain".into());
+    }
+    let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
+        .map_err(|e| format!("the key is not PEM: {e}"))?;
+    CertifiedKey::from_der(chain, key, &provider())
+        .map_err(|e| format!("the key does not go with the certificate: {e}"))
 }
 
 /// aws-lc-rs, named outright: the process default panics when two providers
@@ -313,31 +339,41 @@ pub(crate) fn warn_if_key_is_public(files: &TlsFiles) {
     let _ = files;
 }
 
-/// What changes when either file is replaced: time and size of both, read
-/// through a symlink, since certbot's `live/` folder is all symlinks.
-type Stamp = [Option<(SystemTime, u64)>; 2];
+/// Read through symlinks (certbot's `live/` folder). On Unix a rename can
+/// replace an inode with another of the same size within one clock tick.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
 
-fn stamp(files: &TlsFiles) -> Stamp {
+fn stamp(files: &TlsFiles) -> [Option<Stamp>; 2] {
     [&files.cert, &files.key].map(|path| {
-        std::fs::metadata(path)
-            .ok()
-            .and_then(|meta| Some((meta.modified().ok()?, meta.len())))
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Stamp {
+            modified: meta.modified().ok()?,
+            size: meta.len(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(&meta),
+        })
     })
 }
 
 /// Serve a renewed pair once it is on disk. Runs until `shutdown`.
 pub(crate) async fn watch(files: TlsFiles, live: RustlsConfig, shutdown: CancellationToken) {
-    let mut serving = stamp(&files);
-    // A pair that failed is not tried, or complained about, again until it
-    // changes: a renewal half way through fails once and then loads.
-    let mut refused = serving;
+    // Startup loaded the files before spawning this task. A renewal in that
+    // gap must be picked up on the first poll. After that, don't retry (or
+    // complain about) even a bad pair until it changes.
+    let mut checked = None;
     loop {
         tokio::select! {
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(files.reload_every) => {}
         }
         let now = stamp(&files);
-        if now == serving || now == refused {
+        if checked == Some(now) {
             continue;
         }
         let loaded = {
@@ -345,15 +381,13 @@ pub(crate) async fn watch(files: TlsFiles, live: RustlsConfig, shutdown: Cancell
             tokio::task::spawn_blocking(move || load(&files)).await
         };
         let Ok(loaded) = loaded else { continue };
+        checked = Some(now);
         match loaded {
             Ok(config) => {
                 live.reload_from_config(config);
-                serving = now;
-                refused = now;
-                info!(cert = %files.cert.display(), "serving the renewed certificate");
+                info!(cert = %files.cert.display(), "loaded the certificate from disk");
             }
             Err(problem) => {
-                refused = now;
                 warn!("keeping the certificate already being served: {problem}");
             }
         }

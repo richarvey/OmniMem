@@ -226,6 +226,34 @@ async fn a_renewed_certificate_is_served_without_a_restart() {
 }
 
 #[tokio::test]
+async fn a_bundle_replaced_at_startup_is_served_whole_on_reload_and_restart() {
+    let folder = Folder::new("bundle");
+    let path = folder.0.join("identity.pem");
+    let files = TlsFiles {
+        reload_every: Duration::from_millis(50),
+        ..TlsFiles::new(&path, &path)
+    };
+    let (old, key) = certificate();
+    replace(&path, &format!("{old}\n{key}"));
+    let server = start(files.clone()).await;
+    assert!(healthy(&server, &old).await);
+    let (new, key) = certificate();
+    replace(&path, &format!("{new}\n{key}"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !healthy(&server, &new).await {
+            tokio::time::sleep(files.reload_every).await;
+        }
+    })
+    .await
+    .expect("the complete replacement is served");
+    server.shutdown.cancel();
+    server.served.await.unwrap().unwrap();
+    let restarted = start(files).await;
+    assert!(healthy(&restarted, &new).await);
+    restarted.shutdown.cancel();
+}
+
+#[tokio::test]
 async fn a_pair_that_will_not_load_refuses_to_start_and_says_which_file() {
     async fn refusal(files: TlsFiles) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,0 +1,20 @@
+# Standalone: build the local image as in guides/docker.md, then run
+# docker compose -f compose.acme.yml up -d. DOMAIN and EMAIL come from .env;
+# the server's other settings, including MCP_AUTH_TOKEN, come from omnimem.env.
+services:
+  omnimem:
+    image: omnimem-server:7.2.0-dev
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "443:8765"
+    volumes:
+      - omnimem-data:/data
+    env_file:
+      - omnimem.env
+    environment:
+      MCP_ACME_DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      MCP_ACME_EMAIL: ${EMAIL:-}
+
+volumes:
+  omnimem-data:

@@ -53,10 +53,11 @@ deb="$dist/omnimem_${pkgver}_${arch}.deb"
     exit 1
 }
 image="omnimem-server:$version-$arch"
+python3 -B "$repo/scripts/docker-compose-check.py"
 name="omnimem-image-test-$$"
 context="$(mktemp -d)"
 cleanup() {
-    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker rm -fv "$name" >/dev/null 2>&1 || true
     rm -rf "$context"
 }
 trap cleanup EXIT
@@ -90,15 +91,19 @@ docker run -d --name "$name" \
 port="$(docker port "$name" 8765/tcp | head -n 1 | sed 's/.*://')"
 
 # Healthy is the image's own HEALTHCHECK passing, after the model is loaded.
-for _ in $(seq 1 120); do
-    state="$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$name")"
-    case "$state" in
-        "running healthy") break ;;
-        running*) sleep 3 ;;
-        *) fail "container stopped ($state)" ;;
-    esac
-done
-[ "$state" = "running healthy" ] || fail "never became healthy ($state)"
+wait_for_healthy() {
+    local state
+    for _ in $(seq 1 120); do
+        state="$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$name")"
+        case "$state" in
+            "running healthy") return ;;
+            running*) sleep 3 ;;
+            *) fail "container stopped ($state)" ;;
+        esac
+    done
+    fail "never became healthy ($state)"
+}
+wait_for_healthy
 
 [ "$(curl -sf "http://127.0.0.1:$port/healthz")" = '{"status": "ok"}' ] || fail "/healthz"
 status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$port/mcp")"
@@ -112,6 +117,52 @@ reply="$(curl -sf -X POST "http://127.0.0.1:$port/mcp" \
 printf '%s' "$reply" | grep -q '"serverInfo"' || fail "MCP initialize answered: $reply"
 docker exec "$name" test -s /data/omnimem.db || fail "no database in /data"
 echo "The image ($arch) refuses to start without a token, and with one serves MCP from /data"
+
+docker rm -fv "$name" >/dev/null
+# Only the mounted file names HTTPS and the non-default port. The probe must
+# read quotes and trailing comments exactly as serve does. The certificate
+# is made privately inside the throwaway container, for a non-loopback name.
+cat >"$context/https.env" <<'EOF'
+export MCP_PORT="8876" # not the default
+MCP_TLS_CERT=/data/identity.pem
+MCP_TLS_KEY=/data/identity.pem
+EOF
+chmod 644 "$context/https.env"
+docker run -d --name "$name" --health-interval=2s \
+    -e MCP_AUTH_TOKEN="$token" -e OMNIMEM_ENV_FILE=/https.env \
+    -v "$context/https.env:/https.env:ro" -v omnimem-image-test-hf:/data/hf-cache \
+    -p 127.0.0.1::8876 --entrypoint sh "$image" -ec '
+        umask 077
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=omnimem.test \
+            -keyout /data/key.pem -out /data/cert.pem 2>/dev/null
+        cat /data/cert.pem /data/key.pem >/data/identity.pem
+        exec omnimem serve
+    ' >/dev/null
+wait_for_healthy
+port="$(docker port "$name" 8876/tcp | head -n 1 | sed 's/.*://')"
+[ "$(curl -kfsS "https://127.0.0.1:$port/healthz")" = '{"status": "ok"}' ] || fail "HTTPS /healthz"
+if docker exec -e MCP_TLS_CERT= -e MCP_TLS_KEY= "$name" omnimem healthcheck >/dev/null 2>&1; then
+    fail "a plain HTTP probe succeeded against the HTTPS listener"
+fi
+docker rm -fv "$name" >/dev/null
+
+# An ACME listener with no certificate is bound but not ready. Its authority
+# here is an unused loopback port: this never asks a public CA for anything.
+docker run -d --name "$name" -e MCP_AUTH_TOKEN="$token" \
+    -e MCP_ACME_DOMAIN=omnimem.test -e MCP_ACME_DIRECTORY=https://127.0.0.1:9/dir \
+    -v omnimem-image-test-hf:/data/hf-cache "$image" >/dev/null
+for _ in $(seq 60); do
+    if docker exec "$name" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8765' 2>/dev/null; then break; fi
+    sleep 1
+done
+docker exec "$name" bash -c 'exec 3<>/dev/tcp/127.0.0.1/8765' || fail "no ACME listener"
+if docker exec "$name" omnimem healthcheck >/dev/null 2>&1; then
+    fail "the ACME listener passed its health check without a certificate"
+fi
+echo "The health check reads mounted HTTPS settings and requires a certificate and a /healthz response"
+
+# A local architecture-independent name for the HTTPS Compose examples.
+docker tag "$image" "omnimem-server:$version"
 
 if [ "${1:-}" = --push ]; then
     target="${2:?usage: docker-image.sh --push REPO}"

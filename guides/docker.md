@@ -45,7 +45,7 @@ That should answer `{"status": "ok"}`, no token needed. The image checks the sam
 
 ## With Compose
 
-If you'd rather keep it in a file, `packaging/docker/docker-compose.yml` in the repository is the one to copy. Without its optional HTTPS part it comes to this:
+For plain HTTP, copy `packaging/docker/docker-compose.yml` from the repository:
 
 ```yaml
 services:
@@ -104,49 +104,49 @@ To edit it from the host, bind mount a folder instead of using a named volume, o
 
 ## HTTPS with Let's Encrypt
 
-From 7.2 OmniMem can answer HTTPS itself and fetch its own certificate from Let's Encrypt. You need a DNS name pointing at the machine and port 443 open to the internet.
-
-Add the name to `omnimem.env`:
+The 7.2 development checkout can serve HTTPS and fetch its own certificate. The published `7.0.12` image above doesn't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-dev`, a **local** image. Build it from this checkout on the Linux Docker host first:
 
 ```bash
-MCP_ACME_DOMAIN=omnimem.example.com
-MCP_ACME_EMAIL=you@example.com
+scripts/linux-package.sh
+scripts/docker-image.sh
 ```
 
-and publish port 443 in place of the localhost one:
+Copy `packaging/docker/compose.acme.yml` beside `omnimem.env`. Keep the same Compose project name and working directory when upgrading, so the named data volume stays attached. Back up a pre-7.2 database first: older binaries can't open the migrated database.
 
-```yaml
-    ports:
-      - "443:8765"
-```
-
-`docker compose up -d`, give it a few seconds to fetch the certificate, and:
+Point a DNS name at the machine, open port 443 to the internet, and put the name and contact address in `.env` beside the Compose file:
 
 ```bash
+DOMAIN=omnimem.example.com
+EMAIL=you@example.com
+```
+
+Compose uses `DOMAIN` for `MCP_ACME_DOMAIN`; `omnimem.env` still holds the server settings, including the token. To start it and wait for the first certificate:
+
+```bash
+docker compose -f compose.acme.yml up -d --wait
 curl https://omnimem.example.com/healthz
 ```
 
 Let's Encrypt checks the name by connecting to it on port 443, at first and at every renewal, so the port stays open. The certificate, its key and the Let's Encrypt account live in `/data/acme` on the volume, so recreating the container asks for nothing. OmniMem renews the certificate 60 days into its 90 and serves the new one without a restart. Setting `MCP_ACME_DOMAIN` agrees to Let's Encrypt's terms on your behalf.
 
-Add `MCP_ACME_DIRECTORY=staging` while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though no client trusts them. If the certificate can't be fetched, `docker compose logs omnimem` says why. [HTTPS without a proxy](../docs/reverse-proxy.md#https-without-a-proxy) has the rest.
+Add `MCP_ACME_DIRECTORY=staging` to `omnimem.env` while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though clients don't normally trust them. The image's `omnimem healthcheck` reads the same settings file and environment as `serve` and requires an HTTPS 200 with `status: ok` from `/healthz`. It doesn't verify the public name or issuer on this local connection; `curl` above checks those too. If the certificate can't be fetched, `docker compose -f compose.acme.yml logs omnimem` says why. [HTTPS without a proxy](../docs/reverse-proxy.md#https-without-a-proxy) has the rest.
 
 ### With a certbot container instead
 
-If port 443 can't reach the container but port 80 can, or you'd rather certbot held the certificate, `packaging/docker/docker-compose.yml` carries a second container that fetches it over port 80 and keeps it renewed. It's commented out. In the Compose file:
+If the authority can reach port 80 for validation, you can have certbot fetch and renew the certificate instead. Port 443 still serves clients. Build the same local image as above, then copy `packaging/docker/compose.certbot.yml` **and** `packaging/docker/certbot-publish.py` beside `omnimem.env` and `.env`. Use the same `DOMAIN` and `EMAIL` in `.env`. Leave `MCP_ACME_DOMAIN` out of `omnimem.env`.
 
-1. Delete the `#` from every line that starts with `#` followed by spaces, keeping the spaces.
-2. Put your own name in `DOMAIN` and `MCP_PUBLIC_URL`, and your email in `EMAIL`.
-3. Take out the line marked "without HTTPS", so the plain port isn't published.
-
-Leave `MCP_ACME_DOMAIN` out of `omnimem.env`: it's one or the other. `docker compose up -d` then starts certbot, waits for the first certificate, and starts OmniMem on port 443.
+```bash
+docker compose -f compose.certbot.yml up -d --wait
+curl https://omnimem.example.com/healthz
+```
 
 How it fits together:
 
 - **certbot** asks for the certificate, then looks twice a day for a renewal that's due, which is 30 days before it runs out. Let's Encrypt calls the name on port 80 each time.
-- Each new certificate is copied to a volume the two containers share, readable only by OmniMem's user. certbot's own copy is root only, which OmniMem can't read.
-- **OmniMem** checks those files every minute and serves a new certificate from the next connection on. Nothing restarts.
+- The sidecar validates the chain and key together and publishes them with a single rename to `/tls/identity.pem`, readable only by OmniMem's user. An interrupted renewal leaves the previous pair in place. Existing `letsencrypt` and `omnimem-tls` volumes are reused, including the separate PEM files from the earlier example.
+- **OmniMem** checks the bundle every minute and serves a new certificate from the next connection on. Nothing restarts.
 
-`CERTBOT_ARGS` set to `--staging` is the same trial run as above.
+For a trial run put `CERTBOT_ARGS=--staging` in `.env`.
 
 If the machine already runs a web server on ports 80 and 443, use a proxy that does the certificate for you instead, as below.
 
