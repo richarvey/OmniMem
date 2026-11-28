@@ -653,7 +653,7 @@ fn serve(db: &Path, settings: &SettingsFile) -> Result<()> {
         CancellationToken::new(),
         true,
         Some(panel),
-        &|_| {},
+        None,
         &|_| {},
     )
 }

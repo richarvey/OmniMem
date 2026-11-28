@@ -383,7 +383,7 @@ impl App {
                     token.clone(),
                     false,
                     Some(panel.clone()),
-                    &report,
+                    Some(&report),
                     &ready,
                 ) {
                     error!(error = %format!("{e:#}"), "services stopped");

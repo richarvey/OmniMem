@@ -122,17 +122,21 @@ pub fn run_services(
     shutdown: CancellationToken,
     watch_signals: bool,
     panel: Option<Panel>,
-    report: &dyn Fn(ServiceState),
+    report: Option<&dyn Fn(ServiceState)>,
     ready: &dyn Fn(&Arc<Engine>),
 ) -> Result<()> {
-    report(ServiceState::Starting);
+    if let Some(report) = report {
+        report(ServiceState::Starting);
+    }
     let result = serve_until_shutdown(db, shutdown, watch_signals, panel, report, ready);
-    match &result {
-        Ok(()) => report(ServiceState::Stopped),
-        Err(e) => {
-            error!(error = %format!("{e:#}"), "services failed");
-            report(ServiceState::Failed(format!("{e:#}")));
-        }
+    if let Err(e) = &result {
+        error!(error = %format!("{e:#}"), "services failed");
+    }
+    if let Some(report) = report {
+        report(match &result {
+            Ok(()) => ServiceState::Stopped,
+            Err(e) => ServiceState::Failed(format!("{e:#}")),
+        });
     }
     result
 }
@@ -142,7 +146,7 @@ fn serve_until_shutdown(
     shutdown: CancellationToken,
     watch_signals: bool,
     panel: Option<Panel>,
-    report: &dyn Fn(ServiceState),
+    report: Option<&dyn Fn(ServiceState)>,
     ready: &dyn Fn(&Arc<Engine>),
 ) -> Result<()> {
     let mut config = ServerConfig::from_env();
@@ -246,8 +250,11 @@ async fn serve_and_recount(
     count: Counter,
     every: Duration,
     mcp_url: &str,
-    report: &dyn Fn(ServiceState),
+    report: Option<&dyn Fn(ServiceState)>,
 ) -> Result<()> {
+    let Some(report) = report else {
+        return serving.await;
+    };
     let running = |memories| ServiceState::Running {
         mcp_url: mcp_url.to_owned(),
         memories,
@@ -276,10 +283,7 @@ async fn serve_and_recount(
 
 /// Every memory in the store, across namespaces; 0 if the store can't say.
 fn count_memories(engine: &Engine) -> usize {
-    engine
-        .store()
-        .count_all_records()
-        .map_or(0, |counts| counts.values().sum())
+    engine.store().total_records().unwrap_or(0)
 }
 
 /// Ctrl-C, or SIGTERM from a container runtime or systemd.
@@ -336,6 +340,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn headless_serving_never_counts_memories() {
+        let serving = async {
+            tokio::task::yield_now().await;
+            Ok(())
+        };
+        let count: Counter = Arc::new(|| panic!("headless server requested a tray count"));
+        serve_and_recount(serving, count, Duration::from_millis(1), "", None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn the_memory_count_is_reported_again_when_it_moves_and_only_then() {
         use std::sync::atomic::AtomicUsize;
 
@@ -369,7 +385,7 @@ mod tests {
             let _ = stop.send(());
         };
         let (served, ()) = tokio::join!(
-            serve_and_recount(serving, count, Duration::from_millis(5), url, &report),
+            serve_and_recount(serving, count, Duration::from_millis(5), url, Some(&report)),
             import
         );
         served.unwrap();
@@ -398,7 +414,7 @@ mod tests {
             CancellationToken::new(),
             false,
             None,
-            &|s| states.lock().unwrap().push(s),
+            Some(&|s| states.lock().unwrap().push(s)),
             &|_| {},
         );
         unsafe { std::env::remove_var("MCP_HOST") };

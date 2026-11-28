@@ -860,6 +860,13 @@ impl Store {
         Ok(n as usize)
     }
 
+    /// The total across namespaces, for the desktop status line.
+    pub fn total_records(&self) -> Result<usize> {
+        Ok(self
+            .conn()
+            .query_row("SELECT count(*) FROM memories", [], |row| row.get(0))?)
+    }
+
     /// Record counts for every namespace, zero where there are none.
     pub fn count_all_records(&self) -> Result<BTreeMap<Namespace, usize>> {
         let mut counts: BTreeMap<Namespace, usize> =
