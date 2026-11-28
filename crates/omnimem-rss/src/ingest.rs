@@ -1,5 +1,6 @@
 //! Feed ingestion and the scheduler (`rss_worker/ingester.py`, `worker.py`).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -15,7 +16,7 @@ use omnimem_engine::Engine;
 use omnimem_engine::classification::{MAX_LICENCE_NOTE, resolve_licence};
 use omnimem_engine::pyfmt::{now_secs, py_float, py_json, take_chars};
 use omnimem_engine::skills::{py_str, py_truthy};
-use omnimem_store::Fields;
+use omnimem_store::{DigestWrite, Fields, RSS_DIGEST_COUNT, RSS_DIGEST_REVIEW, Store};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -33,7 +34,7 @@ const VALIDATORS_PREFIX: &str = "meta:feed_validators:";
 /// up even from a feed that hasn't changed.
 const VALIDATORS_TTL: Duration = Duration::from_hours(24);
 use crate::fetch::{Fetcher, strip_markup};
-use crate::summariser::{DigestItem, extract_items, summarise};
+use crate::summariser::{DigestItem, MAX_ITEMS, extract_items, summarise};
 
 /// Below this many characters a digest entry is a teaser: fetch the page.
 const MIN_CONTENT_LENGTH: usize = 500;
@@ -90,6 +91,52 @@ pub fn url_hash(url: &str) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+fn digest_key(url: &str, index: usize) -> String {
+    format!("mem:knowledge:{}", url_hash(&format!("{url}:{index}")))
+}
+
+/// A completed issue has its item count on the first row and all the keys
+/// that count names. Check the latter too: a partial restore, for example,
+/// can bring back a count without bringing back the whole issue.
+fn completed_entries(
+    store: &Store,
+    candidates: &[(&Entry, String, String)],
+    digest: bool,
+    needs_review: &mut Vec<String>,
+) -> omnimem_store::Result<HashSet<String>> {
+    if !digest {
+        let keys: Vec<_> = candidates.iter().map(|(_, _, k)| k.clone()).collect();
+        return store.existing_keys(&keys);
+    }
+    let mut done = HashSet::new();
+    // The review note can live on a later slot when item zero never landed.
+    // Bound the projection even when the reading list sets a large limit.
+    for batch in candidates.chunks(10) {
+        let keys: Vec<_> = batch
+            .iter()
+            .flat_map(|(_, url, _)| (0..MAX_ITEMS).map(move |i| digest_key(url, i)))
+            .collect();
+        let marks =
+            store.get_fields_multi(&keys, &[RSS_DIGEST_COUNT, RSS_DIGEST_REVIEW, "source_url"])?;
+        for ((_, url, key), rows) in batch.iter().zip(marks.chunks_exact(MAX_ITEMS)) {
+            if let Some(reason) = rows.iter().flatten().find_map(|r| r.get(RSS_DIGEST_REVIEW)) {
+                needs_review.push(format!("{url}: {reason}"));
+                done.insert(key.clone());
+                continue;
+            }
+            let count = rows[0]
+                .as_ref()
+                .and_then(|r| r.get(RSS_DIGEST_COUNT)?.parse::<usize>().ok());
+            if let Some(n @ 1..=MAX_ITEMS) = count
+                && rows[..n].iter().all(Option::is_some)
+            {
+                done.insert(key.clone());
+            }
+        }
+    }
+    Ok(done)
 }
 
 pub fn format_item(item: &DigestItem) -> String {
@@ -167,17 +214,22 @@ fn mtime(path: &Path) -> f64 {
 }
 
 /// Per-feed counts, as the 6.x worker reported them.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FeedStats {
     pub added: usize,
     pub skipped: usize,
     pub errors: usize,
     pub refused: usize,
+    pub needs_review: Vec<String>,
 }
 
 impl FeedStats {
     pub fn to_value(self) -> Value {
-        json!({"added": self.added, "skipped": self.skipped, "errors": self.errors, "refused": self.refused})
+        let mut value = json!({"added": self.added, "skipped": self.skipped, "errors": self.errors, "refused": self.refused});
+        if !self.needs_review.is_empty() {
+            value["needs_review"] = self.needs_review.into();
+        }
+        value
     }
 
     fn add(&mut self, other: Self) {
@@ -185,6 +237,7 @@ impl FeedStats {
         self.skipped += other.skipped;
         self.errors += other.errors;
         self.refused += other.refused;
+        self.needs_review.extend(other.needs_review);
     }
 }
 
@@ -194,6 +247,7 @@ struct NewArticle {
     summary: String,
     url: String,
     published_at: String,
+    vector: Option<Vec<f32>>,
 }
 
 impl NewArticle {
@@ -206,6 +260,7 @@ impl NewArticle {
             summary: take_chars(summary, MAX_CONTENT_CHARS),
             url: url.to_owned(),
             published_at,
+            vector: None,
         }
     }
 }
@@ -333,7 +388,7 @@ impl Ingester {
                 .enumerate()
                 .map(|(i, item)| {
                     NewArticle::new(
-                        format!("mem:knowledge:{}", url_hash(&format!("{url}:{i}"))),
+                        digest_key(url, i),
                         &item.title,
                         &format_item(item),
                         url,
@@ -370,7 +425,10 @@ impl Ingester {
         // Ask the server whether the feed changed since the last complete
         // cycle: an unchanged feed is a 304, with nothing to download, parse
         // or look up.
-        let validators_key = format!("{VALIDATORS_PREFIX}{}", url_hash(&url));
+        // Pre-atomic readers may have cached a 200 after seeing just item
+        // zero. Refetch digest feeds once rather than trusting that 304.
+        let version = if digest { "digest-v2:" } else { "" };
+        let validators_key = format!("{VALIDATORS_PREFIX}{version}{}", url_hash(&url));
         let store = self.engine.store();
         let prior = store
             .string_get(&validators_key)
@@ -390,14 +448,10 @@ impl Ingester {
                 }
             })
             .unwrap_or_default();
-        let (parsed, validators) = match self.fetcher.fetch_feed_since(&url, &prior) {
-            Ok(FeedFetch::Changed(parsed, validators)) => (parsed, validators),
-            Ok(FeedFetch::Unchanged) => {
+        let (parsed, validators) = match self.fetcher.fetch_feed_since(&url, &prior)? {
+            FeedFetch::Changed(parsed, validators) => (parsed, validators),
+            FeedFetch::Unchanged => {
                 info!(feed = name, "feed unchanged since the last fetch");
-                return Ok(stats);
-            }
-            Err(e) => {
-                warn!(feed = name, error = %e, "no entries in feed: fetch or parse failed");
                 return Ok(stats);
             }
         };
@@ -428,15 +482,15 @@ impl Ingester {
                     return None;
                 }
                 let dedup_key = if digest {
-                    format!("mem:knowledge:{}", url_hash(&format!("{link}:0")))
+                    digest_key(&link, 0)
                 } else {
                     format!("mem:knowledge:{}", url_hash(&link))
                 };
                 Some((entry, link, dedup_key))
             })
             .collect();
-        let keys: Vec<String> = candidates.iter().map(|(_, _, k)| k.clone()).collect();
-        let stored = store.existing_keys(&keys).map_err(|e| e.to_string())?;
+        let mut stored = completed_entries(store, &candidates, digest, &mut stats.needs_review)
+            .map_err(|e| e.to_string())?;
         let mut articles: Vec<NewArticle> = Vec::new();
         for (entry, link, dedup_key) in candidates {
             if stored.contains(&dedup_key) {
@@ -445,6 +499,7 @@ impl Ingester {
             }
             if digest {
                 if let Some(items) = self.digest_articles(entry, &link) {
+                    stored.insert(dedup_key);
                     articles.extend(items);
                 } else {
                     info!(
@@ -470,6 +525,7 @@ impl Ingester {
                 complete = false;
                 continue;
             };
+            stored.insert(dedup_key.clone());
             articles.push(NewArticle::new(
                 dedup_key,
                 &title,
@@ -485,41 +541,74 @@ impl Ingester {
         // stored expiry has to match 6.x's `now + days * 86400` exactly.
         #[allow(clippy::suboptimal_flops)]
         let expires = py_float(now + self.config.max_knowledge_age_days as f64 * 86_400.0);
-        let topics_json = py_json(&topics);
-        for chunk in articles.chunks(EMBED_CHUNK) {
+        let mut common = Fields::from([
+            ("feed_name".to_owned(), name.clone()),
+            ("project".to_owned(), project),
+            ("topics".to_owned(), py_json(&topics)),
+            ("state".to_owned(), "active".to_owned()),
+            ("surface_score".to_owned(), "1.0".to_owned()),
+            ("experience_weight".to_owned(), "1.0".to_owned()),
+            ("created_at".to_owned(), created.clone()),
+            ("updated_at".to_owned(), created),
+            ("expires_at".to_owned(), expires),
+            ("provenance".to_owned(), PROVENANCE_RETRIEVED.to_owned()),
+        ]);
+        common.extend(licence);
+        // Fill embedding batches across issue boundaries. Only the store
+        // transactions follow those boundaries, not calls into the model.
+        for chunk in articles.chunks_mut(EMBED_CHUNK) {
             let texts: Vec<&str> = chunk.iter().map(|a| a.summary.as_str()).collect();
-            let vectors = match self.engine.embed_texts(&texts) {
-                Ok(vectors) => vectors,
+            match self.engine.embed_texts(&texts) {
+                Ok(vectors) => {
+                    for (article, vector) in chunk.iter_mut().zip(vectors) {
+                        article.vector = Some(vector);
+                    }
+                }
                 Err(e) => {
                     error!(feed = name, error = %e, "embedding failed for a chunk");
-                    stats.errors += chunk.len();
-                    continue;
                 }
+            }
+        }
+        for issue in articles.chunk_by(|a, b| a.url == b.url) {
+            let items: Option<Vec<_>> = issue
+                .iter()
+                .map(|article| {
+                    let vector = article.vector.as_deref()?;
+                    let mut fields = common.clone();
+                    fields.extend([
+                        ("content".to_owned(), article.summary.clone()),
+                        ("title".to_owned(), article.title.clone()),
+                        ("source_url".to_owned(), article.url.clone()),
+                        ("published_at".to_owned(), article.published_at.clone()),
+                    ]);
+                    Some((fields, vector))
+                })
+                .collect();
+            let Some(items) = items else {
+                stats.errors += issue.len();
+                continue;
             };
-            for (article, vector) in chunk.iter().zip(vectors) {
-                let mut fields = Fields::from([
-                    ("content".to_owned(), article.summary.clone()),
-                    ("title".to_owned(), article.title.clone()),
-                    ("source_url".to_owned(), article.url.clone()),
-                    ("feed_name".to_owned(), name.clone()),
-                    ("project".to_owned(), project.clone()),
-                    ("published_at".to_owned(), article.published_at.clone()),
-                    ("topics".to_owned(), topics_json.clone()),
-                    ("state".to_owned(), "active".to_owned()),
-                    ("surface_score".to_owned(), "1.0".to_owned()),
-                    ("experience_weight".to_owned(), "1.0".to_owned()),
-                    ("created_at".to_owned(), created.clone()),
-                    ("updated_at".to_owned(), created.clone()),
-                    ("expires_at".to_owned(), expires.clone()),
-                    ("provenance".to_owned(), PROVENANCE_RETRIEVED.to_owned()),
-                ]);
-                fields.extend(licence.clone());
-                match store.upsert(&article.key, &fields, Some(&vector)) {
-                    Ok(()) => stats.added += 1,
-                    Err(e) => {
-                        error!(feed = name, key = article.key, error = %e, "store failed");
-                        stats.errors += 1;
-                    }
+            let first = &issue[0];
+            let result = if digest {
+                let keys: Vec<_> = (0..MAX_ITEMS).map(|i| digest_key(&first.url, i)).collect();
+                store.complete_rss_digest(&keys, items)
+            } else {
+                let (fields, vector) = &items[0];
+                store
+                    .upsert(&first.key, fields, Some(vector))
+                    .map(|()| DigestWrite::Complete { added: 1 })
+            };
+            match result {
+                Ok(DigestWrite::Complete { added: 0 }) => stats.skipped += 1,
+                Ok(DigestWrite::Complete { added }) => stats.added += added,
+                Ok(DigestWrite::NeedsReview(reason)) => {
+                    warn!(feed = name, url = first.url, %reason, "digest needs review");
+                    stats.needs_review.push(format!("{}: {reason}", first.url));
+                    stats.skipped += 1;
+                }
+                Err(e) => {
+                    error!(feed = name, key = first.key, error = %e, "store failed");
+                    stats.errors += issue.len();
                 }
             }
         }
@@ -555,7 +644,7 @@ impl Ingester {
             .get("feeds")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_default();
+            .ok_or_else(|| "expected a feeds: list in the reading list".to_owned())?;
         for feed in feeds.iter_mut().filter_map(Value::as_object_mut) {
             if let Some(name) = feed.get("name").map(py_str) {
                 feed.insert("name".to_owned(), json!(take_chars(&name, MAX_LABEL_CHARS)));
@@ -580,7 +669,7 @@ impl Ingester {
             Ok(feeds) => feeds,
             Err(e) => {
                 error!(path, error = %e, "failed to load feeds config");
-                return json!({"status": "error", "message": "Failed to load feeds configuration"});
+                return json!({"status": "error", "message": format!("Failed to load {path}: {e}")});
             }
         };
         // Keep the skill compiler's view current even for hand edits.
@@ -593,6 +682,8 @@ impl Ingester {
         }
 
         let mut total = FeedStats::default();
+        let mut problems = Vec::new();
+        let mut processed = 0;
         for feed in &feeds {
             if stop.load(Ordering::Relaxed) {
                 info!("stopping the RSS cycle between feeds");
@@ -609,31 +700,43 @@ impl Ingester {
                         |payload| Err(format!("ingest panicked: {}", panic_message(&*payload))),
                     )
                 });
+            processed += 1;
             match result {
                 Ok(stats) => total.add(stats),
                 Err(e) => {
-                    let name = feed.get("name").map_or_else(|| "?".to_owned(), py_str);
+                    let name = feed
+                        .get("name")
+                        .or_else(|| feed.get("url"))
+                        .map_or_else(|| "?".to_owned(), py_str);
                     error!(feed = name, error = %e, "failed to ingest feed");
+                    problems.push(json!({"feed": name, "problem": e}));
                     total.errors += 1;
                 }
             }
         }
         info!(
-            feeds = feeds.len(),
+            feeds = processed,
             added = total.added,
             skipped = total.skipped,
             errors = total.errors,
             refused = total.refused,
             "ingestion complete"
         );
-        json!({
-            "status": "complete",
-            "feeds_processed": feeds.len(),
+        let mut result = json!({
+            "status": if total.errors == 0 { "complete" } else { "error" },
+            "feeds_processed": processed,
             "added": total.added,
             "skipped": total.skipped,
             "errors": total.errors,
             "refused": total.refused,
-        })
+        });
+        if !problems.is_empty() {
+            result["problems"] = problems.into();
+        }
+        if !total.needs_review.is_empty() {
+            result["needs_review"] = total.needs_review.into();
+        }
+        result
     }
 
     /// What a cycle would ingest, without summarising or storing: each
@@ -646,9 +749,16 @@ impl Ingester {
         };
         let mut entries = Vec::new();
         let mut problems = Vec::new();
-        for feed in feeds.iter().filter_map(Value::as_object) {
+        let mut errors = 0;
+        for entry in &feeds {
+            let Some(feed) = entry.as_object() else {
+                problems.push(json!({"problem": "feed entry is not a mapping"}));
+                errors += 1;
+                continue;
+            };
             let Some(url) = feed.get("url").filter(|u| !u.is_null()).map(py_str) else {
                 problems.push(json!({"feed": feed.get("name").map(py_str), "problem": "no url"}));
+                errors += 1;
                 continue;
             };
             let name = feed_name(feed, &url);
@@ -661,6 +771,7 @@ impl Ingester {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     problems.push(json!({"feed": name, "problem": e}));
+                    errors += 1;
                     continue;
                 }
             };
@@ -689,7 +800,12 @@ impl Ingester {
                 }));
             }
         }
-        json!({"entries": entries, "problems": problems})
+        let mut result = json!({"entries": entries, "problems": problems});
+        if errors != 0 {
+            result["status"] = json!("error");
+            result["errors"] = json!(errors);
+        }
+        result
     }
 
     /// The scheduler: a cycle at start, then one every `schedule`, and one

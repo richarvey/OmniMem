@@ -41,7 +41,7 @@ Skip items where you cannot determine meaningful who/what/why.\n\n";
 
 /// The model's reply is not trusted to be small: at most this many items,
 /// each field capped, are kept from an extraction.
-const MAX_ITEMS: usize = 50;
+pub(crate) const MAX_ITEMS: usize = 50;
 const MAX_ITEM_FIELD_CHARS: usize = 2000;
 
 /// One item pulled out of a digest article.

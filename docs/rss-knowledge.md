@@ -44,13 +44,17 @@ A cycle runs when OmniMem starts, every `RSS_SCHEDULE_HOURS` (6) after that, and
 
 For each feed, up to `RSS_MAX_ARTICLES_PER_FEED` (20) new articles are fetched, stripped of HTML, summarised to a couple of sentences, embedded and stored with an expiry `MAX_KNOWLEDGE_AGE_DAYS` (30) after ingest. Articles are deduplicated by URL, and expired ones are archived during maintenance.
 
-A feed in `digest` mode is a roundup: each item becomes its own article, up to `RSS_MAX_DIGEST_ENTRIES` (2) per cycle, and when an entry is only a teaser OmniMem fetches the page behind it. No page or feed read goes past `RSS_MAX_PAGE_BYTES` (10 MB).
+A feed in `digest` mode is a roundup. OmniMem reads up to `RSS_MAX_DIGEST_ENTRIES` (2) issues per cycle and stores a separate article for each item in an issue. When the feed gives only a teaser, OmniMem fetches the page behind it. No page or feed read goes past `RSS_MAX_PAGE_BYTES` (10 MB).
+
+The articles from one issue are saved together. If an embedding or write fails, the next cycle retries that issue. Older issues have no recorded item count, so the reader extracts them again once. If all the slots are present, it records the count and keeps the originals, even if the model reworded the titles. If there are gaps, it fills them only when the surviving items line up by URL, position and title. Their content, licences and promotions stay as they were.
+
+When the new extraction ends before a stored item or the surviving items don't line up, the reader leaves the issue as it was. The report lists its URL, reason and a memory key under `needs_review`. The first surviving item keeps that reason in `rss_digest_review`: future checks skip the issue without another model call. It's safe to leave it that way. This is a skipped issue, not a failed feed.
 
 Articles are labelled with the project `RSS` (or the feed's own `project:`) so they stay separate from knowledge you captured in conversation. Pass `project_filter="RSS"` to `recall()` to search only articles.
 
 No `ANTHROPIC_API_KEY`? It still works. Summaries fall back to a truncated excerpt instead of Haiku.
 
-A feed that can't be fetched is logged rather than silently treated as empty. To try a reading list without storing anything:
+If a feed can't be fetched or parsed, the reader reports the feed and cause and carries on with the rest of the list. Both commands below print the report and exit nonzero on an error. A valid empty feed or an unchanged feed is a successful check.
 
 ```bash
 omnimem rss --dry-run   # fetch and parse, print what would be ingested

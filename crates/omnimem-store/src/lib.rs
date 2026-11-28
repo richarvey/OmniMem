@@ -20,6 +20,7 @@ mod migrations;
 mod oauth;
 mod queue;
 mod reindex;
+mod rss;
 mod schema;
 mod store;
 mod time;
@@ -31,6 +32,7 @@ pub use backup::{BACKUP_KEY_PREFIXES, BackupFile, ImportReport, read_backup, wri
 pub use error::StoreError;
 pub use migrations::MigrationReport;
 pub use oauth::{OAuthStore, TokenKind, secret_hash};
+pub use rss::{DigestWrite, RSS_DIGEST_COUNT, RSS_DIGEST_REVIEW};
 pub use schema::{HEURISTIC_EXPLANATION, HEURISTIC_LINK_EXPLANATION};
 pub use store::{
     DashboardCounts, Fields, MAX_KEY_BYTES, MemoryFilter, SearchFilter, SearchHit, StateCount,

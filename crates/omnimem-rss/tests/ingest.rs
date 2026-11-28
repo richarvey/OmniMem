@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use omnimem_core::{EmbeddingError, LanguageModel, LlmError, TextEmbedder, VECTOR_DIM};
+use omnimem_core::{EmbeddingError, LanguageModel, LlmError, Namespace, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::{Engine, EngineConfig};
 use omnimem_rss::{FeedStats, Fetcher, Ingester, RssConfig, url_hash};
-use omnimem_store::Store;
+use omnimem_store::{Fields, RSS_DIGEST_COUNT, RSS_DIGEST_REVIEW, Store};
 use serde_json::{Map, Value, json};
 
 struct Words;
@@ -502,7 +502,7 @@ fn digest_mode_fetches_teaser_pages_and_stores_each_item() {
     assert_eq!(
         digester.ingest_feed(&digest).unwrap().skipped,
         1,
-        "the :0 key dedupes the issue"
+        "the completed issue is not extracted again"
     );
 
     let (offline, _) = ingester(None, config(no_feeds_file()));
@@ -511,6 +511,163 @@ fn digest_mode_fetches_teaser_pages_and_stores_each_item() {
         stats(skipped),
         json!({"added": 0, "skipped": 1, "errors": 0, "refused": 0})
     );
+}
+
+fn digest_reply(count: usize) -> String {
+    Value::Array(
+        (0..count)
+            .map(|i| {
+                json!({
+                    "title": format!("Item {i}"), "who": "A", "what": "did", "why": "matters"
+                })
+            })
+            .collect(),
+    )
+    .to_string()
+}
+
+#[test]
+fn digest_batches_span_issues_and_an_embedding_failure_retries_the_entire_issue() {
+    #[derive(Default)]
+    struct FailSecondBatch(Mutex<Vec<usize>>);
+    impl TextEmbedder for FailSecondBatch {
+        fn dimension(&self) -> usize {
+            VECTOR_DIM
+        }
+        fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+            let mut batches = self.0.lock().unwrap();
+            batches.push(texts.len());
+            if batches.len() == 2 {
+                return Err("failed second batch".into());
+            }
+            Words.embed_texts(texts)
+        }
+    }
+    let text = "weekly news ".repeat(50);
+    let (base, seen) = etag_server(rss(
+        "http://example.test",
+        &[("/short", "Short", &text), ("/long", "Long", &text)],
+    ));
+    let model = Scripted::with(&[&digest_reply(3), &digest_reply(34), &digest_reply(34)]);
+    let embedder = Arc::new(FailSecondBatch::default());
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let engine =
+        Engine::new(store.clone(), embedder.clone(), EngineConfig::default()).with_llm(model);
+    let reader = Ingester::new(Arc::new(engine), config(no_feeds_file())).unwrap();
+    let digest = feed(&json!({"url": base, "mode": "digest"}));
+
+    let failed = reader.ingest_feed(&digest).unwrap();
+    assert_eq!((failed.added, failed.errors), (3, 34));
+    assert_eq!(*embedder.0.lock().unwrap(), [32, 5]);
+    assert_eq!(store.vector_count(Namespace::Knowledge), 3);
+    let keys: Vec<_> = (0..34)
+        .map(|i| {
+            format!(
+                "mem:knowledge:{}",
+                url_hash(&format!("http://example.test/long:{i}"))
+            )
+        })
+        .collect();
+    assert!(store.existing_keys(&keys).unwrap().is_empty());
+
+    let retried = reader.ingest_feed(&digest).unwrap();
+    assert_eq!((retried.added, retried.skipped, retried.errors), (34, 1, 0));
+    assert_eq!(*embedder.0.lock().unwrap(), [32, 5, 32, 2]);
+    assert_eq!(store.vector_count(Namespace::Knowledge), 37);
+    assert_eq!(store.existing_keys(&keys).unwrap().len(), 34);
+    assert_eq!(reader.ingest_feed(&digest).unwrap(), FeedStats::default());
+    assert_eq!(*seen.lock().unwrap(), [None, None, Some("\"v1\"".into())]);
+}
+
+#[test]
+fn repairing_an_old_digest_preserves_its_items_and_ignores_its_old_validators() {
+    let url = "http://example.test/issue";
+    let body = rss(
+        "http://example.test",
+        &[("/issue", "Weekly", &"text ".repeat(110))],
+    );
+    let (base, seen) = etag_server(body);
+    let reply = digest_reply(3);
+    let model = Scripted::with(&[&reply]);
+    let (reader, store) = ingester(Some(model), config(no_feeds_file()));
+    let digest = feed(&json!({"url": base, "mode": "digest"}));
+    // The old worker retained this ETag even for an incomplete issue.
+    store
+        .string_set(
+            &format!("meta:feed_validators:{}", url_hash(&base)),
+            &json!({"etag":"\"v1\""}).to_string(),
+            None,
+        )
+        .unwrap();
+    let key = |i| format!("mem:knowledge:{}", url_hash(&format!("{url}:{i}")));
+    for i in [0, 2] {
+        let fields = Fields::from([
+            ("title".into(), format!("Item {i}")),
+            ("source_url".into(), url.into()),
+            ("content".into(), "Human-edited".into()),
+            ("licence".into(), "restricted".into()),
+            ("promoted_at".into(), "1000".into()),
+            ("updated_at".into(), "1000".into()),
+        ]);
+        store
+            .upsert(&key(i), &fields, Some(&[0.5; VECTOR_DIM]))
+            .unwrap();
+    }
+    let mut first = store.get(&key(0)).unwrap().unwrap();
+    let last = store.get(&key(2)).unwrap().unwrap();
+    let restored = reader.ingest_feed(&digest).unwrap();
+    assert_eq!((restored.added, restored.errors), (1, 0));
+    first.insert(RSS_DIGEST_COUNT.into(), "3".into());
+    assert_eq!(store.get(&key(0)).unwrap().unwrap(), first);
+    assert_eq!(store.get(&key(2)).unwrap().unwrap(), last);
+    assert_eq!(store.vector_count(Namespace::Knowledge), 3);
+    assert_eq!(reader.ingest_feed(&digest).unwrap(), FeedStats::default());
+    assert_eq!(*seen.lock().unwrap(), [None, Some("\"v1\"".into())]);
+}
+
+#[test]
+fn legacy_completion_and_ambiguous_gaps_each_need_only_one_extraction() {
+    let (base, routes, _) = server();
+    let text = "weekly news ".repeat(50);
+    route(
+        &routes,
+        "/feed",
+        &rss(&base, &[("/full", "Full", &text), ("/gap", "Gap", &text)]),
+    );
+    let model = Scripted::with(&[&digest_reply(2), &digest_reply(3)]);
+    let (reader, store) = ingester(Some(model.clone()), config(no_feeds_file()));
+    let digest = feed(&json!({"url": format!("{base}/feed"), "mode": "digest"}));
+    let key = |path, i| format!("mem:knowledge:{}", url_hash(&format!("{base}/{path}:{i}")));
+    for (path, i) in [("full", 0), ("full", 1), ("gap", 2)] {
+        let fields = Fields::from([
+            ("source_url".into(), format!("{base}/{path}")),
+            ("title".into(), format!("Earlier wording {i}")),
+            ("content".into(), "Earlier summary".into()),
+        ]);
+        store
+            .upsert(&key(path, i), &fields, Some(&[0.5; VECTOR_DIM]))
+            .unwrap();
+    }
+    let full = key("full", 0);
+    let gap = key("gap", 2);
+    let mut full_before = store.get(&full).unwrap().unwrap();
+    let gap_before = store.get(&gap).unwrap().unwrap();
+    // No validators on this server: both calls actually check the rows.
+    for _ in 0..2 {
+        let result = reader.ingest_feed(&digest).unwrap();
+        assert_eq!((result.added, result.skipped, result.errors), (0, 2, 0));
+        assert_eq!(result.needs_review.len(), 1);
+        assert!(result.needs_review[0].contains(&gap));
+        assert!(result.needs_review[0].contains(&format!("{base}/gap")));
+        assert_eq!(model.prompts().len(), 2);
+    }
+    full_before.insert(RSS_DIGEST_COUNT.into(), "2".into());
+    assert_eq!(store.get(&full).unwrap().unwrap(), full_before);
+    let mut gap_after = store.get(&gap).unwrap().unwrap();
+    assert!(gap_after.remove(RSS_DIGEST_REVIEW).unwrap().contains(&gap));
+    assert_eq!(gap_after, gap_before);
+    assert!(store.get(&key("gap", 0)).unwrap().is_none());
+    assert_eq!(store.vector_count(Namespace::Knowledge), 3);
 }
 
 #[test]
@@ -535,7 +692,8 @@ fn a_cycle_mirrors_influence_and_rolls_up_stats() {
     );
     assert_eq!(
         cycler.ingest_all(),
-        json!({"status": "complete", "feeds_processed": 2, "added": 1, "skipped": 0, "errors": 1, "refused": 0})
+        json!({"status": "error", "feeds_processed": 2, "added": 1, "skipped": 0, "errors": 1, "refused": 0,
+               "problems": [{"feed": "NoUrl", "problem": "feed has no url"}]})
     );
     let mirror = store.hash_get_all("meta:feed:influence").unwrap().unwrap();
     let entry: Value = serde_json::from_str(&mirror["A"]).unwrap();
@@ -555,6 +713,45 @@ fn a_cycle_mirrors_influence_and_rolls_up_stats() {
         "the mirror is replaced, not merged"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fetch_and_parse_errors_are_reported_and_later_feeds_still_run() {
+    let (base, routes, _) = server();
+    route(&routes, "/bad", "not an RSS or Atom feed");
+    route(&routes, "/empty", &rss(&base, &[]));
+    route(
+        &routes,
+        "/good",
+        &rss(&base, &[("/article", "Good", "body")]),
+    );
+    let dir = temp_dir("errors");
+    let path = dir.join("feeds.yml");
+    write_feeds(
+        &path,
+        &format!(
+            "feeds:\n  - url: {base}/missing\n  - url: {base}/bad\n  - url: {base}/empty\n  - url: {base}/good\n"
+        ),
+    );
+    let (reader, _) = ingester(None, config(path));
+    for report in [reader.ingest_all(), reader.preview()] {
+        assert_eq!(report["status"], "error");
+        assert_eq!(report["errors"], 2);
+        let problems = report["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 2);
+        assert_eq!(problems[0]["feed"], format!("{base}/missing"));
+        assert!(problems[0]["problem"].as_str().unwrap().contains("404"));
+        assert_eq!(problems[1]["feed"], format!("{base}/bad"));
+        assert!(!problems[1]["problem"].as_str().unwrap().is_empty());
+        if let Some(entries) = report["entries"].as_array() {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["title"], "Good");
+        } else {
+            assert_eq!(report["feeds_processed"], 4);
+            assert_eq!(report["added"], 1);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

@@ -17,6 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::TimeZone;
 use clap::{Parser, Subcommand};
+mod healthcheck;
 mod hook;
 mod in_person;
 mod install_hooks;
@@ -56,6 +57,8 @@ enum Command {
     /// Run the MCP server (streamable HTTP at /mcp). Configured by the 6.x
     /// environment variables: MCP_HOST, MCP_PORT, MCP_AUTH_TOKEN and friends.
     Serve,
+    /// Check that the configured local server answers /healthz over HTTP or HTTPS.
+    Healthcheck,
     /// Import a backup (dump_to_file JSON, 6.x's or 7's), then re-embed every
     /// memory. RSS feeds in the file are added to the reading list, leaving
     /// any feed it already has as it is.
@@ -309,6 +312,7 @@ fn main() -> Result<()> {
                 | Command::Trust { .. }
                 | Command::Logs { .. }
                 | Command::Stats
+                | Command::Healthcheck
                 | Command::Search { .. }
                 | Command::Embed { .. }
                 | Command::AdminLink
@@ -367,6 +371,9 @@ fn main() -> Result<()> {
             install_hooks::Target::ClaudeCode
         };
         return install_hooks::run(db.as_deref(), project, dry_run, target);
+    }
+    if let Command::Healthcheck = command {
+        return healthcheck::run();
     }
     // A scan opens no database, so it doesn't look for one either.
     if let Command::Logs {
@@ -467,7 +474,7 @@ fn main() -> Result<()> {
             )
         }
         Command::Embed { text } => embed(&text),
-        Command::InstallHooks { .. } => unreachable!("handled above"),
+        Command::InstallHooks { .. } | Command::Healthcheck => unreachable!("handled above"),
         Command::Rss { dry_run } => {
             db.must_exist(None)?;
             rss(&db.path, dry_run)
@@ -730,6 +737,9 @@ fn rss(db: &Path, dry_run: bool) -> Result<()> {
         ingester.ingest_all()
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
+    if result["status"] == "error" {
+        bail!("RSS cycle failed; see the feed report above");
+    }
     Ok(())
 }
 
@@ -778,7 +788,11 @@ fn import(db: &Database, file: &Path, no_embed: bool) -> Result<()> {
     if let Some(section) = &backup.daydream {
         // Through the scrub gate, as everything read from a session log is.
         let gate = omnimem_engine::scrub_gate(&store)?;
-        let restored = store.restore_daydream(section, &gate)?;
+        let restored = store.restore_daydream(
+            section,
+            &gate,
+            omnimem_engine::transcript_retention_from_env(),
+        )?;
         eprintln!(
             "session logs: {} sessions and {} signals added, {} sessions already there",
             restored.sessions, restored.signals, restored.sessions_already_present

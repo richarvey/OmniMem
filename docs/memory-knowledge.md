@@ -14,6 +14,8 @@ Written by the RSS scheduler that runs inside `omnimem serve` and the desktop ap
 | `content` | string | yes | The Claude Haiku summary, or an 800-character truncation when there's no API key or the summary fails. A digest item is `# title` plus Who/What/Why lines. This is what gets embedded. |
 | `title` | string | yes | Article title. |
 | `source_url` | string | yes | The article URL. |
+| `rss_digest_count` | integer string | no | On the first item of a completed digest issue, the number of items committed together. Older issues are checked before this count is added. |
+| `rss_digest_review` | string | no | On the first surviving item when an old or partially restored issue cannot be merged safely. Gives the reason the reader kept the original items and stopped retrying this issue. |
 | `feed_name` | string | yes | Which feed it came from. Having a `feed_name` is what makes a record an RSS article (the Articles and Learned Knowledge split in the settings panel, and expiry). |
 | `project` | string | yes | Project label: `RSS` unless the feed sets `project:` in `feeds.yml`. A label that isn't a valid project name falls back to `RSS`. |
 | `published_at` | unix seconds string | yes | From the feed entry; `""` when the feed gives no date. |
