@@ -7,14 +7,16 @@
 //! There is no shared secret, and nothing the control plane holds lets it
 //! read a memory or act as this instance.
 //!
-//! Only an instance launched from OmniMem's AWS Marketplace listing may
-//! enrol. The proof is the EC2 instance identity document, which says the
-//! region, the account, the instance and the Marketplace product it was
-//! launched from, with AWS's signature over it: [`aws_identity`] reads both
-//! from the metadata service and enrolling sends them, once. The control
-//! plane then gives the instance a name, `<name>.<region>.omnimem.cloud`,
-//! and points it at the address this instance's signed reports come from,
-//! which is why [`client`] calls out over IPv4: the name is an A record.
+//! Any OmniMem may enrol, wherever it runs. One launched from OmniMem's AWS
+//! Marketplace listing can prove it: the EC2 instance identity document says
+//! the region, the account, the instance and the Marketplace product it was
+//! launched from, with AWS's signature over it. [`aws_identity`] reads both
+//! from the metadata service where there is one, and enrolling sends them,
+//! once. The control plane gives a Marketplace instance a name,
+//! `<name>.<region>.omnimem.cloud`, and points it at the address this
+//! instance's signed reports come from, which is why [`client`] calls out
+//! over IPv4: the name is an A record. Anywhere else there is no document
+//! to send, and the instance enrols without a name.
 //!
 //! What is sent each hour is [`Report`], and that struct is the whole of it: a
 //! version, times and counts. It has no field that could carry a memory's
@@ -203,12 +205,11 @@ pub struct AwsIdentity {
 /// The instance identity document and its base64 signature, from the
 /// metadata service (IMDSv2). Neither is a secret or a credential: the
 /// document names the instance, its account, its region and the Marketplace
-/// product it was launched from, and anyone can check the signature.
-pub fn aws_identity() -> Result<AwsIdentity> {
-    identity_from(METADATA).context(
-        "this doesn't look like an EC2 instance (its metadata service didn't answer): \
-         OmniMem Cloud enrols instances launched from OmniMem on AWS Marketplace",
-    )
+/// product it was launched from, and anyone can check the signature. `None`
+/// on a machine that isn't an EC2 instance, which is no error: it enrols
+/// without one.
+pub fn aws_identity() -> Option<AwsIdentity> {
+    identity_from(METADATA).ok()
 }
 
 fn identity_from(metadata: &str) -> Result<AwsIdentity> {
@@ -263,9 +264,31 @@ fn host_name(said: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// What enrolling sends: the code, the public half of the key, a label if
+/// one was given, and AWS's word for where this instance runs if it has it.
+fn enrol_request(
+    code: &str,
+    public_key: &[u8],
+    label: Option<&str>,
+    aws: Option<&AwsIdentity>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "code": code.trim(),
+        "public_key": URL_SAFE_NO_PAD.encode(public_key),
+    });
+    if let Some(aws) = aws {
+        body["aws"] =
+            serde_json::json!({ "document": aws.document, "signature": aws.signature.trim() });
+    }
+    if let Some(label) = label {
+        body["label"] = label.into();
+    }
+    body
+}
+
 /// Enrol this instance with a code its owner made. Makes the key, sends the
-/// public half with the code and AWS's word for where this instance runs,
-/// and keeps what comes back.
+/// public half with the code (and, on an EC2 instance, AWS's word for where
+/// it runs), and keeps what comes back.
 pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolment> {
     enrol_as(data_dir, code, label, aws_identity)
 }
@@ -274,7 +297,7 @@ fn enrol_as(
     data_dir: &Path,
     code: &str,
     label: Option<&str>,
-    identity: impl FnOnce() -> Result<AwsIdentity>,
+    identity: impl FnOnce() -> Option<AwsIdentity>,
 ) -> Result<Enrolment> {
     if let Some(already) = enrolment(data_dir)? {
         bail!(
@@ -284,19 +307,12 @@ fn enrol_as(
         );
     }
     let url = cloud_url()?;
-    let aws = identity()?;
+    let aws = identity();
     let pair = Ed25519KeyPair::generate().map_err(|_| anyhow!("could not make a key"))?;
     let pkcs8 = pair
         .to_pkcs8()
         .map_err(|_| anyhow!("could not make a key"))?;
-    let mut body = serde_json::json!({
-        "code": code.trim(),
-        "public_key": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
-        "aws": { "document": aws.document, "signature": aws.signature.trim() },
-    });
-    if let Some(label) = label {
-        body["label"] = label.into();
-    }
+    let body = enrol_request(code, pair.public_key().as_ref(), label, aws.as_ref());
     let response = client()?
         .post(format!("{url}/v1/enrol"))
         .header("content-type", "application/json")
@@ -708,26 +724,35 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_with_no_metadata_service_is_told_why_it_cannot_enrol() {
+    fn a_machine_with_no_metadata_service_enrols_without_proof() {
         // A port nothing listens on, standing in for a machine that isn't
         // an EC2 instance.
         let nothing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", nothing.local_addr().unwrap());
         drop(nothing);
-        assert!(identity_from(&address).is_err());
+        let none = identity_from(&address).ok();
+        assert!(none.is_none());
 
-        let dir = std::env::temp_dir().join(format!("omnimem-cloud-none-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let refused = enrol_as(&dir, "AAAA-BBBB-CCCC", None, || {
-            identity_from(&address).context("this doesn't look like an EC2 instance")
-        })
-        .unwrap_err();
-        assert!(
-            format!("{refused:#}").contains("EC2 instance"),
-            "{refused:#}"
+        // What it sends says nothing about where it runs.
+        let sent = enrol_request(" AAAA-BBBB-CCCC\n", &[7; 32], Some("laptop"), none.as_ref());
+        let fields: Vec<&str> = sent
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["code", "public_key", "label"]);
+        assert_eq!(sent["code"], "AAAA-BBBB-CCCC");
+
+        // An EC2 instance sends the document as it was read, and the
+        // signature without the line end the metadata service adds.
+        let aws = identity_from(&metadata_service()).unwrap();
+        let sent = enrol_request("AAAA-BBBB-CCCC", &[7; 32], None, Some(&aws));
+        assert_eq!(
+            sent["aws"]["document"],
+            "{\n  \"region\" : \"eu-west-1\"\n}"
         );
-        // Nothing was made: no key for an instance that didn't enrol.
-        assert!(!enrolment_path(&dir).exists());
+        assert_eq!(sent["aws"]["signature"], "c2lnbmVk");
     }
 
     #[test]

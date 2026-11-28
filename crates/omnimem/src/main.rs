@@ -775,6 +775,11 @@ fn cloud(db: &Path, action: CloudAction) -> Result<()> {
                 println!();
                 println!("Its name is {name}, which points here after the first report.");
                 println!("To serve HTTPS at that name: sudo omnimem-https {name}");
+            } else {
+                println!();
+                println!(
+                    "It has no name under omnimem.cloud: those go to instances launched from OmniMem on AWS Marketplace."
+                );
             }
         }
         CloudAction::Status => match cloud::enrolment(&data)? {
