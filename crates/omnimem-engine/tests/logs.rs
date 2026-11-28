@@ -259,6 +259,125 @@ fn a_log_that_grew_is_read_from_where_it_was_left() {
 }
 
 #[test]
+fn a_growing_copy_cannot_append_to_another_files_session() {
+    let dir = scratch("copies");
+    let a = dir.join("a.jsonl");
+    let b = dir.join("b.jsonl");
+    let whole = fixture();
+    let cut = after_line_with(&whole, "\"description\":\"Run the parser tests\"");
+    std::fs::write(&a, &whole[..cut]).unwrap();
+    // Two files with the same session id and a different first part.
+    let other = std::str::from_utf8(&whole[..cut])
+        .unwrap()
+        .replace("station files first", "other files instead");
+    assert_ne!(other.as_bytes(), &whole[..cut]);
+    std::fs::write(&b, other).unwrap();
+    let e = engine_with(EngineConfig {
+        transcript_retention_days: Some(30),
+        ..EngineConfig::default()
+    });
+    assert_eq!(e.import_log_path(&a, &disk()).unwrap().sessions_new, 1);
+    assert_eq!(e.import_log_path(&b, &disk()).unwrap().sessions_updated, 1);
+    std::fs::write(&a, &whole).unwrap();
+    let done = e.import_log_path(&a, &disk()).unwrap();
+    assert!(done.errors.is_empty(), "{:?}", done.errors);
+    assert_eq!(
+        (done.sessions_updated, done.sessions_appended, done.turns),
+        (1, 0, 11)
+    );
+    let row = e
+        .store()
+        .transcript_session(done.session_ids[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.source_path, a.to_str().unwrap());
+    assert_eq!(row.byte_end, whole.len() as u64);
+    assert!(!everything(&e).contains("other files instead"));
+    assert!(everything(&e).contains("station files first"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_checkpoint_retry_neither_duplicates_turns_nor_loses_signals() {
+    let dir = scratch("checkpoint-retry");
+    let path = dir.join("session.jsonl");
+    let db = dir.join("store.sqlite");
+    let e = Engine::new(
+        Arc::new(Store::open(&db).unwrap()),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    );
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    let whole = fixture();
+    let cut = after_line_with(&whole, "\"description\":\"Run the parser tests\"");
+    std::fs::write(&path, &whole[..cut]).unwrap();
+    let first = e.import_log_path(&path, &disk()).unwrap();
+    let id = first.session_ids[0];
+    let row = || e.store().transcript_session(id).unwrap().unwrap();
+    let prefix = row();
+    std::fs::write(&path, &whole).unwrap();
+
+    // Failing to store a signal rolls back the append too.
+    sql.execute_batch(
+        "CREATE TRIGGER fail_signal BEFORE INSERT ON daydream_signals
+                       BEGIN SELECT RAISE(ABORT, 'signal write failed'); END",
+    )
+    .unwrap();
+    assert_eq!(e.import_log_path(&path, &disk()).unwrap().errors.len(), 1);
+    assert_eq!(row(), prefix);
+    sql.execute_batch("DROP TRIGGER fail_signal").unwrap();
+
+    // The row and signals committed, but the file checkpoint did not.
+    sql.execute_batch(
+        "CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF byte_offset ON transcript_sources
+                       BEGIN SELECT RAISE(ABORT, 'checkpoint failed'); END",
+    )
+    .unwrap();
+    assert_eq!(e.import_log_path(&path, &disk()).unwrap().errors.len(), 1);
+    let finished = row();
+    assert_eq!(finished.turn_count, 11);
+    let expected = signals(&e);
+    assert_eq!(expected.len(), 3);
+    let replay = e.import_log_path(&path, &disk()).unwrap();
+    assert_eq!((replay.sessions_unchanged, replay.turns), (1, 0));
+    assert_eq!(row(), finished);
+    assert_eq!(signals(&e), expected);
+    sql.execute_batch("DROP TRIGGER fail_checkpoint").unwrap();
+
+    // Before imports committed the signals with the row, a crash could
+    // leave just the row. A retry must also recover the excerpts and indices.
+    sql.execute_batch(
+        "DELETE FROM daydream_signals;
+                       UPDATE transcript_sessions SET daydreamed_at = NULL",
+    )
+    .unwrap();
+    let replay = e.import_log_path(&path, &disk()).unwrap();
+    assert!(replay.errors.is_empty(), "{:?}", replay.errors);
+    assert_eq!(
+        (replay.sessions_unchanged, replay.turns, replay.signals),
+        (1, 0, 3)
+    );
+    assert_eq!(signals(&e), expected);
+    let gate = e.scrub_gate().unwrap();
+    let found = e.store().daydream_signals_of(id).unwrap();
+    let error = found.iter().find(|s| s.detector == "tool_error").unwrap();
+    assert!(
+        gate.scan(&error.excerpt)
+            .0
+            .as_str()
+            .contains("error[E0308]")
+    );
+    assert_eq!(row().findings, finished.findings);
+    assert_eq!(
+        e.import_log_path(&path, &disk()).unwrap().files_unchanged,
+        1
+    );
+    drop(sql);
+    drop(e);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_file_that_was_rewritten_is_read_from_the_start() {
     let whole = fixture();
     let dir = scratch("rewritten");
@@ -649,6 +768,40 @@ fn a_person_can_stop_one_clients_sessions_being_read_as_they_end() {
             .unwrap()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pathless_opencode_job_honours_a_later_opt_out() {
+    // Give the worker its own process environment so even a regression
+    // cannot open the developer's real OpenCode database.
+    const CHILD: &str = "OMNIMEM_TEST_PATHLESS_OPT_OUT";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = scratch("pathless");
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_pathless_opencode_job_honours_a_later_opt_out"])
+            .env(CHILD, "1")
+            .env("HOME", &dir)
+            .env("XDG_DATA_HOME", &dir)
+            .env("OPENCODE_DB", dir.join("fixture.db"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        return;
+    }
+    let e = engine_with(EngineConfig {
+        daydream: DaydreamMode::Hooks,
+        ..EngineConfig::default()
+    });
+    assert!(e.enqueue_session_log(Client::OpenCode, None, None).unwrap());
+    e.set_reads_after_sessions(Client::OpenCode, false).unwrap();
+    assert!(e.process_next_enrichment().unwrap());
+    // Even a missing root would have been recorded by import_client_logs.
+    assert!(e.store().transcript_sources().unwrap().is_empty());
 }
 
 #[test]

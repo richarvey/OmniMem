@@ -206,6 +206,8 @@ pub struct NewSession<'a> {
     pub turn_count: u32,
     /// What the gate found while scanning it.
     pub report: &'a Report,
+    /// The gate that scanned this read, for its threshold across appends.
+    pub gate: &'a Scrubber,
     /// Scrubbed turns to keep, and until when (`TRANSCRIPT_RETENTION`).
     pub retain: Option<(&'a [StoredTurn], f64)>,
     /// What the detectors need of these turns, with no words in it: a JSON
@@ -527,10 +529,11 @@ const SOURCE_COLUMNS: &str = "id, client, path, kind, state, enabled, byte_offse
 
 /// Blank the text of the signals behind memories about to be forgotten.
 ///
-/// A daydreamed memory names the pattern it came from in its `signal_key`
-/// field. Forgetting it must take the words with it, so the excerpts those
-/// signals quote are emptied, in the delete's own transaction. The rows stay
-/// (detector, tool, error class), so the pattern still counts as seen.
+/// Follow the source references, not a pattern key shared by other sessions.
+/// Older suggestions named the session and turn but kept only the first
+/// signal key. That key identifies a failure; for corrections there is one
+/// `user_correction` per turn, and its words (and key) can vary across turns.
+/// Without a source location we cannot safely identify an excerpt to erase.
 pub(crate) fn scrub_signals_of(conn: &Connection, memory_keys: &[&str]) -> Result<usize> {
     if memory_keys.is_empty() {
         return Ok(0);
@@ -538,22 +541,51 @@ pub(crate) fn scrub_signals_of(conn: &Connection, memory_keys: &[&str]) -> Resul
     let marks = std::iter::repeat_n("?", memory_keys.len())
         .collect::<Vec<_>>()
         .join(", ");
-    let signal_keys: Vec<String> = {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT DISTINCT json_extract(fields, '$.signal_key') FROM memories
-              WHERE key IN ({marks}) AND json_extract(fields, '$.signal_key') IS NOT NULL"
-        ))?;
-        stmt.query_map(rusqlite::params_from_iter(memory_keys), |r| {
-            r.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<_>>()?
-    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT fields ->> '$.source_refs', fields ->> '$.signal_key' FROM memories
+          WHERE key IN ({marks}) AND fields ->> '$.origin' = 'daydream'
+            AND fields ->> '$.source_refs' IS NOT NULL"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(memory_keys), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    let mut clear = conn.prepare(
+        "UPDATE daydream_signals SET excerpt = '', detail = '{}'
+          WHERE session = (SELECT id FROM transcript_sessions WHERE client = ?1 AND session_id = ?2)
+            AND turn_index = ?3 AND detector = ?4 AND (?5 IS NULL OR signal_key = ?5)
+            AND (excerpt != '' OR detail != '{}')",
+    )?;
     let mut scrubbed = 0;
-    for key in signal_keys.iter().filter(|k| !k.is_empty()) {
-        scrubbed += conn.execute(
-            "UPDATE daydream_signals SET excerpt = '', detail = '{}' WHERE signal_key = ?1 AND (excerpt != '' OR detail != '{}')",
-            [key],
-        )?;
+    for row in rows {
+        let (raw, first_key) = row?;
+        let Ok(refs) = serde_json::from_str::<Vec<Value>>(&raw) else {
+            continue;
+        };
+        for source in refs {
+            let (Some(client), Some(session), Some(turn)) = (
+                source["client"].as_str(),
+                source["session"].as_str(),
+                source["turn"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            ) else {
+                continue;
+            };
+            let (detector, key) = match (source.get("detector"), source.get("signal_key")) {
+                (Some(Value::String(detector)), Some(Value::String(key))) => {
+                    (detector.as_str(), Some(key.as_str()))
+                }
+                (None, None) => {
+                    let Some(key) = first_key.as_deref() else {
+                        continue;
+                    };
+                    let Some((detector, _)) = key.split_once(':') else {
+                        continue;
+                    };
+                    (detector, (detector != "user_correction").then_some(key))
+                }
+                _ => continue,
+            };
+            scrubbed += clear.execute(params![client, session, turn, detector, key])?;
+        }
     }
     Ok(scrubbed)
 }
@@ -648,6 +680,37 @@ impl Store {
 
     // ── sessions ───────────────────────────────────────────────────────────
 
+    /// Older generated report ids were public hashes. Keep such a row, its
+    /// audit trail and memory source references under their original name,
+    /// but give the caller only the store-keyed handle. The indirection is
+    /// needed only for these older rows. Its value is an AUTOINCREMENT row
+    /// number: deleting the session cannot transfer its handle to another.
+    fn legacy_report_for_handle(
+        conn: &Connection,
+        client: &str,
+        handle: &str,
+        legacy: Option<(&str, &str)>,
+    ) -> Result<Option<String>> {
+        let key = format!("report_alias:{client}:{handle}");
+        if let Some((old_id, content_hash)) = legacy {
+            conn.execute(
+                "INSERT INTO store_meta (name, value)
+                 SELECT ?1, CAST(id AS TEXT) FROM transcript_sessions
+                  WHERE client = ?2 AND session_id = ?3 AND source_sha256 = ?4
+                    AND origin = 'agent_reported'
+                    AND NOT EXISTS (SELECT 1 FROM transcript_sessions WHERE client = ?2 AND session_id = ?5)
+                 ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                params![key, client, old_id, content_hash, handle],
+            )?;
+        }
+        Ok(conn.query_row(
+            "SELECT s.session_id FROM store_meta m JOIN transcript_sessions s ON s.id = CAST(m.value AS INTEGER)
+              WHERE m.name = ?1 AND s.client = ?2
+                AND NOT EXISTS (SELECT 1 FROM transcript_sessions WHERE client = ?2 AND session_id = ?3)",
+            params![key, client, handle], |r| r.get(0),
+        ).optional()?)
+    }
+
     /// Record a session that has been through the gate.
     ///
     /// A session is the same session when its client and id match. From the
@@ -655,6 +718,67 @@ impl Store {
     /// row is replaced and its signals dropped, so the detectors run over the
     /// whole of it again.
     pub fn transcript_session_put(&self, session: &NewSession<'_>) -> Result<Recorded> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let recorded = self.put_session(&tx, session, None)?;
+        tx.commit()?;
+        Ok(recorded)
+    }
+
+    /// Commit the row and its signals together. On a retry of an older
+    /// interrupted import, finish detection even if the row already exists.
+    /// The detector only reads the supplied digest, never the store.
+    pub fn transcript_session_put_detecting(
+        &self,
+        session: &NewSession<'_>,
+        previous: Option<&TranscriptSession>,
+        legacy_report: Option<(&str, &str)>,
+        detect: impl FnOnce(&str) -> Vec<NewSignal>,
+    ) -> Result<(Recorded, usize)> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut session = *session;
+        let old_id;
+        if session.origin == Origin::AgentReported
+            && session.session_id.as_str().starts_with("reported-")
+            && let Some(old) = Self::legacy_report_for_handle(
+                &tx,
+                session.client,
+                session.session_id.as_str(),
+                legacy_report,
+            )?
+        {
+            old_id = session.gate.scan(&RawText::new(old.clone())).0;
+            if old_id.as_str() != old {
+                return Err(StoreError::InvalidField(
+                    "the older report id is no longer accepted by the scrub gate".to_owned(),
+                ));
+            }
+            session.session_id = &old_id;
+        }
+        let recorded = self.put_session(&tx, &session, previous)?;
+        let pending: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM transcript_sessions
+              WHERE id = ?1 AND source_sha256 = ?2 AND daydreamed_at IS NULL",
+                params![recorded.id(), session.source_sha256],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let count = match pending {
+            Some(digest) => Self::put_signals(&tx, recorded.id(), &detect(&digest))?,
+            None => 0,
+        };
+        tx.commit()?;
+        Ok((recorded, count))
+    }
+
+    fn put_session(
+        &self,
+        tx: &Connection,
+        session: &NewSession<'_>,
+        previous: Option<&TranscriptSession>,
+    ) -> Result<Recorded> {
         let models = serde_json::to_string(&session.models).unwrap_or_else(|_| "[]".to_owned());
         let findings = serde_json::to_string(session.report).unwrap_or_else(|_| "{}".to_owned());
         let (turns, retain_until) = match session.retain {
@@ -664,36 +788,87 @@ impl Store {
             ),
             None => (None, None),
         };
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let existing: Option<(i64, String)> = tx
+        let existing = tx
             .query_row(
-                "SELECT id, source_sha256 FROM transcript_sessions WHERE client = ?1 AND session_id = ?2",
+                &format!("SELECT {SESSION_COLUMNS} FROM transcript_sessions WHERE client = ?1 AND session_id = ?2"),
                 params![session.client, session.session_id.as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                session_of,
             )
             .optional()?;
-        if let Some((id, sha)) = &existing
-            && sha == session.source_sha256
-            && !sha.is_empty()
-            && !session.append
-        {
-            return Ok(Recorded::Unchanged(*id));
+        if let Some(row) = &existing {
+            if session.origin == Origin::AgentReported
+                && (row.origin != Origin::AgentReported || row.quarantined)
+            {
+                return Err(StoreError::InvalidField(
+                    "a session with that id is already recorded and isn't the agent's to replace; leave session_id out".to_owned(),
+                ));
+            }
+            if session.client == "cursor"
+                && row.source_path.ends_with("state.vscdb")
+                && !session.source_path.ends_with("state.vscdb")
+            {
+                return Ok(Recorded::Unchanged(row.id));
+            }
+            // A person's copy also takes precedence over an identical agent
+            // report. Otherwise the agent would still be able to replace it.
+            if row.source_sha256 == session.source_sha256
+                && !row.source_sha256.is_empty()
+                && (row.origin != Origin::AgentReported || session.origin == Origin::AgentReported)
+                && (!session.append
+                    || (matches!(row.origin, Origin::Disk | Origin::Hook)
+                        && row.source_path == session.source_path
+                        && row.byte_start == 0
+                        && row.byte_end == session.byte_end))
+            {
+                return Ok(Recorded::Unchanged(row.id));
+            }
         }
+        if session.append
+            && !existing.as_ref().is_some_and(|row| {
+                row.source_path == session.source_path
+                    && matches!(row.origin, Origin::Disk | Origin::Hook)
+                    && row.byte_start == 0
+                    && row.byte_end == session.byte_start
+                    && session.byte_start < session.byte_end
+                    && previous.is_none_or(|p| {
+                        row.id == p.id
+                            && row.turn_count == p.turn_count
+                            && row.source_sha256 == p.source_sha256
+                    })
+            })
+        {
+            return Err(StoreError::InvalidField(
+                "the log changed before it could be appended; retry the import".to_owned(),
+            ));
+        }
+        let mut quarantined = session.report.quarantined;
         let at = now();
-        let recorded = if let (Some((id, _)), true) = (&existing, session.append) {
-            let id = *id;
-            let (old_findings, old_digest, old_turns, old_models): (
-                String,
-                String,
-                Option<String>,
-                String,
-            ) = tx.query_row(
-                "SELECT findings, digest, turns, models FROM transcript_sessions WHERE id = ?1",
+        let recorded = if let (Some(row), true) = (&existing, session.append) {
+            let id = row.id;
+            let (old_digest, old_turns): (String, Option<String>) = tx.query_row(
+                "SELECT digest, turns FROM transcript_sessions WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let merged = merge_reports(&old_findings, session.report);
+            let mut merged = serde_json::from_value::<ReportIn>(row.findings.clone())
+                .map(ReportIn::into_report)
+                .unwrap_or_default();
+            // A release starts a new count without losing the history. Older
+            // released rows have only a historical hold in their findings.
+            let unreviewed = row.findings["drops_since_release"]
+                .as_u64()
+                .or_else(|| (merged.quarantined && !row.quarantined).then_some(0))
+                .map(|n| n.saturating_add(session.report.dropped_segments));
+            merge_reports(&mut merged, session.report);
+            quarantined |= row.quarantined
+                || session
+                    .gate
+                    .should_quarantine(unreviewed.unwrap_or(merged.dropped_segments));
+            merged.quarantined |= quarantined;
+            let mut findings = json!(merged);
+            if let Some(drops) = unreviewed {
+                findings["drops_since_release"] = json!(drops);
+            }
             let digest = concat_arrays(&old_digest, session.digest.as_str());
             // Kept turns are added to only while retention is still on.
             let (turns, retain_until) = match (session.retain, old_turns) {
@@ -706,7 +881,7 @@ impl Store {
                 }
                 (None, _) => (None, None),
             };
-            let mut all_models = models_of(&old_models);
+            let mut all_models = row.models.clone();
             for model in session.models {
                 if !all_models.iter().any(|m| m == model.as_str()) {
                     all_models.push(model.as_str().to_owned());
@@ -715,7 +890,7 @@ impl Store {
             tx.execute(
                 "UPDATE transcript_sessions SET models = ?2, ended_at = max(coalesce(ended_at, ?3), coalesce(?3, ended_at)),
                         source_sha256 = ?4, byte_end = ?5, turn_count = turn_count + ?6, findings = ?7,
-                        quarantined = max(quarantined, ?8), imported_at = ?9, daydreamed_at = NULL, turns = ?10,
+                        quarantined = ?8, imported_at = ?9, daydreamed_at = NULL, turns = ?10,
                         retain_until = ?11, digest = ?12
                   WHERE id = ?1",
                 params![
@@ -725,8 +900,8 @@ impl Store {
                     session.source_sha256,
                     session.byte_end as i64,
                     session.turn_count,
-                    serde_json::to_string(&merged).unwrap_or_else(|_| "{}".to_owned()),
-                    merged.quarantined,
+                    findings.to_string(),
+                    quarantined,
                     at,
                     turns,
                     retain_until,
@@ -734,7 +909,8 @@ impl Store {
                 ],
             )?;
             Recorded::Appended(id)
-        } else if let Some((id, _)) = existing {
+        } else if let Some(row) = existing {
+            let id = row.id;
             tx.execute("DELETE FROM daydream_signals WHERE session = ?1", [id])?;
             tx.execute(
                 "UPDATE transcript_sessions SET client_version = ?2, models = ?3, project = ?4, origin = ?5,
@@ -804,16 +980,15 @@ impl Store {
                 "dropped_segments".to_owned(),
                 json!(session.report.dropped_segments),
             ),
-            ("quarantined".to_owned(), json!(session.report.quarantined)),
+            ("quarantined".to_owned(), json!(quarantined)),
         ]);
         self.recorder().event(
-            &tx,
+            tx,
             "log_import",
             AuditLevel::Writes,
             &audit_key(session.client, session.session_id.as_str()),
             detail,
         )?;
-        tx.commit()?;
         Ok(recorded)
     }
 
@@ -953,7 +1128,9 @@ impl Store {
         let tx = conn.transaction()?;
         let key: Option<(String, String)> = tx
             .query_row(
-                "UPDATE transcript_sessions SET quarantined = 0 WHERE id = ?1 AND quarantined = 1 RETURNING client, session_id",
+                "UPDATE transcript_sessions SET quarantined = 0,
+                        findings = json_set(findings, '$.drops_since_release', 0)
+                  WHERE id = ?1 AND quarantined = 1 RETURNING client, session_id",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -1002,6 +1179,27 @@ impl Store {
 
     // ── signals ────────────────────────────────────────────────────────────
 
+    /// For the pending-session worker: the digest must still belong to a
+    /// pending, released row when the resulting signals replace its signals.
+    /// `None` means another writer has already dealt with or removed it.
+    pub fn daydream_pending_signals(
+        &self,
+        id: i64,
+        detect: impl FnOnce(&str) -> Vec<NewSignal>,
+    ) -> Result<Option<usize>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let pending: Option<String> = tx.query_row(
+            "SELECT digest FROM transcript_sessions WHERE id = ?1 AND daydreamed_at IS NULL AND quarantined = 0",
+            [id], |r| r.get(0),
+        ).optional()?;
+        let count = pending
+            .map(|digest| Self::put_signals(&tx, id, &detect(&digest)))
+            .transpose()?;
+        tx.commit()?;
+        Ok(count)
+    }
+
     /// Record what the detectors found in a session, replacing whatever was
     /// recorded for it before, and mark it daydreamed.
     ///
@@ -1012,6 +1210,12 @@ impl Store {
     pub fn daydream_signals_put(&self, session: i64, signals: &[NewSignal]) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let count = Self::put_signals(&tx, session, signals)?;
+        tx.commit()?;
+        Ok(count)
+    }
+
+    fn put_signals(tx: &Connection, session: i64, signals: &[NewSignal]) -> Result<usize> {
         let kept: std::collections::HashMap<(String, i64, String), (String, String)> = {
             let mut stmt = tx.prepare(
                 "SELECT detector, turn_index, signal_key, excerpt, detail FROM daydream_signals
@@ -1058,7 +1262,6 @@ impl Store {
             "UPDATE transcript_sessions SET daydreamed_at = ?2 WHERE id = ?1",
             params![session, now()],
         )?;
-        tx.commit()?;
         Ok(signals.len())
     }
 
@@ -1403,6 +1606,8 @@ impl Store {
     /// role, a hash), and a row that isn't is skipped and counted. A session
     /// the store already has is left alone, as are sources, rules and
     /// fingerprints already there, so restoring twice adds nothing.
+    /// Retained turns expire at the earlier of their original deadline and
+    /// the receiving store's policy, and `None` restores no turn text.
     ///
     /// Rules and allowlist entries come in switched off, whatever the file
     /// says: they decide what counts as a secret, an agent can ask for a
@@ -1412,7 +1617,12 @@ impl Store {
     /// are.
     /// Fingerprints made with another store's salt can't be matched here and
     /// are counted, not restored.
-    pub fn restore_daydream(&self, section: &Value, gate: &Scrubber) -> Result<DaydreamRestore> {
+    pub fn restore_daydream(
+        &self,
+        section: &Value,
+        gate: &Scrubber,
+        retention_days: Option<u32>,
+    ) -> Result<DaydreamRestore> {
         let Value::Object(section) = section else {
             return Err(StoreError::Backup(
                 "the backup's `daydream` is not an object".into(),
@@ -1606,9 +1816,15 @@ impl Store {
                         })
                         .collect()
                 });
-            let retain_until = time(row, "retain_until");
+            // The receiving store decides whether it keeps words at all.
+            // Neither an import nor a future timestamp restarts their clock.
+            let at = now();
+            let imported_at = time(row, "imported_at").unwrap_or(at);
+            let retain_until = retention_days
+                .zip(time(row, "retain_until"))
+                .map(|(days, until)| until.min(imported_at.min(at) + f64::from(days) * 86_400.0));
             let (turns, retain_until) = match (turns, retain_until) {
-                (Some(turns), Some(until)) if until > now() => (
+                (Some(turns), Some(until)) if until > at => (
                     Some(serde_json::to_string(&turns).unwrap_or_else(|_| "[]".to_owned())),
                     Some(until),
                 ),
@@ -1620,7 +1836,7 @@ impl Store {
                 _ => clean(&mut scan, "[]".to_owned()),
             };
             // The findings are counts and positions; anything else in them is dropped.
-            let findings: Report = row
+            let mut findings: Report = row
                 .get("findings")
                 .and_then(|f| serde_json::from_value::<ReportIn>(f.clone()).ok())
                 .map(ReportIn::into_report)
@@ -1629,7 +1845,7 @@ impl Store {
                 "INSERT INTO transcript_sessions (client, session_id, client_version, models, project, origin,
                         started_at, ended_at, source_path, source_sha256, byte_start, byte_end, turn_count,
                         findings, quarantined, imported_at, daydreamed_at, turns, retain_until, digest)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '{}', 1, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     client,
                     session_id.as_str(),
@@ -1644,9 +1860,7 @@ impl Store {
                     number(row, "byte_start"),
                     number(row, "byte_end"),
                     number(row, "turn_count"),
-                    serde_json::to_string(&findings).unwrap_or_else(|_| "{}".to_owned()),
-                    row.get("quarantined").and_then(Value::as_bool).unwrap_or(false) || findings.quarantined,
-                    time(row, "imported_at").unwrap_or_else(now),
+                    imported_at,
                     time(row, "daydreamed_at"),
                     turns,
                     retain_until,
@@ -1682,6 +1896,22 @@ impl Store {
                 )?;
                 report.signals += 1;
             }
+            // Check the complete rescan, including signal excerpts and
+            // detail. A clean backup adds no new findings; a stricter
+            // local rule may find more. A file cannot authorise release.
+            let fresh = scan.finish();
+            if !fresh.counts.is_empty() || fresh.dropped_segments > 0 {
+                merge_reports(&mut findings, &fresh);
+            }
+            findings.quarantined |= gate.should_quarantine(findings.dropped_segments)
+                || row
+                    .get("quarantined")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            tx.execute(
+                "UPDATE transcript_sessions SET findings = ?2, quarantined = ?3 WHERE id = ?1",
+                params![id, json!(findings).to_string(), findings.quarantined],
+            )?;
         }
         tx.commit()?;
         Ok(report)
@@ -1701,14 +1931,12 @@ fn concat_arrays(first: &str, second: &str) -> String {
 
 /// A session's findings so far with a later read's added: counts summed, and
 /// the later findings' segments numbered on from the earlier ones.
-fn merge_reports(earlier: &str, later: &Report) -> Report {
-    let mut merged = serde_json::from_str::<ReportIn>(earlier)
-        .map(ReportIn::into_report)
-        .unwrap_or_default();
+fn merge_reports(merged: &mut Report, later: &Report) {
     let base = merged.segments;
-    merged.segments += later.segments;
+    merged.segments = base.saturating_add(later.segments);
     for (rule, count) in &later.counts {
-        *merged.counts.entry(rule.clone()).or_default() += count;
+        let total = merged.counts.entry(rule.clone()).or_default();
+        *total = total.saturating_add(*count);
     }
     for finding in &later.findings {
         if merged.findings.len() >= omnimem_scrub::MAX_FINDINGS {
@@ -1717,14 +1945,15 @@ fn merge_reports(earlier: &str, later: &Report) -> Report {
         }
         merged.findings.push(omnimem_scrub::Finding {
             rule: finding.rule.clone(),
-            segment: base + finding.segment,
+            segment: base.saturating_add(finding.segment),
             offset: finding.offset,
         });
     }
     merged.findings_truncated |= later.findings_truncated;
-    merged.dropped_segments += later.dropped_segments;
+    merged.dropped_segments = merged
+        .dropped_segments
+        .saturating_add(later.dropped_segments);
     merged.quarantined |= later.quarantined;
-    merged
 }
 
 /// A signal's detail from a backup: numbers kept, strings scrubbed,

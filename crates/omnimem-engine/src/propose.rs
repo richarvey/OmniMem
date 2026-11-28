@@ -193,18 +193,17 @@ impl Engine {
         }
         let gate = self.scrub_gate()?;
         let words = daydream::Words::default();
+        let mut sessions = 0;
         let mut signals = 0;
         for session in &pending {
-            let digests = self
-                .store
-                .transcript_session_digest(session.id)?
-                .map(|json| daydream::parse_digest(&json))
-                .unwrap_or_default();
-            signals += self
-                .store
-                .daydream_signals_put(session.id, &daydream::detect(&digests, &words, &gate))?;
+            if let Some(count) = self.store.daydream_pending_signals(session.id, |json| {
+                daydream::detect(&daydream::parse_digest(json), &words, &gate)
+            })? {
+                sessions += 1;
+                signals += count;
+            }
         }
-        Ok((pending.len(), signals))
+        Ok((sessions, signals))
     }
 
     /// The reinforcement gate: suggest every pattern that has now been seen

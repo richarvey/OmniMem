@@ -152,12 +152,12 @@ impl LogImport {
         self.session_ids.extend(other.session_ids);
     }
 
-    fn found(&mut self, report: &Report) {
+    fn found(&mut self, report: &Report, quarantined: bool) {
         for (rule, count) in &report.counts {
             *self.findings.entry(rule.clone()).or_default() += count;
         }
         self.dropped_segments += report.dropped_segments;
-        self.quarantined += usize::from(report.quarantined);
+        self.quarantined += usize::from(quarantined);
     }
 }
 
@@ -572,7 +572,8 @@ impl Engine {
         report: &Report,
         origin: Origin,
         carried_on: bool,
-        chunk_sha256: &str,
+        sha256: &str,
+        legacy_report: Option<&str>,
         gate: &Scrubber,
         lexicon: &Lexicon,
         out: &mut LogImport,
@@ -587,29 +588,21 @@ impl Engine {
         // session's turns with one another.
         session.turns.truncate(MAX_TURNS_IN_A_SESSION);
         let client = session.client.id();
-        let existing = self
-            .store
-            .transcript_session_lookup(client, session.id.as_str())?;
-        // Cursor keeps a conversation twice, under one id: in a transcript
-        // file, and in its own store, which also has what each command
-        // printed and whether it failed. Once the store's account is
-        // recorded, the transcript's doesn't replace it.
-        let from_store = |path: &str| path.ends_with("state.vscdb");
-        if session.client == Client::Cursor
-            && existing
-                .as_ref()
-                .is_some_and(|e| from_store(&e.source_path))
-            && !from_store(&session.source.path)
-        {
-            out.sessions_unchanged += 1;
-            return Ok(());
-        }
-        let append = carried_on && existing.is_some();
-        let base = if append {
-            existing.as_ref().map_or(0, |e| e.turn_count)
+        let previous = if carried_on {
+            self.store
+                .transcript_session_lookup(client, session.id.as_str())?
         } else {
-            0
+            None
         };
+        // On a checkpoint replay the turns are already in the row. Number
+        // their words as before in case that import never wrote its signals.
+        let base = previous.as_ref().map_or(0, |row| {
+            if row.byte_end == session.source.byte_end && row.source_sha256 == sha256 {
+                row.turn_count.saturating_sub(session.turns.len() as u32)
+            } else {
+                row.turn_count
+            }
+        });
         if base > 0 {
             for turn in &mut session.turns {
                 turn.index = turn.index.saturating_add(base);
@@ -617,19 +610,12 @@ impl Engine {
         }
         let (digests, words) = daydream::digest(&session, gate, lexicon);
         let digest = daydream::digest_json(&digests, gate);
-        // A session carried on is known by the chain of what was read.
-        let sha256 = match existing.as_ref().filter(|_| append) {
-            Some(before) => {
-                sha256_hex(format!("{}{chunk_sha256}", before.source_sha256).as_bytes())
-            }
-            None => chunk_sha256.to_owned(),
-        };
         let kept = self.config.transcript_retention_days.map(|days| {
             let until = unix(SystemTime::now()) + f64::from(days) * 86_400.0;
             (stored_turns(&session), until)
         });
         let turn_count = u32::try_from(session.turns.len()).unwrap_or(u32::MAX);
-        let recorded = self.store.transcript_session_put(&NewSession {
+        let row = NewSession {
             client,
             session_id: &session.id,
             client_version: &session.client_version,
@@ -639,17 +625,32 @@ impl Engine {
             started_at: session.started_at,
             ended_at: session.ended_at,
             source_path: &session.source.path,
-            source_sha256: &sha256,
+            source_sha256: sha256,
             byte_start: session.source.byte_start,
             byte_end: session.source.byte_end,
             turn_count,
             report,
+            gate,
             retain: kept
                 .as_ref()
                 .map(|(turns, until)| (turns.as_slice(), *until)),
             digest: &digest,
-            append,
-        })?;
+            append: carried_on,
+        };
+        let (recorded, signals) = self.store.transcript_session_put_detecting(
+            &row,
+            previous.as_ref(),
+            legacy_report.map(|id| (id, sha256)),
+            |whole| {
+                let whole = if carried_on {
+                    daydream::parse_digest(whole)
+                } else {
+                    digests
+                };
+                daydream::detect(&whole, &words, gate)
+            },
+        )?;
+        out.signals += signals;
         match recorded {
             Recorded::New(_) => out.sessions_new += 1,
             Recorded::Updated(_) => out.sessions_updated += 1,
@@ -660,20 +661,15 @@ impl Engine {
             }
         }
         out.turns += session.turns.len();
-        out.found(report);
-        out.session_ids.push(recorded.id());
-        // The detectors see the whole session: what was recorded before, and
-        // these turns, whose words they may quote.
-        let whole = if append {
+        let quarantined = if matches!(recorded, Recorded::Appended(_)) {
             self.store
-                .transcript_session_digest(recorded.id())?
-                .map(|json| daydream::parse_digest(&json))
-                .unwrap_or(digests)
+                .transcript_session(recorded.id())?
+                .is_some_and(|s| s.quarantined)
         } else {
-            digests
+            report.quarantined
         };
-        let signals = daydream::detect(&whole, &words, gate);
-        out.signals += self.store.daydream_signals_put(recorded.id(), &signals)?;
+        out.found(report, quarantined);
+        out.session_ids.push(recorded.id());
         Ok(())
     }
 
@@ -721,6 +717,7 @@ impl Engine {
                 options.origin,
                 false,
                 &sha256,
+                None,
                 gate,
                 lexicon,
                 &mut out,
@@ -768,25 +765,25 @@ impl Engine {
         // and nothing unscrubbed is hashed and kept.
         let sha256 = content_hash(&session);
         let named = !session.id.as_str().is_empty();
+        let legacy = (!named).then(|| format!("reported-{}", &sha256[..24]));
         if !named {
-            session.id = gate
-                .scan(&RawText::new(format!("reported-{}", &sha256[..24])))
-                .0;
+            // A caller knows the turns it sent. A public checksum of what
+            // remains after scrubbing would tell it whether the gate acted.
+            // Use a store secret and a fixed-length content hash instead.
+            let mut input = self.store.scrub_placeholder_key()?.to_vec();
+            input.extend_from_slice(b"omnimem report id v2\0");
+            input.extend_from_slice(known.id().as_bytes());
+            input.push(0);
+            input.extend_from_slice(sha256.as_bytes());
+            let handle = format!("reported-{}", &sha256_hex(&input)[..32]);
+            session.id = gate.scan(&RawText::from(handle.as_str())).0;
+            if session.id.as_str() != handle {
+                return Err(invalid(
+                    "the scrub rules do not allow a generated report id",
+                ));
+            }
         }
         session.source.sha256.clone_from(&sha256);
-        // An agent names the session and the client itself, so what it
-        // reports may only ever replace what an agent reported: never a
-        // session read from the client's own log or uploaded by a person,
-        // and never one that is held.
-        if let Some(existing) = self
-            .store
-            .transcript_session_lookup(known.id(), session.id.as_str())?
-            && (existing.origin != Origin::AgentReported || existing.quarantined)
-        {
-            return Err(invalid(
-                "a session with that id is already recorded and isn't the agent's to replace; leave session_id out",
-            ));
-        }
         let shown_id = session.id.clone();
         let turns_read = session.turns.len();
         let mut out = LogImport::default();
@@ -796,10 +793,17 @@ impl Engine {
             Origin::AgentReported,
             false,
             &sha256,
+            legacy.as_deref(),
             &gate,
             &lexicon,
             &mut out,
-        )?;
+        )
+        .map_err(|error| match error {
+            crate::EngineError::Store(omnimem_store::StoreError::InvalidField(message)) => {
+                invalid(message)
+            }
+            other => other,
+        })?;
         // Counts, and nothing that says what the gate found: how much was
         // redacted would tell a caller whether a guess at a secret OmniMem
         // knows was right, and so would its own id handed back scrubbed.
@@ -1054,48 +1058,78 @@ impl Engine {
                 offset = source.byte_offset;
             }
         }
-        let bytes = read_range(&mut file, offset, size - offset).map_err(io)?;
-        let parsed = adapter
-            .parse(&Input {
-                name: shown,
-                bytes: &bytes,
-                offset,
-                head: &head,
-                settled,
-            })
-            .map_err(|e| e.to_string())?;
-        let consumed = usize::try_from(parsed.consumed)
-            .unwrap_or(bytes.len())
-            .min(bytes.len());
-        let chunk_sha256 = sha256_hex(&bytes[..consumed]);
+        let (parsed, read_to, sha256) = loop {
+            let bytes = read_range(&mut file, offset, size - offset).map_err(io)?;
+            out.bytes_read += bytes.len() as u64;
+            let parsed = adapter
+                .parse(&Input {
+                    name: shown,
+                    bytes: &bytes,
+                    offset,
+                    head: &head,
+                    settled,
+                })
+                .map_err(|e| e.to_string())?;
+            let consumed = parsed.consumed.min(bytes.len() as u64);
+            let read_to = offset + consumed;
+            let chunk = sha256_hex(&bytes[..consumed as usize]);
+            let Some(checkpoint) = known.as_ref().filter(|_| offset > 0) else {
+                break (parsed, read_to, chunk);
+            };
+            // Name this range independently of the row being updated. A
+            // crash after a session commit but before the file checkpoint
+            // must give exactly the same version on retry.
+            let prefix = &checkpoint.prefix_sha256;
+            let version =
+                sha256_hex(format!("append:{offset}:{read_to}:{prefix}:{chunk}").as_bytes());
+            // One file may contain several sessions. Check them all before
+            // applying any suffix: another copy or upload may have replaced
+            // one of them since this particular file was last read.
+            let mut continuous = true;
+            for raw in &parsed.sessions {
+                let id = gate.scan(&raw.id).0;
+                let row = self
+                    .store
+                    .transcript_session_lookup(client.id(), id.as_str())
+                    .map_err(store)?;
+                if !row.is_some_and(|row| {
+                    row.source_path == shown
+                        && matches!(row.origin, Origin::Disk | Origin::Hook)
+                        && row.byte_start == 0
+                        && (row.byte_end == offset
+                            || (row.byte_end == read_to && row.source_sha256 == version))
+                }) {
+                    continuous = false;
+                    break;
+                }
+            }
+            if continuous {
+                break (parsed, read_to, version);
+            }
+            offset = 0;
+        };
         out.files += 1;
-        out.bytes_read += bytes.len() as u64;
         out.skipped_lines += parsed.skipped;
         for mut raw in parsed.sessions {
             raw.source.path = shown.to_owned();
-            raw.source.sha256.clone_from(&chunk_sha256);
+            raw.source.sha256.clone_from(&sha256);
             raw.source.byte_start = offset;
-            raw.source.byte_end = offset + consumed as u64;
+            raw.source.byte_end = read_to;
             let (session, report) = scrub(raw, gate, 0, options.project);
             self.record_session(
                 session,
                 &report,
                 options.origin,
                 offset > 0,
-                &chunk_sha256,
+                &sha256,
+                None,
                 gate,
                 lexicon,
                 out,
             )
             .map_err(|e| format!("couldn't be recorded: {e}"))?;
         }
-        // Remember where to carry on from. A log that isn't append-only is
-        // read whole each time it changes.
-        let read_to = if adapter.append_only() {
-            offset + consumed as u64
-        } else {
-            size
-        };
+        // Advance the file only once every session and its signals committed.
         let window = window_hash(&mut file, read_to).map_err(io)?;
         let source = self
             .store
@@ -1173,6 +1207,7 @@ impl Engine {
                 options.origin,
                 false,
                 &sha256,
+                None,
                 gate,
                 lexicon,
                 out,
@@ -1254,9 +1289,15 @@ impl Engine {
             // The hook fired because the session ended.
             settled: true,
         };
+        // A job already queued also follows the person's current choices,
+        // including an OpenCode idle event with no individual log path.
+        if self.config.daydream != DaydreamMode::Hooks
+            || !self.log_source_allowed(client)
+            || !self.reads_after_sessions(client)?
+        {
+            return Ok(LogImport::default());
+        }
         match job["path"].as_str().filter(|p| !p.is_empty()) {
-            // Switched off since it was queued, or its folder was: not read.
-            Some(_) if !self.reads_after_sessions(client)? => Ok(LogImport::default()),
             Some(path) if self.under_a_folder_switched_off(client, Path::new(path))? => {
                 Ok(LogImport::default())
             }

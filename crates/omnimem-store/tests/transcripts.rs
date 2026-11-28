@@ -63,6 +63,7 @@ fn put(
             byte_end: 512,
             turn_count: 1,
             report: &report,
+            gate,
             retain: retain.map(|until| (&turns[..], until)),
             digest: &CleanText::from_static("[]"),
             append: false,
@@ -215,6 +216,40 @@ fn retained_turns_go_when_their_time_is_up() {
 }
 
 #[test]
+fn a_restore_uses_the_shorter_of_local_and_original_retention() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as f64;
+    let day = 86_400.0;
+    let row = |id: &str, imported_at: f64, until: f64| {
+        json!({
+            "client": "codex", "session_id": id, "origin": "disk",
+            "imported_at": imported_at, "retain_until": until,
+            "turns": [{"index": 0, "role": "user", "text":"a blue circle"}]
+        })
+    };
+    let section = json!({"sessions": [
+        row("local-shorter", now - day / 2.0, now + day * 30.0),
+        row("original-shorter", now, now + 1000.0),
+        row("locally-expired", now - day * 2.0, now + day),
+        row("originally-expired", now, now - 1.0),
+        row("future", now + day * 300.0, now + day * 301.0),
+    ]});
+    store.restore_daydream(&section, &gate, Some(1)).unwrap();
+    for row in store.dump_daydream().unwrap().unwrap()["sessions"]
+        .as_array()
+        .unwrap()
+    {
+        match row["session_id"].as_str().unwrap() {
+            "local-shorter" => assert_eq!(row["retain_until"], now + day / 2.0),
+            "original-shorter" => assert_eq!(row["retain_until"], now + 1000.0),
+            "future" => assert!(row["retain_until"].as_f64().unwrap() < now + 2.0 * day),
+            _ => assert!(row.get("turns").is_none() && row.get("retain_until").is_none()),
+        }
+    }
+}
+
+#[test]
 fn a_canary_never_reaches_the_store() {
     let store = Store::open_in_memory().unwrap();
     store.set_audit_level(AuditLevel::Full);
@@ -267,6 +302,7 @@ fn a_quarantined_session_waits_for_a_person() {
             byte_end: 10,
             turn_count: 1,
             report: &report,
+            gate: &gate,
             retain: None,
             digest: &CleanText::from_static("[]"),
             append: false,
@@ -288,6 +324,89 @@ fn a_quarantined_session_waits_for_a_person() {
         log.iter()
             .any(|r| r.action == "log_release" && r.key == "transcript:cursor:q1")
     );
+}
+
+fn review_gate() -> Scrubber {
+    Scrubber::builder()
+        .without_builtin()
+        .rules_toml(
+            "shapes",
+            "[[rules]]\nid = 'shape'\nregex = 'blue-square'\nblockAt = 1\n",
+        )
+        .quarantine_blocks(2)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn dropped_segments_accumulate_across_reads_since_the_last_release() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = review_gate();
+    let append = |i: u64, text: &str| {
+        let (_, report) = gate.scan(&RawText::from(text));
+        assert!(
+            !report.quarantined,
+            "each read alone is below the threshold"
+        );
+        let id = store
+            .transcript_session_put(&NewSession {
+                client: "codex",
+                session_id: &CleanText::from_static("shapes"),
+                client_version: &CleanText::default(),
+                models: &[],
+                project: &CleanText::default(),
+                origin: Origin::Disk,
+                started_at: None,
+                ended_at: None,
+                source_path: "shapes.jsonl",
+                source_sha256: &format!("sha{i}"),
+                byte_start: i,
+                byte_end: i + 1,
+                turn_count: 1,
+                report: &report,
+                gate: &gate,
+                retain: None,
+                digest: &CleanText::from_static("[]"),
+                append: i > 0,
+            })
+            .unwrap()
+            .id();
+        store.transcript_session(id).unwrap().unwrap()
+    };
+    assert!(!append(0, "blue-square").quarantined);
+    let held = append(1, "blue-square");
+    assert!(held.quarantined);
+    assert_eq!(held.findings["dropped_segments"], 2);
+    assert!(append(2, "circle").quarantined);
+    assert!(store.transcript_session_release(held.id).unwrap());
+    assert!(!append(3, "circle").quarantined);
+    assert!(!append(4, "blue-square").quarantined);
+    let held = append(5, "blue-square");
+    assert!(held.quarantined);
+    assert_eq!(held.findings["dropped_segments"], 4);
+}
+
+#[test]
+fn restore_applies_the_local_gate_to_historical_and_new_findings() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = review_gate();
+    let section = json!({"sessions": [{
+        "client": "codex", "session_id": "shapes", "origin": "disk",
+        "quarantined": false,
+        "findings": {"dropped_segments": 1, "drops_since_release": 0},
+        "signals": [{"detector": "tool_error", "signal_key": "shape", "excerpt": "blue-square"}]
+    }]});
+    store.restore_daydream(&section, &gate, None).unwrap();
+    let row = store
+        .transcript_session_lookup("codex", "shapes")
+        .unwrap()
+        .unwrap();
+    assert!(row.quarantined);
+    assert_eq!(row.findings["dropped_segments"], 2);
+    assert_eq!(row.findings["counts"]["shape"], 1);
+    assert!(store.daydream_signals().unwrap().is_empty());
+    assert!(store.transcript_session_release(row.id).unwrap());
+    assert_eq!(store.daydream_signals().unwrap().len(), 1);
 }
 
 #[test]
@@ -351,6 +470,11 @@ fn forgetting_a_daydreamed_memory_empties_the_excerpts_it_came_from() {
         ),
         ("origin", "daydream"),
         ("signal_key", "tool_error:bash:http_4xx"),
+        // An earlier suggestion, before each reference carried its key.
+        (
+            "source_refs",
+            r#"[{"client":"claude-code","session":"s1","turn":0}]"#,
+        ),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -372,6 +496,102 @@ fn forgetting_a_daydreamed_memory_empties_the_excerpts_it_came_from() {
             assert!(excerpt.is_empty(), "the forgotten memory's excerpt is gone");
             assert_eq!(signal.detail, json!({}));
         }
+    }
+}
+
+#[test]
+fn forgetting_follows_each_exact_signal_reference() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let mut refs = Vec::new();
+    for name in ["one", "two", "unrelated"] {
+        let id = put(&store, &gate, name, name, None).id();
+        let key = if name == "two" { "second" } else { "first" };
+        store
+            .daydream_signals_put(
+                id,
+                &[
+                    signal(&gate, key),
+                    signal(&gate, "same-turn"),
+                    NewSignal {
+                        turn_index: 1,
+                        ..signal(&gate, key)
+                    },
+                    NewSignal {
+                        detector: "recovery",
+                        ..signal(&gate, key)
+                    },
+                ],
+            )
+            .unwrap();
+        if name != "unrelated" {
+            refs.push(json!({"client":"claude-code", "session":name, "turn":0,
+                             "detector":"tool_error", "signal_key": key}));
+        }
+    }
+    let key = "mem:episodic:suggestion";
+    let mut fields = Fields::from([
+        ("content".to_owned(), "a repeated observation".to_owned()),
+        ("origin".to_owned(), "daydream".to_owned()),
+        ("signal_key".to_owned(), "first".to_owned()),
+    ]);
+    // A key alone cannot tell which session supplied the words.
+    store.upsert(key, &fields, None).unwrap();
+    store.delete(key).unwrap();
+    assert!(
+        store
+            .daydream_signals()
+            .unwrap()
+            .iter()
+            .all(|s| !s.detail.as_object().unwrap().is_empty())
+    );
+    fields.insert("source_refs".to_owned(), json!(refs).to_string());
+    store.upsert(key, &fields, None).unwrap();
+    store.delete(key).unwrap();
+    for s in store.daydream_signals().unwrap() {
+        let scrubbed = s.session_id != "unrelated"
+            && s.detector == "tool_error"
+            && s.turn_index == 0
+            && s.signal_key != "same-turn";
+        assert_eq!(gate.scan(&s.excerpt).0.is_empty(), scrubbed);
+        assert_eq!(s.detail == json!({}), scrubbed);
+    }
+}
+
+#[test]
+fn older_corrections_follow_the_referenced_turn_even_if_the_words_differ() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let id = put(&store, &gate, "shapes", "shapes", None).id();
+    let corrections: Vec<_> = ["first", "second", "first"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| NewSignal {
+            turn_index: i as u32,
+            detector: "user_correction",
+            ..signal(&gate, &format!("user_correction:{key}"))
+        })
+        .collect();
+    store.daydream_signals_put(id, &corrections).unwrap();
+    let key = "mem:preference:shapes";
+    let refs = json!([
+        {"client":"claude-code", "session":"shapes", "turn":0},
+        {"client":"claude-code", "session":"shapes", "turn":1}
+    ]);
+    store
+        .upsert(
+            key,
+            &Fields::from([
+                ("origin".into(), "daydream".into()),
+                ("signal_key".into(), "user_correction:first".into()),
+                ("source_refs".into(), refs.to_string()),
+            ]),
+            None,
+        )
+        .unwrap();
+    store.delete(key).unwrap();
+    for s in store.daydream_signals_of(id).unwrap() {
+        assert_eq!(gate.scan(&s.excerpt).0.is_empty(), s.turn_index < 2);
     }
 }
 
@@ -559,7 +779,7 @@ fn a_backup_cannot_switch_the_gate_off_or_bring_in_what_it_should_not() {
                         "tool_calls": [{"name": "Bash", "input_summary": "ls", "status": "ok; rm", "error_class": "x y"}]}]},
         ],
     });
-    let report = store.restore_daydream(&hostile, &gate).unwrap();
+    let report = store.restore_daydream(&hostile, &gate, Some(1)).unwrap();
     // The two rules that could be kept came in switched off, whatever the
     // file said; the over-long one didn't come in at all.
     assert_eq!(
@@ -659,7 +879,9 @@ fn a_backup_carries_the_tables_and_restores_them_once() {
 
     let other = Store::open_in_memory().unwrap();
     let other_gate = gate(&other);
-    let report = other.restore_daydream(&section, &other_gate).unwrap();
+    let report = other
+        .restore_daydream(&section, &other_gate, Some(1))
+        .unwrap();
     assert_eq!(
         (
             report.sessions,
@@ -685,7 +907,9 @@ fn a_backup_carries_the_tables_and_restores_them_once() {
     );
 
     // Again adds nothing.
-    let again = other.restore_daydream(&section, &other_gate).unwrap();
+    let again = other
+        .restore_daydream(&section, &other_gate, Some(1))
+        .unwrap();
     assert_eq!(
         (
             again.sessions,
@@ -697,7 +921,7 @@ fn a_backup_carries_the_tables_and_restores_them_once() {
     assert_eq!((again.sources, again.scrub_rules), (0, 0));
 
     // Onto the store it came from, the fingerprints are its own.
-    let home = store.restore_daydream(&section, &g).unwrap();
+    let home = store.restore_daydream(&section, &g, None).unwrap();
     assert_eq!(
         (
             home.sessions,
@@ -732,7 +956,7 @@ fn a_hand_edited_backup_goes_through_the_gate() {
             }],
         }],
     });
-    let report = store.restore_daydream(&section, &g).unwrap();
+    let report = store.restore_daydream(&section, &g, None).unwrap();
     assert_eq!((report.sessions, report.signals), (1, 1));
     let all = everything(&store);
     assert!(
@@ -740,5 +964,5 @@ fn a_hand_edited_backup_goes_through_the_gate() {
         "a secret in an edited backup reached the store"
     );
     assert!(all.contains("[redacted:github-token#"));
-    assert!(store.restore_daydream(&json!([]), &g).is_err());
+    assert!(store.restore_daydream(&json!([]), &g, None).is_err());
 }

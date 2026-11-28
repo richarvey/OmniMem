@@ -586,6 +586,117 @@ fn an_agent_cannot_replace_a_session_it_did_not_report_or_learn_what_was_redacte
 }
 
 #[test]
+fn a_stale_report_write_cannot_change_a_protected_row_or_its_signals() {
+    let e = engine();
+    let turns = [json!({"role":"user","text":"original report"})];
+    e.submit_session_log("claude-code", Some("s1"), None, None, &turns)
+        .unwrap();
+    let lookup = || {
+        e.store()
+            .transcript_session_lookup("claude-code", "s1")
+            .unwrap()
+            .unwrap()
+    };
+    let stale = lookup();
+    read(&e, "native.jsonl", &fixed("s1"), Origin::Disk);
+    let protected = lookup();
+    assert_eq!(protected.id, stale.id);
+    let gate = e.scrub_gate().unwrap();
+    let id = CleanText::from_static("s1");
+    let empty = CleanText::default();
+    let report = gate.session().finish();
+    let attempted = NewSession {
+        client: "claude-code",
+        session_id: &id,
+        client_version: &empty,
+        models: &[],
+        project: &empty,
+        origin: Origin::AgentReported,
+        started_at: None,
+        ended_at: None,
+        source_path: "",
+        source_sha256: &protected.source_sha256,
+        byte_start: 0,
+        byte_end: 0,
+        turn_count: 1,
+        report: &report,
+        gate: &gate,
+        retain: None,
+        digest: &CleanText::from_static("[]"),
+        append: false,
+    };
+    let count = e.store().daydream_signal_count().unwrap();
+    assert!(count > 0);
+    assert_eq!(
+        e.store()
+            .daydream_pending_signals(stale.id, |_| panic!(
+                "a queued redetection cannot overwrite a newer completed import"
+            ))
+            .unwrap(),
+        None
+    );
+    assert!(
+        e.store()
+            .transcript_session_put_detecting(&attempted, Some(&stale), None, |_| panic!(
+                "no detector should run for a refused report"
+            ))
+            .is_err()
+    );
+    assert_eq!(lookup(), protected);
+    assert_eq!(e.store().daydream_signal_count().unwrap(), count);
+}
+
+#[test]
+fn generated_report_ids_are_private_to_the_store_and_stable_on_retry() {
+    let turns = [json!({"role": "user", "text": "hello"})];
+    let e = engine();
+    let submit = |e: &Engine| {
+        e.submit_session_log("claude-ai", None, None, None, &turns)
+            .unwrap()
+    };
+    let first = submit(&e);
+    let again = submit(&e);
+    assert_eq!(again["status"], "already_recorded");
+    assert_eq!(again["session_id"], first["session_id"]);
+    assert_ne!(submit(&engine())["session_id"], first["session_id"]);
+    assert_eq!(e.store().transcript_session_count().unwrap(), 1);
+
+    // Recreate a report named by the old, unkeyed algorithm. An unnamed
+    // retry receives a usable opaque handle, while the old row and any
+    // source references to its original name remain valid.
+    let row = e.store().transcript_sessions(1, 0).unwrap().remove(0);
+    let legacy = format!("reported-{}", &row.source_sha256[..24]);
+    assert_ne!(first["session_id"], legacy);
+    let old = engine();
+    old.submit_session_log("claude-ai", Some(&legacy), None, None, &turns)
+        .unwrap();
+    let retry = submit(&old);
+    assert_eq!(retry["status"], "already_recorded");
+    assert_ne!(retry["session_id"], legacy);
+    assert_eq!(retry["session_id"], submit(&old)["session_id"]);
+    old.submit_session_log(
+        "claude-ai",
+        retry["session_id"].as_str(),
+        None,
+        None,
+        &[
+            turns[0].clone(),
+            json!({"role":"assistant","text":"hello again"}),
+        ],
+    )
+    .unwrap();
+    assert_eq!(old.store().transcript_session_count().unwrap(), 1);
+    assert_eq!(
+        old.store()
+            .transcript_session_lookup("claude-ai", &legacy)
+            .unwrap()
+            .unwrap()
+            .turn_count,
+        2
+    );
+}
+
+#[test]
 fn seen_in_two_clients_it_is_the_projects_and_not_one_clients() {
     let e = engine();
     read(&e, "a", &fixed("s1"), Origin::Disk);
