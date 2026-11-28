@@ -443,13 +443,18 @@ impl Engine {
         let refs: Vec<Value> = seen
             .signals
             .iter()
-            .map(|s| json!({"client": s.client, "session": s.session_id, "turn": s.turn_index}))
+            .map(|s| {
+                json!({
+                    "client": s.client, "session": s.session_id, "turn": s.turn_index,
+                    "detector": s.detector, "signal_key": s.signal_key,
+                })
+            })
             .collect();
         let mut fields = Fields::from([
             ("trust".to_owned(), CANDIDATE.to_owned()),
             ("origin".to_owned(), ORIGIN.to_owned()),
             ("source_refs".to_owned(), Value::Array(refs).to_string()),
-            // What a forget follows back to the signals' excerpts.
+            // Kept for readers of the earlier, single-key format.
             (
                 "signal_key".to_owned(),
                 seen.signals

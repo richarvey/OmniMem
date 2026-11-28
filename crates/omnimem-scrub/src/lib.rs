@@ -621,6 +621,11 @@ impl Scrubber {
         self.skipped
     }
 
+    /// Whether this many dropped segments since the last review require a hold.
+    pub fn should_quarantine(&self, dropped_segments: u64) -> bool {
+        self.quarantine_blocks > 0 && dropped_segments >= u64::from(self.quarantine_blocks)
+    }
+
     /// A session: segments scanned through it share a report and a
     /// quarantine count.
     pub fn session(&self) -> ScanSession<'_> {
@@ -939,8 +944,7 @@ impl ScanSession<'_> {
 
     fn drop_segment(&mut self, rule: &str) -> CleanText {
         self.report.dropped_segments += 1;
-        let limit = u64::from(self.scrubber.quarantine_blocks);
-        if limit > 0 && self.report.dropped_segments >= limit {
+        if self.scrubber.should_quarantine(self.report.dropped_segments) {
             self.report.quarantined = true;
         }
         CleanText(format!("[redacted:{rule}:segment]"))

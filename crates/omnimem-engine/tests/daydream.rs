@@ -247,10 +247,18 @@ fn a_failure_seen_once_waits_and_seen_twice_is_suggested() {
     assert_eq!(tags, ["daydream", "experience", "client:claude-code"]);
     let refs: Vec<Value> = serde_json::from_str(&row["source_refs"]).unwrap();
     assert_eq!(refs.len(), 2);
-    assert_eq!(
-        refs[0],
-        json!({"client": "claude-code", "session": "s1", "turn": 1})
-    );
+    let signals = e.store().daydream_signals().unwrap();
+    for (source, session) in refs.iter().zip(["s1", "s2"]) {
+        let recovery = signals
+            .iter()
+            .find(|s| s.session_id == session && s.detector == "recovery")
+            .unwrap();
+        assert_eq!(
+            source,
+            &json!({"client": "claude-code", "session": session, "turn": 1,
+                    "detector": "recovery", "signal_key": recovery.signal_key})
+        );
+    }
     assert_eq!(e.daydream_waiting().unwrap(), 1);
 
     // Nothing of the planted credential, anywhere a suggestion went.
@@ -605,6 +613,7 @@ fn seen_in_two_clients_it_is_the_projects_and_not_one_clients() {
             byte_end: 1,
             turn_count: 4,
             report: &report,
+            gate: &gate,
             retain: None,
             digest: &CleanText::from_static("[]"),
             append: false,

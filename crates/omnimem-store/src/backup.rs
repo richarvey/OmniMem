@@ -368,7 +368,10 @@ impl Store {
                             merged.extend(fields.clone());
                             let (now, offered) = (trust_of(current), trust_of(&merged));
                             if raises_trust(now, offered) {
-                                for name in ["trust", "trust_prior", "retired_at"] {
+                                // The old trust may have been implicit in
+                                // enriched_from, which this merge can change.
+                                fields.insert("trust".to_owned(), now.to_owned());
+                                for name in ["trust_prior", "retired_at"] {
                                     fields.insert(
                                         name.to_owned(),
                                         current.get(name).cloned().unwrap_or_default(),
@@ -491,17 +494,19 @@ impl Store {
             }
             {
                 let mut conn = self.conn();
-                let tx = conn.transaction()?;
+                let tx =
+                    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let previous = crate::store::vector_generation(&tx)?;
+                let mut namespaces = Vec::with_capacity(batch.len());
                 for ((key, _), vector) in batch.iter().zip(&vectors) {
+                    namespaces.push(memory_namespace(key)?);
                     write_vector(&tx, key, vector)?;
                 }
-                // Connection then matrix, held together across the commit,
-                // as every writer in the store does.
-                let mut index = self.vectors_write();
-                tx.commit()?;
-                for ((key, _), vector) in batch.iter().zip(&vectors) {
-                    index.insert(memory_namespace(key)?, key, vector);
-                }
+                self.commit_vectors(tx, previous, |index| {
+                    for (((key, _), vector), ns) in batch.iter().zip(&vectors).zip(namespaces) {
+                        index.insert(ns, key, vector);
+                    }
+                })?;
             }
             done += batch.len();
             progress(done, total);

@@ -360,6 +360,14 @@ fn a_restore_never_raises_trust() {
             ],
         ),
         (
+            "mem:knowledge:implicit",
+            vec![
+                ("content", "a second fact"),
+                ("enriched_from", "mem:episodic:source"),
+                ("updated_at", "100.0"),
+            ],
+        ),
+        (
             "mem:episodic:disp",
             vec![
                 ("content", "disputed"),
@@ -390,6 +398,9 @@ fn a_restore_never_raises_trust() {
         "data": {
             // Each newer than the store's, each offering a higher trust.
             "mem:knowledge:cand": {"content": "a fact, edited", "enriched_from": "mem:episodic:src", "trust": "accepted", "updated_at": "200.0"},
+            // Candidate was implicit. Clearing the extraction source would
+            // make its implicit trust accepted without ever spelling it.
+            "mem:knowledge:implicit": {"enriched_from": "", "updated_at": "200.0"},
             "mem:episodic:disp": {"content": "disputed", "trust": "accepted", "updated_at": "200.0"},
             "mem:episodic:rej": {"content": "wrong", "trust": "candidate", "retired_at": "", "updated_at": "200.0"},
             // A lower trust is applied.
@@ -404,6 +415,7 @@ fn a_restore_never_raises_trust() {
     let report = store.restore_backup(&backup, None, &mut |_, _| {}).unwrap();
     let trust = |key: &str| omnimem_store::trust_of(&store.get(key).unwrap().unwrap()).to_owned();
     assert_eq!(trust("mem:knowledge:cand"), "candidate");
+    assert_eq!(trust("mem:knowledge:implicit"), "candidate");
     assert_eq!(trust("mem:episodic:disp"), "disputed");
     assert_eq!(trust("mem:episodic:rej"), "rejected");
     assert_eq!(
@@ -417,7 +429,7 @@ fn a_restore_never_raises_trust() {
     );
     assert_eq!(trust("mem:knowledge:newfact"), "candidate");
     assert_eq!(trust("mem:episodic:newnote"), "accepted");
-    assert_eq!((report.trust_kept, report.trust_capped), (3, 1));
+    assert_eq!((report.trust_kept, report.trust_capped), (4, 1));
     // The rest of a refused row still lands.
     assert_eq!(
         store.get("mem:knowledge:cand").unwrap().unwrap()["content"],
@@ -432,7 +444,7 @@ fn a_restore_never_raises_trust() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     let disp = rows.iter().find(|r| r.key == "mem:episodic:disp").unwrap();
     assert_eq!(
         (disp.to["trust"].as_str(), disp.to["trust_offered"].as_str()),

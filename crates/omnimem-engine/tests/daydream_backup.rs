@@ -7,7 +7,7 @@ use std::sync::Arc;
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::{Engine, EngineConfig};
 use omnimem_scrub::{CleanText, RawText};
-use omnimem_store::{NewSession, Origin, Store};
+use omnimem_store::{NewSession, Origin, Store, StoredTurn};
 use serde_json::{Value, json};
 
 struct Flat;
@@ -82,7 +82,17 @@ fn a_backup_carries_the_session_log_index_once_there_is_one() {
             byte_end: 1,
             turn_count: 3,
             report: &report,
-            retain: None,
+            gate: &gate,
+            retain: Some((
+                &[StoredTurn {
+                    index: 0,
+                    role: "user".into(),
+                    ts: None,
+                    text: CleanText::from_static("a blue circle"),
+                    tool_calls: vec![],
+                }],
+                f64::MAX,
+            )),
             digest: &CleanText::from_static("[]"),
             append: false,
         })
@@ -96,6 +106,24 @@ fn a_backup_carries_the_session_log_index_once_there_is_one() {
     let restored = fresh.restore_from_file("after.json", false).unwrap();
     assert_eq!(restored["daydream"]["sessions"], 1);
     assert_eq!(fresh.store().transcript_session_count().unwrap(), 1);
+    let session = fresh
+        .store()
+        .transcript_session_lookup("claude-code", "session-one")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !session.retained,
+        "the destination's default retention keeps no words"
+    );
+    assert!(
+        !fresh
+            .store()
+            .dump_daydream()
+            .unwrap()
+            .unwrap()
+            .to_string()
+            .contains("a blue circle")
+    );
     let again = fresh.restore_from_file("after.json", false).unwrap();
     assert_eq!(again["daydream"]["sessions"], 0);
     assert_eq!(again["daydream"]["sessions_already_present"], 1);

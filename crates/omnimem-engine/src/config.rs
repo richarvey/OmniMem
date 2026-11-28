@@ -382,7 +382,7 @@ pub fn parse_transcript_retention(raw: &str) -> Option<Option<u32>> {
 }
 
 /// What isn't a value keeps nothing, which is the safe way to be wrong.
-fn transcript_retention() -> Option<u32> {
+pub fn transcript_retention_from_env() -> Option<u32> {
     let raw = text("TRANSCRIPT_RETENTION")?;
     parse_transcript_retention(&raw).unwrap_or_else(|| {
         warn!("TRANSCRIPT_RETENTION={raw:?} is not none or scrubbed:<days>; keeping no turn text");
@@ -500,7 +500,7 @@ impl EngineConfig {
             daydream_llm: text("DAYDREAM_LLM").is_some_and(|v| {
                 matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")
             }),
-            transcript_retention_days: transcript_retention(),
+            transcript_retention_days: transcript_retention_from_env(),
             daydream: daydream_mode(d.daydream),
             daydream_sources: text("DAYDREAM_SOURCES").map(|raw| {
                 raw.split(',')

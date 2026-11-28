@@ -69,7 +69,7 @@ pub use audit_log::{change_summary, parse_when};
 pub use compiler::{ProposalCheck, SkillReview};
 pub use config::{
     DaydreamMode, EngineConfig, EnrichmentTrust, GraveyardScope, HumanApproval,
-    audit_level_from_env, parse_transcript_retention,
+    audit_level_from_env, parse_transcript_retention, transcript_retention_from_env,
 };
 pub use dedup::DuplicateMatch;
 pub use error::EngineError;
