@@ -981,12 +981,15 @@ async fn the_store_is_backed_up_and_restored_and_reports_its_health() {
         "{name}"
     );
     let listed = s.ok("list_backups", json!({})).await;
-    let files: Vec<&str> = listed["backups"]
+    // Both were written within the same moment, so which comes first is
+    // down to the file system's clock.
+    let mut files: Vec<&str> = listed["backups"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|b| b["filename"].as_str())
         .collect();
+    files.sort_unstable();
     assert_eq!(files, ["before.json", name]);
 
     s.ok("forget", json!({"key_or_query": key, "confirm": true}))
