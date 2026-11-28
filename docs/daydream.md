@@ -21,7 +21,7 @@ By default OmniMem keeps **no text from a session log**. It keeps an index of wh
 
 The digest is what lets OmniMem notice that the same command failed three times, or that a file was put back the way it was, without holding on to the conversation.
 
-If you'd rather keep the scrubbed turns for a while, so they can be read again when a rule or a detector improves, set `TRANSCRIPT_RETENTION=scrubbed:30` (any number of days). They are dropped when the time is up.
+If you'd rather keep the scrubbed turns for a while, so they can be read again when a rule or a detector improves, set `TRANSCRIPT_RETENTION=scrubbed:30` (any number of days). They are dropped when the time is up. Restoring a backup honours the destination's setting: `none` drops the turns, and a shorter local retention period shortens their deadline. A restore never extends it.
 
 ## Reading logs in
 
@@ -211,4 +211,3 @@ A database is always opened read-only, and nothing is written to it or beside it
 
 - Reading a claude.ai or Le Chat account export. Each needs a real export to build from
 - The Kiro IDE's own chat history, which has no published format yet
-
