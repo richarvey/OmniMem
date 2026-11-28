@@ -57,6 +57,26 @@ const WORKER_POLL: Duration = Duration::from_secs(1);
 
 static JSON_OBJECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]+\}").expect("valid"));
 
+// The exact source snapshot used to build a fact. Recall counters and other
+// unrelated writes must not invalidate a model reply.
+const EXTRACTION_FIELDS: &[&str] = &[
+    "content",
+    "state",
+    "trust",
+    "retired_at",
+    "valid_from",
+    "valid_to",
+    "created_at",
+    "event_date",
+    "doc_id",
+    "chunk_index",
+    "project",
+    "tags",
+    "licence",
+    "licence_note",
+    "provenance",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedFact {
     pub text: String,
@@ -73,28 +93,23 @@ pub struct ExtractedFact {
 /// and `valid_to` where the text gave them, else its source's `valid_from`;
 /// and its source's end of validity and retirement where it has no end of
 /// its own, marked as the source's so they clear when the source's do.
-fn fact_interval(fact: &ExtractedFact, source: Option<&Fields>, source_key: &str) -> Fields {
+fn fact_interval(fact: &ExtractedFact, source: &Fields, source_key: &str) -> Fields {
     use crate::validity::{RETIRED_AT, VALID_FROM, VALID_TO};
     let mut fields = Fields::new();
     let from = fact
         .valid_from
-        .or_else(|| source.and_then(|s| omnimem_store::time_of(s, VALID_FROM)));
+        .or_else(|| omnimem_store::time_of(source, VALID_FROM));
     if let Some(from) = from {
         fields.insert(VALID_FROM.to_owned(), py_float(from));
     }
     if let Some(to) = fact.valid_to {
         fields.insert(VALID_TO.to_owned(), py_float(to));
     }
-    let Some(source) = source else {
-        return fields;
-    };
     let mark = |fields: &mut Fields, name: &str| {
-        if !source_key.is_empty() {
-            fields.insert(
-                crate::validity::inherited_marker(name),
-                source_key.to_owned(),
-            );
-        }
+        fields.insert(
+            crate::validity::inherited_marker(name),
+            source_key.to_owned(),
+        );
     };
     if fact.valid_to.is_none()
         && let Some(to) = omnimem_store::valid_to_of(source)
@@ -184,8 +199,10 @@ fn inherited_classification(declared: Option<&Value>, source: Option<&Fields>) -
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    for (name, value) in source.into_iter().flatten() {
-        merged.insert(name.clone(), value.clone().into());
+    for name in ["licence", "licence_note", "provenance"] {
+        if let Some(value) = source.and_then(|fields| fields.get(name)) {
+            merged.insert(name.to_owned(), value.clone().into());
+        }
     }
     let pick = |name: &str, default: &str| {
         merged
@@ -477,87 +494,86 @@ impl Engine {
         info!("enrichment worker stopped");
     }
 
+    /// Reconstruct the prompt from the surviving chunks, never from text in
+    /// an old queue entry. The original first chunk need not still exist.
+    fn enrichment_sources(&self, payload: &Value) -> Result<Vec<(String, Fields)>> {
+        let key = payload["key"].as_str().unwrap_or("");
+        let Ok(parsed) = key.parse::<MemoryKey>() else {
+            return Ok(Vec::new());
+        };
+        let doc_id = payload["doc_id"].as_str().filter(|s| !s.is_empty());
+        let keys = if payload.get("batch_mode").is_some_and(py_truthy)
+            && let Some(doc_id) = doc_id
+        {
+            self.store
+                .document_keys(parsed.namespace().as_str(), &[doc_id])?
+        } else {
+            vec![key.to_owned()]
+        };
+        let rows = self.store.get_fields_multi(&keys, EXTRACTION_FIELDS)?;
+        let mut sources: Vec<_> = keys
+            .into_iter()
+            .zip(rows)
+            .filter_map(|(key, row)| {
+                let row = row?;
+                let active = row.get("state").is_none_or(|state| state == "active");
+                let retired = matches!(omnimem_store::trust_of(&row), "rejected" | "superseded")
+                    || omnimem_store::retired_at_of(&row).is_some();
+                let belongs = doc_id.is_none_or(|id| row.get("doc_id").is_some_and(|d| d == id));
+                (active
+                    && !retired
+                    && belongs
+                    && row.get("content").is_some_and(|c| !c.trim().is_empty()))
+                .then_some((key, row))
+            })
+            .collect();
+        sources.sort_by_key(|(_, f)| f.get("chunk_index").and_then(|i| i.parse::<usize>().ok()));
+        Ok(sources)
+    }
+
     /// Extract facts from a stored memory (or a batch of chunks) and write
     /// them as linked memories in `knowledge` or `preference`.
     fn enrich(&self, payload: &Value) -> Result<()> {
-        let truthy_text = |name: &str| payload.get(name).filter(|v| py_truthy(v)).map(py_str);
-        let key = payload
-            .get("key")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let project = truthy_text("project");
-        let tags = payload
-            .get("tags")
-            .filter(|t| py_truthy(t))
-            .cloned()
-            .unwrap_or(json!([]));
-        let declared = payload.get("classification").filter(|c| !c.is_null());
-        let mut source_event_date = truthy_text("event_date");
-        let mut source_created_at = truthy_text("created_at");
-        // The source's validity and retirement, which its facts take (#27).
-        let mut source_interval: Option<Fields> = None;
-
-        let batch_content = payload
-            .get("batch_mode")
-            .is_some_and(py_truthy)
-            .then(|| truthy_text("batch_content"))
-            .flatten();
-        let (facts, classification) = if let Some(content) = batch_content {
-            let mut classification = Fields::new();
-            if !key.is_empty() {
-                let source = self
-                    .store
-                    .get_fields_multi(
-                        std::slice::from_ref(&key),
-                        &[
-                            "event_date",
-                            "created_at",
-                            "licence",
-                            "licence_note",
-                            "provenance",
-                            "valid_from",
-                            "valid_to",
-                            "retired_at",
-                            "trust",
-                            "updated_at",
-                        ],
-                    )?
-                    .pop()
-                    .flatten()
-                    .unwrap_or_default();
-                classification = inherited_classification(declared, Some(&source));
-                source_interval = Some(source.clone());
-                if source_created_at.is_none() {
-                    let own = |name: &str| source.get(name).filter(|v| !v.is_empty()).cloned();
-                    source_event_date = source_event_date.or_else(|| own("event_date"));
-                    source_created_at = own("created_at");
-                }
-            }
-            (self.extract_facts(&content), classification)
-        } else {
-            let Some(data) = self.store.get(&key).ok().flatten() else {
-                debug!(key, "enrichment: key no longer exists, skipping");
-                return Ok(());
-            };
-            let Some(content) = data.get("content").filter(|c| !c.is_empty()) else {
-                return Ok(());
-            };
-            let own = |name: &str| data.get(name).filter(|v| !v.is_empty()).cloned();
-            source_event_date = own("event_date").or(source_event_date);
-            source_created_at = own("created_at").or(source_created_at);
-            let classification = inherited_classification(declared, Some(&data));
-            source_interval = Some(data.clone());
-            (self.extract_facts(content), classification)
+        let sources = self.enrichment_sources(payload)?;
+        let Some((key, source)) = sources.first() else {
+            return Ok(());
         };
+        let content = sources
+            .iter()
+            .map(|(_, s)| s["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let facts = self.extract_facts(&content);
         if facts.is_empty() {
             return Ok(());
         }
 
+        let truthy_text = |name: &str| payload.get(name).filter(|v| py_truthy(v)).map(py_str);
+        let inherited = |name: &str| {
+            source
+                .get(name)
+                .cloned()
+                .or_else(|| truthy_text(name))
+                .filter(|v| !v.is_empty())
+        };
+        let project = inherited("project");
+        let source_created_at = inherited("created_at");
+        let source_event_date = inherited("event_date");
+        let classification = inherited_classification(payload.get("classification"), Some(source));
+        let tags = source.get("tags").cloned().unwrap_or_else(|| {
+            py_json(
+                payload
+                    .get("tags")
+                    .filter(|v| py_truthy(v))
+                    .unwrap_or(&json!([])),
+            )
+        });
         let now = now_str();
-        let source_doc_id = truthy_text("doc_id").unwrap_or_else(|| key.clone());
+        let source_doc_id = inherited("doc_id").unwrap_or_else(|| key.clone());
         let (mut stored, mut preferences, mut duplicates) = (0, 0, 0);
-        for fact in &facts {
+        let texts: Vec<_> = facts.iter().map(|f| f.text.as_str()).collect();
+        let vectors = self.embed_many(&texts)?;
+        for (fact, vector) in facts.iter().zip(&vectors) {
             // Facts supplement the verbatim memory and live outside its
             // namespace, so they can't crowd it out of recall (#20).
             let namespace = if fact.kind == "preference" {
@@ -565,9 +581,8 @@ impl Engine {
             } else {
                 Namespace::Knowledge
             };
-            let vector = self.embed(&fact.text)?;
             if self
-                .check_duplicate(namespace, &vector, project.as_deref())?
+                .check_duplicate(namespace, vector, project.as_deref())?
                 .is_some()
             {
                 duplicates += 1;
@@ -580,7 +595,7 @@ impl Engine {
                 ("experience_weight".to_owned(), "1.0".to_owned()),
                 ("created_at".to_owned(), now.clone()),
                 ("updated_at".to_owned(), now.clone()),
-                ("tags".to_owned(), py_json(&tags)),
+                ("tags".to_owned(), tags.clone()),
                 ("source_doc_id".to_owned(), source_doc_id.clone()),
                 ("enriched_from".to_owned(), key.clone()),
             ]);
@@ -607,7 +622,7 @@ impl Engine {
             if let Some(event_date) = event_date {
                 fields.insert("event_date".to_owned(), event_date);
             }
-            fields.extend(fact_interval(fact, source_interval.as_ref(), &key));
+            fields.extend(fact_interval(fact, source, key));
             if namespace == Namespace::Preference {
                 let scope = if project.is_some() {
                     "project"
@@ -615,11 +630,23 @@ impl Engine {
                     "global"
                 };
                 fields.insert("scope".to_owned(), scope.to_owned());
-                preferences += 1;
             }
             let fact_key = MemoryKey::generate(namespace).to_string();
             let _audit = audit_op(Op::new("extract_fact"));
-            self.store.upsert(&fact_key, &fields, Some(&vector))?;
+            if !self.store.upsert_if_sources_match(
+                &fact_key,
+                &fields,
+                Some(vector),
+                &sources,
+                EXTRACTION_FIELDS,
+            )? {
+                // The reply can contain material from any chunk. If one
+                // changed in flight none of the remaining facts is safe.
+                break;
+            }
+            if namespace == Namespace::Preference {
+                preferences += 1;
+            }
             stored += 1;
         }
         info!(

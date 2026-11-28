@@ -217,6 +217,11 @@ fn serve_until_shutdown(
         let listener = TcpListener::bind(&addr)
             .await
             .with_context(|| format!("could not bind {addr}"))?;
+        tokio::spawn(purge_expired_kv(
+            engine.store().clone(),
+            shutdown.clone(),
+            Duration::from_mins(1),
+        ));
         let mcp_url = local_mcp_url(listener.local_addr()?, config.tls.is_on());
         let count: Counter = {
             let engine = engine.clone();
@@ -234,6 +239,28 @@ fn serve_until_shutdown(
         error!("the enrichment worker panicked");
     }
     served
+}
+
+/// Run on both service entry points, including a headless server that never
+/// receives a briefing. One batch at start and one per tick; a backlog must
+/// not monopolise the store or cause a burst of catch-up work.
+async fn purge_expired_kv(store: Arc<Store>, shutdown: CancellationToken, every: Duration) {
+    let mut ticks = tokio::time::interval(every);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => return,
+            _ = ticks.tick() => {
+                let store = store.clone();
+                match tokio::task::spawn_blocking(move || store.purge_expired_batch(1024)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!(error = %e, "could not purge expired KV rows"),
+                    Err(e) => tracing::warn!(error = %e, "KV expiry task failed"),
+                }
+            }
+        }
+    }
 }
 
 /// How often the running services count the memories again.
@@ -306,6 +333,39 @@ async fn wait_for_shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn kv_expiry_repeats_on_an_idle_service_without_briefings() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(purge_expired_kv(
+            store.clone(),
+            stop.clone(),
+            Duration::from_millis(10),
+        ));
+        for round in 0..2 {
+            // DEL counts a physically present key, even if it has expired.
+            // Use a different probe on each attempt, so deleting the probe
+            // ourselves cannot satisfy the assertion on the next attempt.
+            let probes: Vec<_> = (0..100)
+                .map(|i| format!("log:recall:{round}:{i}"))
+                .collect();
+            for key in &probes {
+                store.string_set(key, "", Some(Duration::ZERO)).unwrap();
+            }
+            let mut purged = false;
+            for key in &probes {
+                if !store.kv_delete(key).unwrap() {
+                    purged = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(purged, "sweep {round} did not reclaim the expired rows");
+        }
+        stop.cancel();
+        task.await.unwrap();
+    }
 
     #[test]
     fn local_urls_reach_wildcard_binds_through_loopback() {

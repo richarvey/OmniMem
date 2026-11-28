@@ -15,23 +15,24 @@ impl Store {
     /// Rebuild every namespace's matrix. Returns (vectors before, vectors
     /// after) per namespace.
     pub fn reload_vectors(&self) -> Result<BTreeMap<Namespace, (usize, usize)>> {
-        let before: BTreeMap<Namespace, usize> = Namespace::ALL
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let generation = crate::store::vector_generation(&tx)?;
+        let fresh = VectorIndex::load(&tx, self.dimension())?;
+        let mut index = self.vectors_write();
+        // An ordinary count would first refresh a lazy or stale matrix.
+        let before = if self.vectors_are_current(generation) {
+            &*index
+        } else {
+            &fresh
+        };
+        let counts = Namespace::ALL
             .iter()
-            .map(|ns| (*ns, self.vector_count(*ns)))
+            .map(|ns| (*ns, (before.len(*ns), fresh.len(*ns))))
             .collect();
-        {
-            // The connection stays held until the swap, so no write commits
-            // between reading the table and replacing the matrix.
-            let conn = self.conn();
-            let index = VectorIndex::load(&conn, self.dimension())?;
-            let version = crate::store::data_version(&conn)?;
-            *self.vectors_write() = index;
-            self.mark_loaded(version);
-        }
-        Ok(Namespace::ALL
-            .iter()
-            .map(|ns| (*ns, (before[ns], self.vector_count(*ns))))
-            .collect())
+        *index = fresh;
+        self.mark_loaded(generation);
+        Ok(counts)
     }
 }
 

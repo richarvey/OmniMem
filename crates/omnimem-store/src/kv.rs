@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use serde_json::Value;
 
 use crate::store::{Fields, IN_CHUNK, placeholders, validate_key};
@@ -67,8 +67,9 @@ fn load(conn: &Connection, key: &str) -> Result<Option<Entry>> {
 }
 
 fn delete_expired(conn: &Connection, key: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM kv WHERE key = ?1")?;
-    stmt.execute(params![key])?;
+    // Another connection may have renewed the key since we read it.
+    let mut stmt = conn.prepare_cached("DELETE FROM kv WHERE key = ?1 AND expires_at <= ?2")?;
+    stmt.execute(params![key, now()])?;
     Ok(())
 }
 
@@ -260,6 +261,90 @@ impl Store {
     pub fn hash_set_expiring(&self, key: &str, fields: &Fields, ttl: Duration) -> Result<()> {
         validate_key(key)?;
         hash_merge_expiring(&self.conn(), key, fields, Some(now() + ttl.as_secs_f64()))
+    }
+
+    /// Count this briefing and, when due, claim the project's maintenance
+    /// pass. The counter and lease move in one writer transaction across
+    /// processes. Briefings during a pass count towards the next one.
+    pub fn claim_maintenance(&self, project: &str, interval: i64) -> Result<Option<String>> {
+        if interval <= 0 {
+            return Ok(None);
+        }
+        let key = format!("meta:maintenance:{project}");
+        let lease = format!("meta:maintenance_claim:{project}");
+        validate_key(&key)?;
+        validate_key(&lease)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = load(&tx, &key)?;
+        let (mut fields, expiry) = if let Some(entry) = current {
+            expect(&key, &entry, Kind::Hash)?;
+            (hash_from(&entry.value), entry.expires_at)
+        } else {
+            (Fields::new(), None)
+        };
+        let count = fields
+            .get("briefing_count")
+            .map_or(Ok(0_i64), |value| value.trim().parse())
+            .map_err(|_| StoreError::NotAnInteger {
+                key: key.clone(),
+                field: "briefing_count".to_owned(),
+            })?
+            .saturating_add(1);
+        let claim = if count >= interval && load(&tx, &lease)?.is_none() {
+            // A crashed process cannot block the project forever. A string
+            // lease, unlike the maintenance report hash, never travels in a backup.
+            let token = ulid::Ulid::generate().to_string();
+            save(
+                &tx,
+                &lease,
+                Kind::String,
+                &Value::from(token.as_str()),
+                Some(now() + 3600.0),
+            )?;
+            Some(token)
+        } else {
+            None
+        };
+        let next = if claim.is_some() { 0 } else { count };
+        fields.insert("briefing_count".to_owned(), next.to_string());
+        save(
+            &tx,
+            &key,
+            Kind::Hash,
+            &serde_json::to_value(fields).unwrap_or_default(),
+            expiry,
+        )?;
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    /// Publish a completed report without overwriting later briefings, or a
+    /// newer worker's report if this one's lease expired and was reclaimed.
+    pub fn finish_maintenance(
+        &self,
+        project: &str,
+        token: &str,
+        ran_at: &str,
+        summary: &str,
+    ) -> Result<()> {
+        let key = format!("meta:maintenance:{project}");
+        let lease = format!("meta:maintenance_claim:{project}");
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let owned = tx.execute(
+            "DELETE FROM kv WHERE key = ?1 AND kind = 'string' AND value = ?2",
+            params![lease, Value::from(token).to_string()],
+        )?;
+        if owned > 0 {
+            let fields = Fields::from([
+                ("last_maintenance_at".to_owned(), ran_at.to_owned()),
+                ("last_maintenance_summary".to_owned(), summary.to_owned()),
+            ]);
+            hash_merge(&tx, &key, &fields)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// HINCRBY: add `by` to an integer field, creating it at zero.
@@ -488,6 +573,17 @@ impl Store {
             params![now()],
         )?)
     }
+
+    /// Reclaim at most `limit` expired rows, oldest first, using `kv_expires`.
+    /// A single bounded transaction leaves room for concurrent service work.
+    pub fn purge_expired_batch(&self, limit: usize) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM kv WHERE rowid IN (
+                 SELECT rowid FROM kv WHERE expires_at <= ?1 ORDER BY expires_at LIMIT ?2
+             )",
+            params![now(), i64::try_from(limit).unwrap_or(i64::MAX)],
+        )?)
+    }
 }
 
 #[cfg(test)]
@@ -599,6 +695,81 @@ mod tests {
                 .unwrap()
                 .contains(&"meta:gone".to_owned())
         );
+    }
+
+    #[test]
+    fn a_sweep_physically_deletes_only_its_batch_of_expired_rows() {
+        let store = Store::open_in_memory().unwrap();
+        for key in ["meta:a", "meta:b", "meta:c"] {
+            store
+                .string_set(key, "expired", Some(Duration::ZERO))
+                .unwrap();
+        }
+        store
+            .string_set("meta:live", "x", Some(Duration::from_hours(1)))
+            .unwrap();
+        store.string_set("meta:permanent", "x", None).unwrap();
+        let physical = || {
+            store
+                .conn()
+                .query_row("SELECT count(*) FROM kv", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(physical(), 5);
+        assert_eq!(store.purge_expired_batch(2).unwrap(), 2);
+        assert_eq!(physical(), 3);
+        assert_eq!(store.purge_expired_batch(2).unwrap(), 1);
+        assert_eq!(store.purge_expired_batch(2).unwrap(), 0);
+        assert_eq!(
+            store.scan_prefix("meta:").unwrap(),
+            ["meta:live", "meta:permanent"]
+        );
+    }
+
+    #[test]
+    fn concurrent_briefings_claim_once_and_preserve_the_next_interval() {
+        let path =
+            std::env::temp_dir().join(format!("omnimem-claim-{}.db", ulid::Ulid::generate()));
+        let first = Store::open(&path).unwrap();
+        let second = Store::open(&path).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let run = |store: &Store| {
+            start.wait();
+            store.claim_maintenance("a", 1).unwrap()
+        };
+        let claim = std::thread::scope(|scope| {
+            let other = scope.spawn(|| run(&second));
+            let a = run(&first);
+            let b = other.join().unwrap();
+            assert_ne!(a.is_some(), b.is_some());
+            a.or(b).unwrap()
+        });
+        assert!(second.claim_maintenance("b", 1).unwrap().is_some());
+        first.finish_maintenance("a", &claim, "1", "{}").unwrap();
+        assert_eq!(
+            first.hash_get_all("meta:maintenance:a").unwrap().unwrap()["briefing_count"],
+            "1"
+        );
+        let expired = second.claim_maintenance("a", 2).unwrap().unwrap();
+        second
+            .expire("meta:maintenance_claim:a", Duration::ZERO)
+            .unwrap();
+        let successor = first.claim_maintenance("a", 1).unwrap().unwrap();
+        second.finish_maintenance("a", &expired, "2", "{}").unwrap();
+        assert_eq!(
+            first.hash_get_all("meta:maintenance:a").unwrap().unwrap()["last_maintenance_at"],
+            "1"
+        );
+        assert!(first.claim_maintenance("a", 1).unwrap().is_none());
+        first
+            .finish_maintenance("a", &successor, "3", "{}")
+            .unwrap();
+        assert_eq!(
+            second.hash_get_all("meta:maintenance:a").unwrap().unwrap()["last_maintenance_at"],
+            "3"
+        );
+        drop((first, second));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

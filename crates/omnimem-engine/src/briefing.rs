@@ -325,28 +325,27 @@ impl Engine {
             && side_effects
             && self.config.auto_maintenance_interval > 0
         {
-            let meta_key = format!("meta:maintenance:{p}");
-            match self.store.hash_incr(&meta_key, "briefing_count", 1) {
-                Ok(count) if count >= self.config.auto_maintenance_interval => {
+            match self
+                .store
+                .claim_maintenance(p, self.config.auto_maintenance_interval)
+            {
+                Ok(Some(claim)) => {
                     let report = self.run_maintenance(p);
                     let summary = json!({
                         "duplicates_archived": report["duplicates_archived"].as_array().map_or(0, Vec::len),
                         "contradictions_found": report["contradictions_found"].as_array().map_or(0, Vec::len),
                     });
-                    let fields = omnimem_store::Fields::from([
-                        ("briefing_count".to_owned(), "0".to_owned()),
-                        (
-                            "last_maintenance_at".to_owned(),
-                            report["ran_at"].as_str().unwrap_or("").to_owned(),
-                        ),
-                        ("last_maintenance_summary".to_owned(), py_json(&summary)),
-                    ]);
-                    if let Err(e) = self.store.hash_set(&meta_key, &fields) {
+                    if let Err(e) = self.store.finish_maintenance(
+                        p,
+                        &claim,
+                        report["ran_at"].as_str().unwrap_or(""),
+                        &py_json(&summary),
+                    ) {
                         error!(project = p, error = %e, "could not record maintenance");
                     }
                     result.insert("auto_maintenance".into(), report);
                 }
-                Ok(_) => {}
+                Ok(None) => {}
                 Err(e) => error!(project = p, error = %e, "auto-maintenance failed"),
             }
         }

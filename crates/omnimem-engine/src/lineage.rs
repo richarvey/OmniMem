@@ -1,7 +1,10 @@
 //! Classifying memories and cascading to their derived facts
 //! (`memory/lineage.py`, `tools/licence.py`, `tools/provenance.py`).
 
-use omnimem_store::{Fields, Op, op as audit_op};
+use std::collections::{BTreeSet, HashSet};
+
+use omnimem_core::Namespace;
+use omnimem_store::{Fields, MemoryFilter, Op, op as audit_op};
 use serde_json::{Map, Value, json};
 use tracing::info;
 
@@ -53,6 +56,31 @@ fn partition_keys(
 }
 
 impl Engine {
+    /// The source's facts with the fields a cascade needs. Check the link
+    /// on the projected row too, in case another process has changed it
+    /// since the index lookup.
+    pub(crate) fn derived_facts(
+        &self,
+        source: &str,
+        fields: &[&str],
+    ) -> Result<Vec<(String, Fields)>> {
+        let keys = self.store.derived_keys(&[source])?;
+        let mut projection = vec!["enriched_from", "source_doc_id"];
+        projection.extend_from_slice(fields);
+        let rows = self.store.get_fields_multi(&keys, &projection)?;
+        Ok(keys
+            .into_iter()
+            .zip(rows)
+            .filter_map(|(key, row)| {
+                let row = row?;
+                let linked = ["enriched_from", "source_doc_id"]
+                    .iter()
+                    .any(|field| row.get(*field).is_some_and(|v| v == source));
+                (key != source && linked).then_some((key, row))
+            })
+            .collect())
+    }
+
     /// Write `fields` onto `keys`, their document siblings and every fact
     /// derived from them. Never touches `updated_at`.
     pub(crate) fn stamp_lineage(&self, keys: &[String], fields: &Fields) -> Result<Stamped> {
@@ -61,15 +89,18 @@ impl Engine {
             .get_fields_multi(keys, &["created_at", "state", "doc_id"])?;
         let mut found: Vec<String> = Vec::new();
         let mut not_found = Vec::new();
-        let mut doc_ids: Vec<(String, String)> = Vec::new();
+        // Preserve the first-seen namespace order in the tool's reply.
+        let mut documents: Vec<(&str, BTreeSet<&str>)> = Vec::new();
         for (key, row) in keys.iter().zip(&rows) {
             match row {
                 Some(r) => {
                     found.push(key.clone());
                     if let Some(doc) = r.get("doc_id").filter(|d| !d.is_empty()) {
-                        let ns = key.split(':').nth(1).unwrap_or("").to_owned();
-                        if !doc_ids.contains(&(ns.clone(), doc.clone())) {
-                            doc_ids.push((ns, doc.clone()));
+                        let ns = key.split(':').nth(1).unwrap_or("");
+                        if let Some((_, ids)) = documents.iter_mut().find(|(name, _)| *name == ns) {
+                            ids.insert(doc);
+                        } else {
+                            documents.push((ns, BTreeSet::from([doc.as_str()])));
                         }
                     }
                 }
@@ -83,42 +114,27 @@ impl Engine {
                 not_found,
             });
         }
-        let mut namespaces: Vec<&str> = doc_ids.iter().map(|(ns, _)| ns.as_str()).collect();
-        namespaces.dedup();
-        for ns in namespaces {
-            let sibling_keys = self.store.scan_prefix(&format!("mem:{ns}:"))?;
-            let sibling_rows = self.store.get_fields_multi(&sibling_keys, &["doc_id"])?;
-            for (k, r) in sibling_keys.into_iter().zip(sibling_rows) {
-                let Some(doc) = r.and_then(|r| r.get("doc_id").cloned()) else {
-                    continue;
-                };
-                if doc_ids.iter().any(|(n, d)| n == ns && *d == doc) && !found.contains(&k) {
-                    found.push(k);
-                }
-            }
+        let requested: HashSet<_> = keys.iter().map(String::as_str).collect();
+        for (ns, ids) in &documents {
+            let ids: Vec<_> = ids.iter().copied().collect();
+            found.extend(
+                self.store
+                    .document_keys(ns, &ids)?
+                    .into_iter()
+                    .filter(|key| !requested.contains(key.as_str())),
+            );
         }
-        let mut sources: Vec<String> = found.clone();
-        sources.extend(doc_ids.iter().map(|(_, d)| d.clone()));
-
-        let mut cascaded = Vec::new();
-        if found.iter().any(|k| !k.starts_with("mem:knowledge:")) {
-            for ns in ["knowledge", "preference"] {
-                let fact_keys = self.store.scan_prefix(&format!("mem:{ns}:"))?;
-                let fact_rows = self
-                    .store
-                    .get_fields_multi(&fact_keys, &["enriched_from", "source_doc_id"])?;
-                for (k, r) in fact_keys.into_iter().zip(fact_rows) {
-                    let Some(r) = r else { continue };
-                    if sources.contains(&k) {
-                        continue;
-                    }
-                    let points_at = |field: &str| r.get(field).is_some_and(|v| sources.contains(v));
-                    if points_at("enriched_from") || points_at("source_doc_id") {
-                        cascaded.push(k);
-                    }
-                }
-            }
-        }
+        let cascaded: Vec<_> = if found.iter().any(|k| !k.starts_with("mem:knowledge:")) {
+            let mut sources: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+            sources.extend(documents.into_iter().flat_map(|(_, ids)| ids));
+            self.store
+                .derived_keys(&sources.iter().copied().collect::<Vec<_>>())?
+                .into_iter()
+                .filter(|key| !sources.contains(key.as_str()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let all: Vec<String> = found.iter().chain(&cascaded).cloned().collect();
         let action = if fields.contains_key("licence") {
             "set_licence"
@@ -161,18 +177,15 @@ impl Engine {
         ]);
 
         if let Some(feed) = feed_name {
-            let all = self.store.scan_prefix("mem:knowledge:")?;
-            let rows = self.store.get_fields_multi(&all, &["feed_name"])?;
-            let targets: Vec<String> = all
+            let filter = MemoryFilter {
+                feed_names: vec![feed.to_owned()],
+                ..MemoryFilter::default()
+            };
+            let targets: Vec<_> = self
+                .store
+                .list_memories(Namespace::Knowledge, &filter, &["feed_name"])?
                 .into_iter()
-                .zip(rows)
-                .filter(|(_, r)| {
-                    r.as_ref()
-                        .and_then(|r| r.get("feed_name"))
-                        .map(String::as_str)
-                        == Some(feed)
-                })
-                .map(|(k, _)| k)
+                .map(|(key, _)| key)
                 .collect();
             if targets.is_empty() {
                 return Ok(

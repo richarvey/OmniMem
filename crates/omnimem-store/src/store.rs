@@ -1,6 +1,6 @@
 //! Memory records: the operations the 6.x `ValkeyStore` offered, over SQLite.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
@@ -9,7 +9,9 @@ use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use omnimem_core::classification::DEFAULT_CLASSIFICATION;
 use omnimem_core::{Namespace, VECTOR_DIM, content_hash};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 
 use crate::audit::Recorder;
 use crate::vectors::{VectorIndex, to_bytes};
@@ -205,6 +207,8 @@ pub struct MemoryFilter {
     /// Allowed `feed_name` values. An empty name matches records with no
     /// feed, as the engine's `unwrap_or_default` comparison does.
     pub feed_names: Vec<String>,
+    /// Exact extraction source, matched on the sparse lineage index.
+    pub enriched_from: Option<String>,
     /// At least one of these fields must be present (any value, even empty).
     pub present_any: Vec<String>,
     /// `created_at` at or after this instant. The check is a superset of the
@@ -240,8 +244,7 @@ pub fn discovery_text(name: &str, description: &str, domain: &str) -> String {
     format!("{name}. {description} Domain: {domain}.")
 }
 
-/// `seen_version` before a lazy store has loaded its matrix. SQLite's
-/// `data_version` counts up from 1, so it never reports this.
+/// A lazy store has not read even generation zero yet.
 const NOT_LOADED: i64 = i64::MIN;
 
 pub struct Store {
@@ -249,10 +252,8 @@ pub struct Store {
     pub(crate) vectors: RwLock<VectorIndex>,
     pub(crate) origin_id: String,
     dim: usize,
-    /// `PRAGMA data_version` when the matrix was last loaded. It moves when
-    /// another connection commits (an `omnimem import` while the server
-    /// runs, say), never for this one's own writes.
-    seen_version: AtomicI64,
+    /// The committed vector generation reflected in the matrix.
+    seen_generation: AtomicI64,
     /// `AUDIT_LOG`, as `AuditLevel::to_u8`; see `audit.rs`.
     pub(crate) audit_level: AtomicU8,
 }
@@ -267,8 +268,7 @@ impl Store {
     /// read in on the first search instead. For short-lived processes that
     /// mostly never search: a Claude Code hook runs once per tool call, and
     /// loading every vector (about 75 MB at 50,000 memories) would be most of
-    /// its cost. Writes before that first search are safe: they go into the
-    /// empty matrix, which the load then replaces with what the table holds.
+    /// its cost. Writes before that first search only need to update the table.
     pub fn open_lazy(path: impl AsRef<Path>) -> Result<Self> {
         Self::init(Self::connect(path.as_ref())?, VECTOR_DIM, false)
     }
@@ -293,7 +293,7 @@ impl Store {
         Self::init(Connection::open_in_memory()?, dim, true)
     }
 
-    fn init(conn: Connection, dim: usize, preload: bool) -> Result<Self> {
+    fn init(mut conn: Connection, dim: usize, preload: bool) -> Result<Self> {
         // rusqlite keeps 16 prepared statements by default; the store
         // prepares more than that on its hot paths, so some were being
         // parsed again each time.
@@ -306,8 +306,10 @@ impl Store {
         let origin_id = schema::origin_id(&conn)?;
         // A lazy store starts with an empty matrix and a version no database
         // reports, so the first `sync_external_writes` loads it.
-        let (vectors, version) = if preload {
-            (VectorIndex::load(&conn, dim)?, data_version(&conn)?)
+        let (vectors, generation) = if preload {
+            let tx = conn.transaction()?;
+            let generation = vector_generation(&tx)?;
+            (VectorIndex::load(&tx, dim)?, generation)
         } else {
             (VectorIndex::new(dim), NOT_LOADED)
         };
@@ -316,41 +318,50 @@ impl Store {
             vectors: RwLock::new(vectors),
             origin_id,
             dim,
-            seen_version: AtomicI64::new(version),
+            seen_generation: AtomicI64::new(generation),
             audit_level: AtomicU8::new(0),
         })
     }
 
-    /// Reload the vector matrix if another connection has committed since
-    /// it was loaded, so memories another process wrote (an import while the
-    /// server runs) can be found without a restart. One cheap pragma when
-    /// nothing changed. Failures are logged and the old matrix kept.
-    fn sync_external_writes(&self) {
-        let conn = self.conn();
-        let result = data_version(&conn).and_then(|version| {
-            if version == self.seen_version.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let fresh = VectorIndex::load(&conn, self.dim)?;
-            let mut vectors = self.vectors_write();
-            let before = vectors.total();
-            *vectors = fresh;
-            self.seen_version.store(version, Ordering::Release);
-            tracing::info!(
-                before,
-                after = vectors.total(),
-                "another process changed the database; vectors reloaded"
-            );
-            Ok(())
-        });
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "could not check the database for outside changes");
+    /// Read the generation and its rows in the caller's SQLite snapshot.
+    fn sync_external_writes(&self, tx: &Transaction<'_>) -> Result<()> {
+        let generation = vector_generation(tx)?;
+        if !self.vectors_are_current(generation) {
+            let fresh = VectorIndex::load(tx, self.dim)?;
+            tracing::debug!(generation, rows = fresh.total(), "reloaded vectors");
+            *self.vectors_write() = fresh;
+            self.mark_loaded(generation);
         }
+        Ok(())
     }
 
-    /// Record that the matrix now matches the database at `version`.
-    pub(crate) fn mark_loaded(&self, version: i64) {
-        self.seen_version.store(version, Ordering::Release);
+    pub(crate) fn mark_loaded(&self, generation: i64) {
+        self.seen_generation.store(generation, Ordering::Release);
+    }
+
+    pub(crate) fn vectors_are_current(&self, generation: i64) -> bool {
+        self.seen_generation.load(Ordering::Acquire) == generation
+    }
+
+    /// Apply a writer's own delta only if the matrix had the complete
+    /// preceding generation. Otherwise the next reader loads the whole
+    /// committed snapshot, including changes made by the other writer.
+    pub(crate) fn commit_vectors(
+        &self,
+        tx: Transaction<'_>,
+        previous: i64,
+        apply: impl FnOnce(&mut VectorIndex),
+    ) -> Result<()> {
+        if !self.vectors_are_current(previous) {
+            tx.commit()?;
+            return Ok(());
+        }
+        let generation = vector_generation(&tx)?;
+        let mut index = self.vectors_write();
+        tx.commit()?;
+        apply(&mut index);
+        self.mark_loaded(generation);
+        Ok(())
     }
 
     pub fn dimension(&self) -> usize {
@@ -384,7 +395,7 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn check_dim(&self, vector: &[f32]) -> Result<()> {
+    pub(crate) fn check_dim(&self, vector: &[f32]) -> Result<()> {
         if vector.len() == self.dim {
             Ok(())
         } else {
@@ -400,26 +411,46 @@ impl Store {
     /// Merge fields into a memory (creating it) and, when given, set its
     /// vector. Fields not mentioned are kept, as HSET did.
     pub fn upsert(&self, key: &str, fields: &Fields, vector: Option<&[f32]>) -> Result<()> {
+        self.upsert_if_sources_match(key, fields, vector, &[], &[])
+            .map(|_| ())
+    }
+
+    /// As `upsert`, but only while every source still exists with the same
+    /// projected fields the caller read. A mismatch writes neither the
+    /// memory, its audit entry nor its vector.
+    pub fn upsert_if_sources_match(
+        &self,
+        key: &str,
+        fields: &Fields,
+        vector: Option<&[f32]>,
+        sources: &[(String, Fields)],
+        projection: &[&str],
+    ) -> Result<bool> {
         let namespace = memory_namespace(key)?;
         if let Some(v) = vector {
             self.check_dim(v)?;
         }
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (source_key, snapshot) in sources {
+            let Some(live) = load_fields(&tx, source_key)? else {
+                return Ok(false);
+            };
+            if projection.iter().any(|&f| live.get(f) != snapshot.get(f)) {
+                return Ok(false);
+            }
+        }
         let mut audit = self.recorder();
         merge_audited(&tx, &mut audit, key, namespace, fields, &self.origin_id)?;
         audit.finish(&tx)?;
         if let Some(v) = vector {
+            let previous = vector_generation(&tx)?;
             write_vector(&tx, key, v)?;
+            self.commit_vectors(tx, previous, |index| index.insert(namespace, key, v))?;
+        } else {
+            tx.commit()?;
         }
-        // The matrix lock is taken before the commit so no delete can slip
-        // between the row landing and the matrix learning of it.
-        let mut index = self.vectors_write();
-        tx.commit()?;
-        if let Some(v) = vector {
-            index.insert(namespace, key, v);
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// Set a memory's vector without touching its fields. The memory must exist.
@@ -427,14 +458,13 @@ impl Store {
         let namespace = memory_namespace(key)?;
         self.check_dim(vector)?;
         let mut conn = self.conn();
-        if load_fields(&conn, key)?.is_none() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if load_fields(&tx, key)?.is_none() {
             return Ok(false);
         }
-        let tx = conn.transaction()?;
+        let previous = vector_generation(&tx)?;
         write_vector(&tx, key, vector)?;
-        let mut index = self.vectors_write();
-        tx.commit()?;
-        index.insert(namespace, key, vector);
+        self.commit_vectors(tx, previous, |index| index.insert(namespace, key, vector))?;
         Ok(true)
     }
 
@@ -464,26 +494,27 @@ impl Store {
     /// non-memory hashes are each fetched in one `IN (...)` query per
     /// chunk, under one lock, instead of a round trip per key.
     pub fn get_multi(&self, keys: &[String]) -> Result<Vec<Option<Fields>>> {
+        Self::get_multi_on(&self.conn(), keys)
+    }
+
+    fn get_multi_on(conn: &Connection, keys: &[String]) -> Result<Vec<Option<Fields>>> {
         let mut found: HashMap<String, Fields> = HashMap::new();
-        {
-            let conn = self.conn();
-            let (memory_keys, other_keys) = split_keys(keys);
-            for chunk in memory_keys.chunks(IN_CHUNK) {
-                let sql = format!(
-                    "SELECT key, fields FROM memories WHERE key IN ({})",
-                    placeholders(chunk.len())
-                );
-                let mut stmt = conn.prepare(&sql)?;
-                let mut rows = stmt.query(params_from_iter(chunk))?;
-                while let Some(row) = rows.next()? {
-                    let key: String = row.get(0)?;
-                    let raw: String = row.get(1)?;
-                    let fields = parse_fields(&key, &raw)?;
-                    found.insert(key, fields);
-                }
+        let (memory_keys, other_keys) = split_keys(keys);
+        for chunk in memory_keys.chunks(IN_CHUNK) {
+            let sql = format!(
+                "SELECT key, fields FROM memories WHERE key IN ({})",
+                placeholders(chunk.len())
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(chunk))?;
+            while let Some(row) = rows.next()? {
+                let key: String = row.get(0)?;
+                let raw: String = row.get(1)?;
+                let fields = parse_fields(&key, &raw)?;
+                found.insert(key, fields);
             }
-            crate::kv::load_hashes(&conn, &other_keys, &mut found)?;
         }
+        crate::kv::load_hashes(conn, &other_keys, &mut found)?;
         Ok(align(keys, found))
     }
 
@@ -568,8 +599,16 @@ impl Store {
             sql.push_str(", json_extract(fields, ?)");
             args.push(SqlValue::Text(path));
         }
-        sql.push_str(" FROM memories WHERE namespace = ?");
+        sql.push_str(" FROM memories");
+        if filter.enriched_from.is_some() {
+            sql.push_str(" INDEXED BY memories_enriched_from");
+        }
+        sql.push_str(" WHERE namespace = ?");
         args.push(SqlValue::Text(namespace.as_str().to_owned()));
+        if let Some(source) = &filter.enriched_from {
+            sql.push_str(" AND json_extract(fields, '$.enriched_from') = ?");
+            args.push(SqlValue::Text(source.clone()));
+        }
 
         if let Some(prefix) = &filter.key_prefix {
             sql.push_str(" AND key >= ? AND key < ?");
@@ -741,8 +780,9 @@ impl Store {
             validate_key(key)?;
         }
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (memory_keys, other_keys) = split_keys(keys);
+        let previous = vector_generation(&tx)?;
         let mut removed_memories: Vec<String> = Vec::new();
         let mut audit = self.recorder();
         scrub_recall_log(&tx, &memory_keys)?;
@@ -791,14 +831,58 @@ impl Store {
             );
             deleted += tx.execute(&sql, params_from_iter(chunk))?;
         }
-        let mut index = self.vectors_write();
-        tx.commit()?;
-        for key in &removed_memories {
-            if let Ok(ns) = memory_namespace(key) {
-                index.remove(ns, key);
+        self.commit_vectors(tx, previous, |index| {
+            for key in &removed_memories {
+                if let Ok(ns) = memory_namespace(key) {
+                    index.remove(ns, key);
+                }
+            }
+        })?;
+        Ok(deleted)
+    }
+
+    /// Sibling chunks in a namespace, in key order.
+    pub fn document_keys(&self, namespace: &str, doc_ids: &[&str]) -> Result<Vec<String>> {
+        self.lineage_keys(&[namespace], &["doc_id"], doc_ids)
+    }
+
+    /// Knowledge and preference keys whose source is one of these memory
+    /// keys or document ids. A fact matching both fields is returned once.
+    pub fn derived_keys(&self, sources: &[&str]) -> Result<Vec<String>> {
+        self.lineage_keys(
+            &["knowledge", "preference"],
+            &["enriched_from", "source_doc_id"],
+            sources,
+        )
+    }
+
+    fn lineage_keys(
+        &self,
+        namespaces: &[&str],
+        fields: &[&str],
+        values: &[&str],
+    ) -> Result<Vec<String>> {
+        let mut found = BTreeSet::new();
+        let conn = self.conn();
+        // Each arm is an equality lookup in its own sparse expression index;
+        // many document ids (e.g. an entire feed) fit in bounded IN queries.
+        for chunk in values.chunks(IN_CHUNK) {
+            for field in fields {
+                let sql = format!(
+                    "SELECT key FROM memories INDEXED BY memories_{field}
+                     WHERE json_extract(fields, '$.{field}') IN ({}) AND namespace IN ({})",
+                    placeholders(chunk.len()),
+                    placeholders(namespaces.len())
+                );
+                let mut stmt = conn.prepare_cached(&sql)?;
+                let args = chunk.iter().chain(namespaces);
+                let keys = stmt.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?;
+                for key in keys {
+                    found.insert(key?);
+                }
             }
         }
-        Ok(deleted)
+        Ok(found.into_iter().collect())
     }
 
     /// The memory keys under `prefix` that carry contradiction links, in key
@@ -862,9 +946,10 @@ impl Store {
 
     /// The total across namespaces, for the desktop status line.
     pub fn total_records(&self) -> Result<usize> {
-        Ok(self
+        let n: i64 = self
             .conn()
-            .query_row("SELECT count(*) FROM memories", [], |row| row.get(0))?)
+            .query_row("SELECT count(*) FROM memories", [], |row| row.get(0))?;
+        Ok(n as usize)
     }
 
     /// Record counts for every namespace, zero where there are none.
@@ -1099,20 +1184,7 @@ impl Store {
     /// round of the connection for a whole feed's entries rather than a full
     /// record read for each.
     pub fn existing_keys(&self, keys: &[String]) -> Result<HashSet<String>> {
-        let conn = self.conn();
-        let mut found = HashSet::new();
-        for chunk in keys.chunks(IN_CHUNK) {
-            let sql = format!(
-                "SELECT key FROM memories WHERE key IN ({})",
-                placeholders(chunk.len())
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(chunk), |r| r.get::<_, String>(0))?;
-            for key in rows {
-                found.insert(key?);
-            }
-        }
-        Ok(found)
+        existing_keys(&self.conn(), keys)
     }
 
     /// Each memory's content length in characters, by key, counted by
@@ -1137,17 +1209,30 @@ impl Store {
 
     /// How many memories in a namespace have a vector.
     pub fn vector_count(&self, namespace: Namespace) -> usize {
-        self.sync_external_writes();
+        self.refresh_vectors();
         self.vectors_read().len(namespace)
     }
 
     /// Stored vectors, aligned with `keys`.
     pub fn get_vectors_multi(&self, keys: &[String]) -> Vec<Option<Vec<f32>>> {
-        self.sync_external_writes();
+        self.refresh_vectors();
         let index = self.vectors_read();
         keys.iter()
             .map(|k| memory_namespace(k).ok().and_then(|ns| index.get(ns, k)))
             .collect()
+    }
+
+    /// These infallible, matrix-only reads keep the last good snapshot if
+    /// the database cannot be read. Search itself propagates that error.
+    fn refresh_vectors(&self) {
+        let mut conn = self.conn();
+        let result = conn
+            .transaction()
+            .map_err(StoreError::from)
+            .and_then(|tx| self.sync_external_writes(&tx));
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "could not check the vector generation");
+        }
     }
 
     /// Keys of live (not deleted) memories in `namespaces` whose content
@@ -1164,7 +1249,6 @@ impl Store {
         if needle.is_empty() || namespaces.is_empty() {
             return Ok(Vec::new());
         }
-        self.sync_external_writes();
         let conn = self.conn();
         let sql = format!(
             "SELECT key FROM memories
@@ -1200,18 +1284,22 @@ impl Store {
         return_fields: Option<&[&str]>,
     ) -> Result<Vec<SearchHit>> {
         self.check_dim(vector)?;
-        self.sync_external_writes();
+        // Ranking, filter membership and the fields returned must all be
+        // from one commit, even if another process is importing meanwhile.
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        self.sync_external_writes(&tx)?;
         let top_k = top_k.clamp(1, 100);
         let allowed = if filter.is_empty() {
             None
         } else {
-            Some(self.filtered_keys(namespace, filter)?)
+            Some(Self::filtered_keys(&tx, namespace, filter)?)
         };
         let ranked = self
             .vectors_read()
             .search(namespace, vector, top_k, allowed.as_ref());
         let keys: Vec<String> = ranked.iter().map(|(k, _)| k.clone()).collect();
-        let rows = self.get_multi(&keys)?;
+        let rows = Self::get_multi_on(&tx, &keys)?;
         Ok(ranked
             .into_iter()
             .zip(rows)
@@ -1231,25 +1319,33 @@ impl Store {
     }
 
     fn filtered_keys(
-        &self,
+        conn: &Connection,
         namespace: Namespace,
         filter: &SearchFilter,
     ) -> Result<HashSet<String>> {
-        let mut sql = String::from("SELECT key FROM memories WHERE namespace = ?");
-        let mut args: Vec<SqlValue> = vec![SqlValue::Text(namespace.as_str().to_owned())];
+        let ns = SqlValue::Text(namespace.as_str().to_owned());
+        let mut args = vec![ns.clone()];
+        let mut sql = if filter.projects.is_empty() {
+            String::from("SELECT key FROM memories WHERE namespace = ?")
+        } else {
+            // A single OR on the project columns can walk the whole namespace
+            // before the matrix sees its small allowed set. Seek each project
+            // index and apply the other conditions only to the matching keys.
+            let marks = placeholders(filter.projects.len());
+            args.extend(filter.projects.iter().cloned().map(SqlValue::Text));
+            args.push(ns);
+            args.extend(filter.projects.iter().cloned().map(SqlValue::Text));
+            format!(
+                "SELECT key FROM memories WHERE key IN (
+                     SELECT key FROM memories WHERE namespace = ? AND project IN ({marks})
+                     UNION ALL
+                     SELECT key FROM memories WHERE namespace = ? AND project_name IN ({marks})
+                 )"
+            )
+        };
         push_state_filter(&mut sql, &mut args, &filter.states);
         push_trust_filter(&mut sql, &mut args, &filter.trusts);
         push_time_filter(&mut sql, &mut args, filter.valid_at, filter.known_at);
-        if !filter.projects.is_empty() {
-            let marks = placeholders(filter.projects.len());
-            let _ = write!(
-                sql,
-                " AND (project IN ({marks}) OR project_name IN ({marks}))"
-            );
-            args.extend(filter.projects.iter().cloned().map(SqlValue::Text));
-            args.extend(filter.projects.iter().cloned().map(SqlValue::Text));
-        }
-        let conn = self.conn();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?;
         rows.collect::<std::result::Result<HashSet<_>, _>>()
@@ -1423,6 +1519,22 @@ pub(crate) fn load_fields(conn: &Connection, key: &str) -> Result<Option<Fields>
     raw.map(|raw| parse_fields(key, &raw)).transpose()
 }
 
+pub(crate) fn existing_keys(conn: &Connection, keys: &[String]) -> Result<HashSet<String>> {
+    let mut found = HashSet::new();
+    for chunk in keys.chunks(IN_CHUNK) {
+        let sql = format!(
+            "SELECT key FROM memories WHERE key IN ({})",
+            placeholders(chunk.len())
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(chunk), |r| r.get::<_, String>(0))?;
+        for key in rows {
+            found.insert(key?);
+        }
+    }
+    Ok(found)
+}
+
 /// Merge `updates` into a memory, creating it if needed, and keep the v7
 /// identity fields right: a new memory gets this store's `origin_id`,
 /// `epoch` 1 and the default classification, and any write of `content`
@@ -1528,8 +1640,14 @@ pub(crate) fn write_vector(conn: &Connection, key: &str, vector: &[f32]) -> Resu
     Ok(())
 }
 
-pub(crate) fn data_version(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("PRAGMA data_version", [], |row| row.get(0))?)
+pub(crate) fn vector_generation(conn: &Connection) -> Result<i64> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT CAST(value AS INTEGER) FROM store_meta WHERE name = 'vector_generation'",
+    )?;
+    Ok(stmt
+        .query_row([], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0))
 }
 
 /// A forget takes the recall log with it: every `log:recall:*` entry whose
@@ -1695,6 +1813,68 @@ mod tests {
             plan.iter().any(|p| p.contains("memories_linked")),
             "{plan:?}"
         );
+    }
+
+    #[test]
+    fn indexed_lineage_looks_up_both_links_once_across_batches() {
+        let store = Store::open_in_memory_with_dim(2).unwrap();
+        let set = |key, name, value| store.set_field(key, name, value).unwrap();
+        set("mem:knowledge:fact", "enriched_from", "source");
+        set("mem:knowledge:fact", "source_doc_id", "doc");
+        set("mem:preference:derived", "source_doc_id", "doc");
+        set("mem:knowledge:unrelated", "enriched_from", "other");
+        set("mem:episodic:sibling", "doc_id", "doc");
+        set("mem:project:unrelated", "doc_id", "doc");
+        set("mem:project:unrelated", "enriched_from", "source");
+        let mut sources = vec!["source"; IN_CHUNK];
+        sources.push("doc");
+        assert_eq!(
+            store.derived_keys(&sources).unwrap(),
+            ["mem:knowledge:fact", "mem:preference:derived"]
+        );
+        assert_eq!(
+            store.document_keys("episodic", &["doc"]).unwrap(),
+            ["mem:episodic:sibling"]
+        );
+    }
+
+    #[test]
+    fn only_vector_changes_advance_the_generation_even_for_older_writers() {
+        let store = Store::open_in_memory_with_dim(2).unwrap();
+        let generation = || vector_generation(&store.conn()).unwrap();
+        let key = "mem:episodic:g";
+        store.set_field(key, "content", "first").unwrap();
+        store.string_set("meta:metrics", "1", None).unwrap();
+        assert_eq!(generation(), 0);
+        store.set_vector(key, &[1.0, 0.0]).unwrap();
+        let inserted = generation();
+        assert!(inserted > 0);
+        store.set_vector(key, &[1.0, 0.0]).unwrap();
+        assert_eq!(generation(), inserted);
+        store.set_field(key, "state", "archived").unwrap();
+        assert_eq!(generation(), inserted);
+        // SQL writes outside the Store API still run the triggers, including
+        // foreign-key deletion. Rolled-back updates do not invalidate anything.
+        {
+            let mut conn = store.conn();
+            let tx = conn.transaction().unwrap();
+            write_vector(&tx, key, &[0.0, 1.0]).unwrap();
+            assert!(vector_generation(&tx).unwrap() > inserted);
+        }
+        assert_eq!(generation(), inserted);
+        write_vector(&store.conn(), key, &[0.0, 1.0]).unwrap();
+        let changed = generation();
+        assert!(changed > inserted);
+        assert_eq!(
+            store.get_vectors_multi(&[key.to_owned()]),
+            [Some(vec![0.0, 1.0])]
+        );
+        store
+            .conn()
+            .execute("DELETE FROM memories WHERE key = ?1", [key])
+            .unwrap();
+        assert!(generation() > changed);
+        assert_eq!(store.vector_count(Namespace::Episodic), 0);
     }
 
     #[test]

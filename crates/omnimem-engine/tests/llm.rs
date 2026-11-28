@@ -55,6 +55,7 @@ impl TextEmbedder for Words {
 struct Scripted {
     replies: Mutex<VecDeque<Result<String, String>>>,
     calls: Mutex<Vec<(String, String, u32)>>,
+    before_reply: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Scripted {
@@ -78,6 +79,9 @@ impl LanguageModel for Scripted {
             .lock()
             .unwrap()
             .push((model.to_owned(), prompt.to_owned(), max_tokens));
+        if let Some(action) = self.before_reply.lock().unwrap().take() {
+            action();
+        }
         match self.replies.lock().unwrap().pop_front() {
             Some(Ok(text)) => Ok(text),
             Some(Err(message)) => Err(message.into()),
@@ -272,6 +276,171 @@ fn batch_enrichment_links_facts_to_the_document() {
     assert_eq!(facts[0]["enriched_from"], doc["keys"][0]);
     assert_eq!(facts[0]["licence"], "own");
     assert!(!facts[0].contains_key("project"));
+}
+
+#[test]
+fn document_jobs_read_only_the_remaining_stored_chunks_in_order() {
+    for legacy in [false, true] {
+        let model = Arc::new(Scripted::default());
+        let e = engine_with(
+            EngineConfig {
+                enrichment_batch_mode: true,
+                ..EngineConfig::default()
+            },
+            Some(model.clone()),
+        );
+        e.remember(
+            "repeated",
+            None,
+            None,
+            "episodic",
+            true,
+            Some("raw"),
+            None,
+            None,
+        )
+        .unwrap();
+        let doc = e
+            .remember_document(
+                "first\n\narchived\n\nrepeated\n\nthird\n\nfourth",
+                "paragraphs",
+                None,
+                None,
+                "episodic",
+                None,
+                Some("full"),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(doc["duplicates_skipped"], 1);
+        let keys: Vec<String> = serde_json::from_value(doc["keys"].clone()).unwrap();
+        let (id, mut job) = e.store().next_enrichment().unwrap().unwrap();
+        assert!(
+            job.get("batch_content").is_none(),
+            "don't queue document text"
+        );
+        if legacy {
+            e.store().complete_enrichment(id).unwrap();
+            job["batch_content"] = json!("first\n\narchived\n\nrepeated\n\nthird\n\nfourth");
+            e.store().enqueue_enrichment(&job).unwrap();
+        }
+        e.store().delete(&keys[0]).unwrap();
+        e.store().set_field(&keys[1], "state", "archived").unwrap();
+        e.store()
+            .set_field(&keys[2], "content", "updated third")
+            .unwrap();
+        model.reply(r#"[{"text":"The live paragraphs remain"}]"#);
+        assert!(e.process_next_enrichment().unwrap());
+        assert!(
+            model.calls()[0]
+                .1
+                .ends_with("Text:\nupdated third\n\nfourth\n")
+        );
+        let facts = memories(&e, "mem:knowledge:");
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0]["enriched_from"], keys[2]);
+        assert_eq!(facts[0]["source_doc_id"], doc["doc_id"]);
+
+        // Once all the sources are gone, even an old cached copy cannot
+        // make a model request or produce another fact.
+        e.store().delete_many(&keys[2..]).unwrap();
+        e.store().enqueue_enrichment(&job).unwrap();
+        assert!(e.process_next_enrichment().unwrap());
+        assert_eq!(model.calls().len(), 1);
+    }
+}
+
+#[test]
+fn a_source_change_while_the_model_is_working_discards_the_reply() {
+    for batch in [false, true] {
+        let model = Arc::new(Scripted::default());
+        let e = engine_with(
+            EngineConfig {
+                enrichment_batch_mode: batch,
+                ..EngineConfig::default()
+            },
+            Some(model.clone()),
+        );
+        let doc = e
+            .remember_document(
+                "first live chunk\n\nsecond unrelated paragraph",
+                "paragraphs",
+                None,
+                None,
+                "episodic",
+                None,
+                Some("full"),
+                None,
+                None,
+            )
+            .unwrap();
+        let store = e.store().clone();
+        let keys: Vec<String> = serde_json::from_value(doc["keys"].clone()).unwrap();
+        *model.before_reply.lock().unwrap() = Some(Box::new(move || {
+            if batch {
+                // The anchor is unchanged. The answer can still contain
+                // something from the other chunk.
+                store.set_field(&keys[1], "state", "deprioritised").unwrap();
+            } else {
+                store.delete(&keys[0]).unwrap();
+            }
+        }));
+        model.reply(
+            r#"[{"text":"A stale fact"}, {"text":"A stale preference","kind":"preference"}]"#,
+        );
+        assert!(e.process_next_enrichment().unwrap());
+        assert_eq!(model.calls().len(), 1);
+        assert!(memories(&e, "mem:knowledge:").is_empty());
+        assert!(memories(&e, "mem:preference:").is_empty());
+    }
+}
+
+#[test]
+fn fact_embeddings_are_batched_but_each_fact_sees_its_predecessors() {
+    #[derive(Default)]
+    struct CountingWords(Mutex<Vec<usize>>);
+    impl TextEmbedder for CountingWords {
+        fn dimension(&self) -> usize {
+            VECTOR_DIM
+        }
+        fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+            self.0.lock().unwrap().push(texts.len());
+            Words.embed_texts(texts)
+        }
+    }
+    let words = Arc::new(CountingWords::default());
+    let model = Arc::new(Scripted::default());
+    let e = Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        words.clone(),
+        EngineConfig::default(),
+    )
+    .with_llm(model.clone());
+    let source = e
+        .remember(
+            "a note",
+            None,
+            None,
+            "episodic",
+            false,
+            Some("full"),
+            None,
+            None,
+        )
+        .unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let store = e.store().clone();
+    *model.before_reply.lock().unwrap() = Some(Box::new(move || {
+        // A recall in flight does not change the input to extraction.
+        store.bump_recall_counts(&[source], "100.0").unwrap();
+    }));
+    model.reply(r#"[{"text":"Oranges"}, {"text":"Oranges"}, {"text":"Comets"}]"#);
+    assert!(e.process_next_enrichment().unwrap());
+    assert_eq!(*words.0.lock().unwrap(), [1, 3]);
+    assert_eq!(memories(&e, "mem:knowledge:").len(), 2);
 }
 
 #[test]

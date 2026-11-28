@@ -22,7 +22,7 @@
 //! reopens did. An extracted fact takes its source's `valid_to` and
 //! `retired_at` ([`Engine::cascade_interval`]).
 
-use omnimem_store::{AuditLevel, Fields, MemoryFilter, Op, op, time_of, trust_of};
+use omnimem_store::{AuditLevel, Fields, Op, op, time_of, trust_of};
 use serde_json::Value;
 
 use crate::error::invalid;
@@ -314,61 +314,39 @@ impl Engine {
         let (valid_to, retired_at) = (give(VALID_TO), give(RETIRED_AT));
         let now = crate::pyfmt::now_str();
         let mut writes: Vec<(String, Fields)> = Vec::new();
-        for ns in [
-            omnimem_core::Namespace::Knowledge,
-            omnimem_core::Namespace::Preference,
-        ] {
-            let filter = MemoryFilter {
-                present_any: vec!["enriched_from".to_owned(), "source_doc_id".to_owned()],
-                ..MemoryFilter::default()
-            };
-            for (fact, row) in self.store.list_memories(
-                ns,
-                &filter,
-                &[
-                    "enriched_from",
-                    "source_doc_id",
-                    VALID_TO,
-                    RETIRED_AT,
-                    "valid_to_from",
-                    "retired_at_from",
-                ],
-            )? {
-                let from_source = |field: &str| row.get(field).is_some_and(|v| v == source);
-                if fact == source || !(from_source("enriched_from") || from_source("source_doc_id"))
-                {
-                    continue;
-                }
-                let mut updates = Fields::new();
-                for (name, value) in [(VALID_TO, &valid_to), (RETIRED_AT, &retired_at)] {
-                    let marker = inherited_marker(name);
-                    let inherited = row.get(&marker).is_some_and(|v| v == source);
-                    let own = row.get(name).filter(|v| !v.is_empty());
-                    match value {
-                        Some(v) if own.is_none() || inherited => {
-                            if own != Some(v) {
-                                updates.insert(name.to_owned(), v.clone());
-                                if name == VALID_TO {
-                                    updates.insert(VALID_TO_RECORDED.to_owned(), now.clone());
-                                }
-                            }
-                            if !inherited {
-                                updates.insert(marker, source.to_owned());
-                            }
-                        }
-                        None if inherited => {
-                            updates.insert(name.to_owned(), String::new());
-                            updates.insert(marker, String::new());
+        for (fact, row) in self.derived_facts(
+            source,
+            &[VALID_TO, RETIRED_AT, "valid_to_from", "retired_at_from"],
+        )? {
+            let mut updates = Fields::new();
+            for (name, value) in [(VALID_TO, &valid_to), (RETIRED_AT, &retired_at)] {
+                let marker = inherited_marker(name);
+                let inherited = row.get(&marker).is_some_and(|v| v == source);
+                let own = row.get(name).filter(|v| !v.is_empty());
+                match value {
+                    Some(v) if own.is_none() || inherited => {
+                        if own != Some(v) {
+                            updates.insert(name.to_owned(), v.clone());
                             if name == VALID_TO {
-                                updates.insert(VALID_TO_RECORDED.to_owned(), String::new());
+                                updates.insert(VALID_TO_RECORDED.to_owned(), now.clone());
                             }
                         }
-                        _ => {}
+                        if !inherited {
+                            updates.insert(marker, source.to_owned());
+                        }
                     }
+                    None if inherited => {
+                        updates.insert(name.to_owned(), String::new());
+                        updates.insert(marker, String::new());
+                        if name == VALID_TO {
+                            updates.insert(VALID_TO_RECORDED.to_owned(), String::new());
+                        }
+                    }
+                    _ => {}
                 }
-                if !updates.is_empty() {
-                    writes.push((fact, updates));
-                }
+            }
+            if !updates.is_empty() {
+                writes.push((fact, updates));
             }
         }
         let moved = writes.len();

@@ -751,6 +751,10 @@ fn another_connections_writes_are_found_without_reopening() {
         .unwrap();
     drop(import);
 
+    // An intervening local vector write must not stamp the stale matrix
+    // with the new generation and thereby hide the import.
+    let changed: Vec<_> = v.iter().map(|component| -component).collect();
+    server.set_vector("mem:episodic:own", &changed).unwrap();
     assert_eq!(server.vector_count(Namespace::Episodic), 2);
     let hits = server
         .search(Namespace::Episodic, &v, 5, &SearchFilter::default(), None)
@@ -769,6 +773,55 @@ fn another_connections_writes_are_found_without_reopening() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
+}
+
+#[test]
+fn a_search_returns_fields_and_distances_from_one_commit() {
+    let path = std::env::temp_dir().join(format!(
+        "omnimem-search-snapshot-{}.db",
+        ulid::Ulid::generate()
+    ));
+    let reader = Store::open(&path).unwrap();
+    let writer = Store::open(&path).unwrap();
+    let mut a = vec![0.0; omnimem_core::VECTOR_DIM];
+    let mut b = a.clone();
+    a[0] = 1.0;
+    b[1] = 1.0;
+    let key = "mem:episodic:axis";
+    let write = |axis| {
+        let vector = if axis == "a" { &a } else { &b };
+        writer
+            .upsert(key, &fields(&[("project", axis)]), Some(vector))
+            .unwrap();
+    };
+    write("a");
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            start.wait();
+            for _ in 0..100 {
+                write("b");
+                write("a");
+            }
+        });
+        let filter = SearchFilter {
+            projects: vec!["a".into()],
+            ..SearchFilter::default()
+        };
+        start.wait();
+        for _ in 0..200 {
+            for hit in reader
+                .search(Namespace::Episodic, &a, 1, &filter, Some(&["project"]))
+                .unwrap()
+            {
+                assert_eq!(hit.fields["project"], "a");
+                assert_eq!(hit.distance, 0.0);
+            }
+        }
+        worker.join().unwrap();
+    });
+    drop((reader, writer));
+    std::fs::remove_file(path).unwrap();
 }
 
 /// A lazy open reads no vectors until something searches, and then sees

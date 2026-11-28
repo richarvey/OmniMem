@@ -150,6 +150,17 @@ impl VectorIndex {
         // on a short key is far cheaper than the 384 multiply-adds it can
         // skip, and an unselective filter costs about a hash per row.
         let candidates: Vec<usize> = match allowed {
+            // A project may have only a handful of memories among tens of
+            // thousands. Look up their rows directly. Sorting row numbers
+            // keeps reads in matrix order; the scorer and tie-break stay exact.
+            Some(set) if set.len() <= space.keys.len() / 2 => {
+                let mut rows: Vec<_> = set
+                    .iter()
+                    .filter_map(|key| space.rows.get(key).copied())
+                    .collect();
+                rows.sort_unstable();
+                rows
+            }
             Some(set) => (0..space.keys.len())
                 .filter(|&row| set.contains(space.keys[row].as_str()))
                 .collect(),
@@ -366,14 +377,18 @@ mod tests {
         want.truncate(100);
         assert_eq!(bits(got), bits(want));
 
-        let allowed: HashSet<String> = plain
-            .iter()
-            .map(|(k, _)| k.clone())
-            .filter(|k| k.ends_with(['1', '4', '7']))
-            .collect();
-        let got = index.search(Namespace::Episodic, &query, 100, Some(&allowed));
-        let want = expected(&|k| allowed.contains(k));
-        assert_eq!(bits(got), bits(want));
+        for endings in ["14", "012345678"] {
+            let mut allowed: HashSet<String> = plain
+                .iter()
+                .map(|(k, _)| k.clone())
+                .filter(|k| endings.contains(k.chars().last().unwrap()))
+                .collect();
+            allowed.insert("memory-without-a-vector".to_owned());
+            let got = index.search(Namespace::Episodic, &query, 100, Some(&allowed));
+            let mut want = expected(&|k| allowed.contains(k));
+            want.truncate(100);
+            assert_eq!(bits(got), bits(want));
+        }
     }
 
     #[test]

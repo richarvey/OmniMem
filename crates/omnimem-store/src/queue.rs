@@ -7,7 +7,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::store::{Fields, load_fields, memory_namespace, merge_memory};
+use crate::store::{Fields, load_fields, memory_namespace, merge_memory_into};
 use crate::time::now;
 use crate::{Result, Store};
 
@@ -22,20 +22,23 @@ impl Store {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Jobs waiting to be processed.
     /// [`Store::enqueue_enrichment`], unless the very same job is already
-    /// waiting. `false` when it was. For jobs that say "read this again",
-    /// where two in a row are one.
+    /// waiting. An in-flight read cannot cover a notification that arrives
+    /// after it read the file, so allow one waiting job behind it.
     pub fn enqueue_enrichment_once(&self, payload: &Value) -> Result<bool> {
         let conn = self.conn();
         let added = conn.execute(
             "INSERT INTO enrich_queue (payload, created_at)
-             SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM enrich_queue WHERE payload = ?1)",
+             SELECT ?1, ?2 WHERE NOT EXISTS (
+                 SELECT 1 FROM enrich_queue WHERE payload = ?1 AND id > COALESCE(
+                     (SELECT CAST(value AS INTEGER) FROM store_meta
+                      WHERE name = 'enrichment_last_started'), 0))",
             params![payload.to_string(), now()],
         )?;
         Ok(added == 1)
     }
 
+    /// Jobs waiting or in flight.
     pub fn enrichment_pending(&self) -> Result<usize> {
         let n: i64 = self
             .conn()
@@ -43,19 +46,34 @@ impl Store {
         Ok(n as usize)
     }
 
-    /// The oldest job, left in the queue until [`Store::complete_enrichment`].
+    /// Start the oldest job, left in the queue until [`Store::complete_enrichment`].
     /// A payload that isn't valid JSON comes back as `null`, so the worker can
     /// drop it instead of stalling on it.
     pub fn next_enrichment(&self) -> Result<Option<(i64, Value)>> {
-        let row: Option<(i64, String)> = self
-            .conn()
+        let conn = self.conn();
+        let row: Option<(i64, String)> = conn
             .query_row(
                 "SELECT id, payload FROM enrich_queue ORDER BY id LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(row.map(|(id, raw)| (id, serde_json::from_str(&raw).unwrap_or(Value::Null))))
+        let Some((id, raw)) = row else {
+            return Ok(None);
+        };
+        // The worker reads FIFO and ids never repeat. Publish the id before
+        // handing it the job: hook processes can now queue a follow-up.
+        // A crash still replays the oldest row, irrespective of this marker.
+        conn.execute(
+            "INSERT INTO store_meta (name, value) VALUES ('enrichment_last_started', ?1)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value
+             WHERE CAST(store_meta.value AS INTEGER) < ?1",
+            [id],
+        )?;
+        Ok(Some((
+            id,
+            serde_json::from_str(&raw).unwrap_or(Value::Null),
+        )))
     }
 
     pub fn complete_enrichment(&self, id: i64) -> Result<()> {
@@ -87,7 +105,7 @@ impl Store {
                 ),
                 ("last_recalled".to_owned(), timestamp.to_owned()),
             ]);
-            merge_memory(&tx, key, namespace, &updates, &self.origin_id)?;
+            merge_memory_into(&tx, key, namespace, Some(fields), &updates, &self.origin_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -134,6 +152,42 @@ mod tests {
         let f = store.get("mem:episodic:a").unwrap().unwrap();
         assert_eq!(f["recall_count"], "2");
         assert_eq!(f["last_recalled"], "200.5");
+        assert_eq!(f["content"], "x");
         assert!(store.get("mem:episodic:gone").unwrap().is_none());
+        for (before, after) in [
+            ("legacy garbage", "1"),
+            ("9223372036854775807", "9223372036854775807"),
+        ] {
+            store.set_field(&keys[0], "recall_count", before).unwrap();
+            store.bump_recall_counts(&keys, "300.5").unwrap();
+            assert_eq!(store.get(&keys[0]).unwrap().unwrap()["recall_count"], after);
+        }
+    }
+
+    #[test]
+    fn a_hook_during_a_read_leaves_one_durable_followup() {
+        let path =
+            std::env::temp_dir().join(format!("omnimem-queue-{}.db", ulid::Ulid::generate()));
+        let hook = Store::open(&path).unwrap();
+        let worker = Store::open(&path).unwrap();
+        let payload = json!({"kind": "session_log", "path": "example.jsonl"});
+        assert!(hook.enqueue_enrichment_once(&payload).unwrap());
+        assert!(!hook.enqueue_enrichment_once(&payload).unwrap());
+        let (id, _) = worker.next_enrichment().unwrap().unwrap();
+        assert!(hook.enqueue_enrichment_once(&payload).unwrap());
+        assert!(!hook.enqueue_enrichment_once(&payload).unwrap());
+        drop(worker); // Crash before acknowledging the first read.
+        let worker = Store::open(&path).unwrap();
+        assert_eq!(worker.next_enrichment().unwrap().unwrap().0, id);
+        worker.complete_enrichment(id).unwrap();
+        assert_eq!(worker.enrichment_pending().unwrap(), 1);
+        let (followup, job) = worker.next_enrichment().unwrap().unwrap();
+        assert_ne!(followup, id);
+        assert_eq!(job, payload);
+        worker.complete_enrichment(followup).unwrap();
+        assert_eq!(worker.enrichment_pending().unwrap(), 0);
+        drop(worker);
+        drop(hook);
+        std::fs::remove_file(path).unwrap();
     }
 }

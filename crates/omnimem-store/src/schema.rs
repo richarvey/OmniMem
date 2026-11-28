@@ -85,8 +85,37 @@ fn ensured_indexes() -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS memories_search
              ON memories (namespace, trust, state, project, project_name, key);
-         CREATE INDEX IF NOT EXISTS memories_abandoned ON memories (namespace, key) WHERE {abandoned};"
+         CREATE INDEX IF NOT EXISTS memories_abandoned ON memories (namespace, key) WHERE {abandoned};
+         CREATE INDEX IF NOT EXISTS memories_doc_id ON memories (json_extract(fields, '$.doc_id'), namespace, key)
+             WHERE json_extract(fields, '$.doc_id') IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS memories_enriched_from ON memories (json_extract(fields, '$.enriched_from'), namespace, key)
+             WHERE json_extract(fields, '$.enriched_from') IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS memories_source_doc_id ON memories (json_extract(fields, '$.source_doc_id'), namespace, key)
+             WHERE json_extract(fields, '$.source_doc_id') IS NOT NULL;"
     )
+}
+
+/// A vector change advances the generation in the same transaction, including
+/// a foreign-key cascade or a write by an older binary. Existing vectors
+/// start at generation zero. Installing the triggers needs no data rewrite.
+fn ensure_vector_generation(conn: &Connection) -> Result<()> {
+    for (name, event, condition) in [
+        ("insert", "INSERT", ""),
+        (
+            "update",
+            "UPDATE",
+            "WHEN old.key IS NOT new.key OR old.data IS NOT new.data",
+        ),
+        ("delete", "DELETE", ""),
+    ] {
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS vectors_generation_{name} AFTER {event} ON vectors {condition} BEGIN
+                 INSERT INTO store_meta(name, value) VALUES ('vector_generation', '1')
+                 ON CONFLICT(name) DO UPDATE SET value = value + 1;
+             END;"
+        ))?;
+    }
+    Ok(())
 }
 
 /// Version 6, the same on 7.0.11 and 7.1 (#26): bi-temporal validity.
@@ -450,6 +479,7 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     conn.execute_batch(&ensured_indexes())?;
+    ensure_vector_generation(conn)?;
     Ok(())
 }
 

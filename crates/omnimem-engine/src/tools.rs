@@ -725,7 +725,6 @@ impl Engine {
                     "created_at": now,
                     "classification": classification,
                     "batch_mode": true,
-                    "batch_content": take_chars(&chunks.join("\n\n"), 24_000),
                 }))?;
             } else {
                 for key in &keys {
@@ -1702,9 +1701,13 @@ impl Engine {
             // Through the gate: a backup is a file, and nothing in it is
             // taken as already scrubbed. Only a backup that carries the
             // section adds anything here.
-            let restored = self
-                .scrub_gate()
-                .and_then(|gate| Ok(self.store.restore_daydream(section, &gate)?));
+            let restored = self.scrub_gate().and_then(|gate| {
+                Ok(self.store.restore_daydream(
+                    section,
+                    &gate,
+                    self.config.transcript_retention_days,
+                )?)
+            });
             match restored {
                 Ok(report) => result["daydream"] = json!(report),
                 Err(e) => {

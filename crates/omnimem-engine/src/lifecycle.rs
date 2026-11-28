@@ -221,38 +221,16 @@ impl Engine {
         if key.starts_with("mem:skill:") {
             return Ok(0);
         }
-        let mut derived = Vec::new();
-        // Only rows derived from something can be derived from this one, and
-        // most knowledge (every RSS article) has neither field, so the store
-        // skips them rather than handing every row over to be checked.
-        let derived_only = omnimem_store::MemoryFilter {
-            present_any: vec!["enriched_from".to_owned(), "source_doc_id".to_owned()],
-            ..omnimem_store::MemoryFilter::default()
-        };
-        for ns in [
-            omnimem_core::Namespace::Knowledge,
-            omnimem_core::Namespace::Preference,
-        ] {
-            let rows = self.store.list_memories(
-                ns,
-                &derived_only,
-                &[
-                    "enriched_from",
-                    "source_doc_id",
-                    "state",
-                    "surface_score",
-                    "retired_with",
-                    "retired_surface",
-                    "retired_state",
-                ],
-            )?;
-            for (fact, row) in rows {
-                let from_source = |field: &str| row.get(field).is_some_and(|v| v == key);
-                if fact != key && (from_source("enriched_from") || from_source("source_doc_id")) {
-                    derived.push((fact, row));
-                }
-            }
-        }
+        let derived = self.derived_facts(
+            key,
+            &[
+                "state",
+                "surface_score",
+                "retired_with",
+                "retired_surface",
+                "retired_state",
+            ],
+        )?;
         let now = now_str();
         let mut deletes: Vec<String> = Vec::new();
         let mut updates_each: Vec<(String, Fields)> = Vec::new();
