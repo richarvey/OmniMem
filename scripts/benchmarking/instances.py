@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,20 +113,22 @@ class V7Instance:
                 "set OMNIMEM_V7_BIN to a built omnimem binary "
                 "(cargo build --release -p omnimem)"
             )
-        self.data_dir = Path(data_dir or os.environ.get("OMNIMEM_BENCH_TMP", "/tmp/omnimem-bench-v7"))
+        self.scratch_root = Path(data_dir or os.environ.get("OMNIMEM_BENCH_TMP", tempfile.gettempdir()))
+        self._scratch = None
         self.port = port
         self.base_url = f"http://127.0.0.1:{port}"
         self._proc: subprocess.Popen | None = None
         self._log = None
 
-    def _env(self) -> dict:
+    def _env(self, data_dir: Path) -> dict:
         env = dict(os.environ)
         env.update(
-            OMNIMEM_DB=str(self.data_dir / "omnimem.db"),
+            OMNIMEM_DB=str(data_dir / "omnimem.db"),
             MCP_HOST="127.0.0.1",
             MCP_PORT=str(self.port),
             RSS_SCHEDULE_HOURS="0",
-            FEEDS_CONFIG_PATH=str(self.data_dir / "no-feeds.yml"),
+            FEEDS_CONFIG_PATH=str(data_dir / "no-feeds.yml"),
+            OMNIMEM_ENV_FILE=str(data_dir / "omnimem.env"),
         )
         # Fact extraction and query expansion call out to an LLM when a key is
         # present. That would make timings and results non-deterministic, so it
@@ -150,18 +152,26 @@ class V7Instance:
                 f"port {self.port} already answers; stop whatever is there "
                 "(a server left by a crashed run?) or pick another port"
             )
-        shutil.rmtree(self.data_dir, ignore_errors=True)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        (self.data_dir / "no-feeds.yml").write_text("feeds: []\n")
-        self._log = open(self.data_dir / "server.log", "w")
-        self._proc = subprocess.Popen(
-            [self.binary, "serve"], env=self._env(), stdout=self._log, stderr=subprocess.STDOUT
-        )
-        self._wait_ready()
-        client = McpClient(self.base_url)
-        info = client.connect()
-        reported = _reported_version(client)
-        client.close()
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+        self._scratch = tempfile.TemporaryDirectory(dir=self.scratch_root, prefix="omnimem-v7-")
+        data_dir = Path(self._scratch.name)
+        try:
+            (data_dir / "omnimem.env").touch()
+            (data_dir / "no-feeds.yml").write_text("feeds: []\n")
+            self._log = open(data_dir / "server.log", "w")
+            self._proc = subprocess.Popen(
+                [self.binary, "serve"], env=self._env(data_dir), stdout=self._log, stderr=subprocess.STDOUT
+            )
+            self._wait_ready()
+            client = McpClient(self.base_url)
+            try:
+                info = client.connect()
+                reported = _reported_version(client)
+            finally:
+                client.close()
+        except BaseException:
+            self.stop()
+            raise
         return Instance(version=self.version, base_url=self.base_url,
                         server_info=info, omnimem_version=reported)
 
@@ -192,10 +202,14 @@ class V7Instance:
                 self._proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                self._proc.wait()
             self._proc = None
         if self._log:
             self._log.close()
             self._log = None
+        if self._scratch:
+            self._scratch.cleanup()
+            self._scratch = None
 
     def reset(self) -> Instance:
         """Wipe to an empty store by deleting the database and restarting."""
