@@ -7,13 +7,23 @@
 //! There is no shared secret, and nothing the control plane holds lets it
 //! read a memory or act as this instance.
 //!
-//! What is sent is [`Report`], and that struct is the whole of it: a
+//! Only an instance launched from OmniMem's AWS Marketplace listing may
+//! enrol. The proof is the EC2 instance identity document, which says the
+//! region, the account, the instance and the Marketplace product it was
+//! launched from, with AWS's signature over it: [`aws_identity`] reads both
+//! from the metadata service and enrolling sends them, once. The control
+//! plane then gives the instance a name, `<name>.<region>.omnimem.cloud`,
+//! and points it at the address this instance's signed reports come from,
+//! which is why [`client`] calls out over IPv4: the name is an A record.
+//!
+//! What is sent each hour is [`Report`], and that struct is the whole of it: a
 //! version, times and counts. It has no field that could carry a memory's
 //! text, the control plane refuses a report with a field it doesn't know,
 //! and `omnimem cloud report --dry-run` prints exactly what would go.
 //!
 //! The protocol is the control plane's `docs/protocol.md`, version 1.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -73,6 +83,10 @@ pub struct Enrolment {
     pub url: String,
     pub instance_id: String,
     pub enrolled_at: u64,
+    /// `<name>.<region>.omnimem.cloud`, which the control plane keeps
+    /// pointing at this instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The Ed25519 key as PKCS#8, base64url.
     key: String,
     /// The control plane's own Ed25519 public key, base64url, as it gave it
@@ -148,8 +162,11 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Over IPv4 only: the control plane points this instance's name at the
+/// address a signed report came from, and that record is an A record.
 fn client() -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("omnimem/", env!("CARGO_PKG_VERSION")))
@@ -172,9 +189,93 @@ pub(crate) fn refusal(response: reqwest::blocking::Response) -> anyhow::Error {
     }
 }
 
+/// The EC2 metadata service, which only an instance can reach.
+const METADATA: &str = "http://169.254.169.254";
+
+/// What AWS says this instance is, and AWS's signature over it.
+pub struct AwsIdentity {
+    /// The identity document, exactly as given: the signature is over
+    /// these bytes.
+    pub document: String,
+    pub signature: String,
+}
+
+/// The instance identity document and its base64 signature, from the
+/// metadata service (IMDSv2). Neither is a secret or a credential: the
+/// document names the instance, its account, its region and the Marketplace
+/// product it was launched from, and anyone can check the signature.
+pub fn aws_identity() -> Result<AwsIdentity> {
+    identity_from(METADATA).context(
+        "this doesn't look like an EC2 instance (its metadata service didn't answer): \
+         OmniMem Cloud enrols instances launched from OmniMem on AWS Marketplace",
+    )
+}
+
+fn identity_from(metadata: &str) -> Result<AwsIdentity> {
+    // No proxy: the metadata service is on the instance's own link.
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let token = client
+        .put(format!("{metadata}/latest/api/token"))
+        .header("X-aws-ec2-metadata-token-ttl-seconds", "60")
+        .send()?
+        .error_for_status()?
+        .text()?;
+    let read = |what: &str| -> Result<String> {
+        let text = client
+            .get(format!(
+                "{metadata}/latest/dynamic/instance-identity/{what}"
+            ))
+            .header("X-aws-ec2-metadata-token", token.trim())
+            .send()?
+            .error_for_status()?
+            .text()?;
+        // A real one is under 1 KB.
+        if text.is_empty() || text.len() > 4096 {
+            bail!("the metadata service's {what} isn't one");
+        }
+        Ok(text)
+    };
+    Ok(AwsIdentity {
+        document: read("document")?,
+        signature: read("signature")?,
+    })
+}
+
+/// A name the control plane gave: host name characters only, since it is
+/// printed and offered as a command's argument.
+fn host_name(said: &serde_json::Value) -> Option<String> {
+    said.as_str()
+        .filter(|name| {
+            (4..=253).contains(&name.len())
+                && name.split('.').all(|label| {
+                    !label.is_empty()
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                })
+        })
+        .map(str::to_owned)
+}
+
 /// Enrol this instance with a code its owner made. Makes the key, sends the
-/// public half with the code, and keeps what comes back.
+/// public half with the code and AWS's word for where this instance runs,
+/// and keeps what comes back.
 pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolment> {
+    enrol_as(data_dir, code, label, aws_identity)
+}
+
+fn enrol_as(
+    data_dir: &Path,
+    code: &str,
+    label: Option<&str>,
+    identity: impl FnOnce() -> Result<AwsIdentity>,
+) -> Result<Enrolment> {
     if let Some(already) = enrolment(data_dir)? {
         bail!(
             "this instance is already enrolled as {} with {}: `omnimem cloud leave` first",
@@ -183,6 +284,7 @@ pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolme
         );
     }
     let url = cloud_url()?;
+    let aws = identity()?;
     let pair = Ed25519KeyPair::generate().map_err(|_| anyhow!("could not make a key"))?;
     let pkcs8 = pair
         .to_pkcs8()
@@ -190,6 +292,7 @@ pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolme
     let mut body = serde_json::json!({
         "code": code.trim(),
         "public_key": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+        "aws": { "document": aws.document, "signature": aws.signature.trim() },
     });
     if let Some(label) = label {
         body["label"] = label.into();
@@ -213,6 +316,7 @@ pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolme
         url,
         instance_id,
         enrolled_at: now(),
+        name: host_name(&said["name"]),
         key: URL_SAFE_NO_PAD.encode(pkcs8.as_ref()),
         // 32 bytes, or it is nothing: a key that can't be one is no key.
         offers_key: said["tunnel_key"]
@@ -466,6 +570,7 @@ mod tests {
             url: "http://127.0.0.1:1".into(),
             instance_id: "inst_test".into(),
             enrolled_at: 1,
+            name: None,
             key: URL_SAFE_NO_PAD.encode(pair.to_pkcs8().unwrap().as_ref()),
             offers_key: None,
         }
@@ -538,9 +643,113 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         // Enrolling twice is refused before anything is sent anywhere.
-        let again = enrol(&dir, "AAAA-BBBB-CCCC", None).unwrap_err();
+        let again = enrol_as(&dir, "AAAA-BBBB-CCCC", None, || unreachable!()).unwrap_err();
         assert!(again.to_string().contains("already enrolled"), "{again}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A metadata service, as far as enrolling uses it: a token for a PUT,
+    /// then the document and its signature for that token and no other.
+    fn metadata_service() -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let request = lines.next().unwrap().unwrap();
+                let headers: Vec<String> = lines
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .map(|line| line.to_ascii_lowercase())
+                    .collect();
+                let has = |header: &str| headers.iter().any(|line| line == header);
+                let body = match request.as_str() {
+                    "PUT /latest/api/token HTTP/1.1"
+                        if has("x-aws-ec2-metadata-token-ttl-seconds: 60") =>
+                    {
+                        "made-up-token\n"
+                    }
+                    "GET /latest/dynamic/instance-identity/document HTTP/1.1"
+                        if has("x-aws-ec2-metadata-token: made-up-token") =>
+                    {
+                        "{\n  \"region\" : \"eu-west-1\"\n}"
+                    }
+                    "GET /latest/dynamic/instance-identity/signature HTTP/1.1"
+                        if has("x-aws-ec2-metadata-token: made-up-token") =>
+                    {
+                        "c2lnbmVk\n"
+                    }
+                    _ => "",
+                };
+                let status = if body.is_empty() {
+                    "401 Unauthorized"
+                } else {
+                    "200 OK"
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn the_identity_document_is_read_with_a_token_and_kept_byte_for_byte() {
+        let identity = identity_from(&metadata_service()).unwrap();
+        // Its own spacing and all: the signature is over exactly this.
+        assert_eq!(identity.document, "{\n  \"region\" : \"eu-west-1\"\n}");
+        assert_eq!(identity.signature.trim(), "c2lnbmVk");
+    }
+
+    #[test]
+    fn a_machine_with_no_metadata_service_is_told_why_it_cannot_enrol() {
+        // A port nothing listens on, standing in for a machine that isn't
+        // an EC2 instance.
+        let nothing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", nothing.local_addr().unwrap());
+        drop(nothing);
+        assert!(identity_from(&address).is_err());
+
+        let dir = std::env::temp_dir().join(format!("omnimem-cloud-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let refused = enrol_as(&dir, "AAAA-BBBB-CCCC", None, || {
+            identity_from(&address).context("this doesn't look like an EC2 instance")
+        })
+        .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("EC2 instance"),
+            "{refused:#}"
+        );
+        // Nothing was made: no key for an instance that didn't enrol.
+        assert!(!enrolment_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_name_from_the_control_plane_is_a_host_name_or_nothing() {
+        let name = |text: &str| host_name(&serde_json::Value::from(text));
+        assert_eq!(
+            name("team-memory.eu-west-1.omnimem.cloud").as_deref(),
+            Some("team-memory.eu-west-1.omnimem.cloud")
+        );
+        for bad in [
+            "",
+            "a..b",
+            "-a.b.c",
+            "a b.c",
+            "a.b;rm -rf",
+            "A.b.c",
+            "a.b.c\n",
+            "$(x).b.c",
+        ] {
+            assert_eq!(name(bad), None, "{bad}");
+        }
+        assert_eq!(host_name(&serde_json::Value::Null), None);
     }
 
     /// The control plane refuses a report with a field it doesn't know, so

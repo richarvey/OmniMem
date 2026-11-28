@@ -1,6 +1,6 @@
 # OmniMem Cloud
 
-OmniMem Cloud is for running OmniMem in your own cloud account and still having somewhere to see that it's there and healthy. Your memories stay on your instance. The cloud side is a control plane: it knows your instance exists, which version it runs and whether it has checked in lately. It never holds a memory, your MCP token, or anything that could read one.
+OmniMem Cloud is for running OmniMem in your own AWS account, launched from AWS Marketplace, and still having somewhere to see that it's there and healthy. Your memories stay on your instance. The cloud side is a control plane: it knows your instance exists, where it runs, which version it runs and whether it has checked in lately, and it gives the instance a name under `omnimem.cloud`. It never holds a memory, your MCP token, or anything that could read one.
 
 It's off until you enrol an instance, and you can leave whenever you like.
 
@@ -8,7 +8,7 @@ It's off until you enrol an instance, and you can leave whenever you like.
 
 ## Enrolling an instance
 
-1. In the OmniMem Cloud dashboard, ask for an enrolment code. It looks like `7KQM-2XWP-9HRT`, lasts 15 minutes and works once.
+1. In the OmniMem Cloud dashboard, choose a name for the instance and ask for an enrolment code. The code looks like `7KQM-2XWP-9HRT`, lasts 15 minutes and works once.
 2. On the instance:
 
 ```bash
@@ -19,9 +19,24 @@ On a server installed from the package, run it as OmniMem's user so the key ends
 
 That's it. A running OmniMem notices within a minute and starts reporting, then once an hour. No restart, no open ports: the instance only ever calls out.
 
+Only an instance launched from OmniMem on AWS Marketplace can enrol. Anywhere else, the command says so and nothing is sent or kept.
+
+## The instance's name
+
+Enrolling gives the instance a name, `<the name you chose>.<its region>.omnimem.cloud`, for example `team-memory.eu-west-1.omnimem.cloud`, and the command prints it. The control plane points that name at the address your instance's reports come from, so it follows the instance when a stop and start gives it a new address, within a minute or so of OmniMem starting.
+
+The name is yours to use or ignore. To serve HTTPS at it, with a certificate OmniMem fetches and renews itself:
+
+```bash
+sudo omnimem-https team-memory.eu-west-1.omnimem.cloud
+```
+
+Two things to know. The address is the one the report arrived from, so the instance needs a public IPv4 address of its own; behind a NAT gateway the name would point at the gateway. And the name is public: anyone can look it up, as with any DNS record, though it tells them nothing but an address.
+
 ## What enrolling does
 
 - **It makes a key on your machine.** An Ed25519 key pair is generated there and the private half never leaves it. It's kept in `cloud/instance.json` in the data folder, readable only by OmniMem's user.
+- **It proves where it runs.** Every EC2 instance can read a document about itself from the metadata service: its region, account and instance id, and the Marketplace product it was launched from, with AWS's signature over it. Enrolling sends that document and the signature, once. It is how the control plane knows the instance came from the Marketplace listing, and which region its name belongs in. It is not a credential: it lets nobody into your account or your instance.
 - **It sends the public half with your code.** From then on the instance proves who it is by signing each request. There's no shared password that could leak from either end, and nothing the control plane holds lets it act as your instance.
 
 ## What is reported

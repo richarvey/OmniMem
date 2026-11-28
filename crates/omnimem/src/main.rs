@@ -771,6 +771,11 @@ fn cloud(db: &Path, action: CloudAction) -> Result<()> {
             );
             println!("A running OmniMem starts reporting within a minute, then once an hour.");
             println!("To see exactly what it sends: omnimem cloud report");
+            if let Some(name) = &enrolled.name {
+                println!();
+                println!("Its name is {name}, which points here after the first report.");
+                println!("To serve HTTPS at that name: sudo omnimem-https {name}");
+            }
         }
         CloudAction::Status => match cloud::enrolment(&data)? {
             Some(enrolled) => {
@@ -779,6 +784,9 @@ fn cloud(db: &Path, action: CloudAction) -> Result<()> {
                     enrolled.url, enrolled.instance_id
                 );
                 println!("Its key is in {}.", cloud::enrolment_path(&data).display());
+                if let Some(name) = &enrolled.name {
+                    println!("Its name is {name}.");
+                }
                 match omnimem_app::cloud_tunnel::applied(&data) {
                     Some(tunnel) if omnimem_app::cloud_tunnel::conf_path(&data).is_file() => {
                         println!(
