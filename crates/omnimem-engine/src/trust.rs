@@ -243,13 +243,10 @@ impl Engine {
             let filter = MemoryFilter {
                 trusts: vec![CANDIDATE.to_owned()],
                 states: vec!["active".to_owned(), "deprioritised".to_owned()],
+                enriched_from: source.map(str::to_owned),
                 ..MemoryFilter::default()
             };
-            for (key, row) in self.store.list_memories(namespace, &filter, &fields)? {
-                if source.is_none_or(|s| row.get("enriched_from").map(String::as_str) == Some(s)) {
-                    out.push((key, row));
-                }
-            }
+            out.extend(self.store.list_memories(namespace, &filter, &fields)?);
         }
         out.sort_by(|a, b| b.0.cmp(&a.0));
         out.truncate(limit);

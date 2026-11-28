@@ -120,7 +120,9 @@ fn completed_entries(
             .collect();
         let marks =
             store.get_fields_multi(&keys, &[RSS_DIGEST_COUNT, RSS_DIGEST_REVIEW, "source_url"])?;
-        for ((_, url, key), rows) in batch.iter().zip(marks.chunks_exact(MAX_ITEMS)) {
+        let (groups, remainder) = marks.as_chunks::<MAX_ITEMS>();
+        debug_assert!(remainder.is_empty());
+        for ((_, url, key), rows) in batch.iter().zip(groups) {
             if let Some(reason) = rows.iter().flatten().find_map(|r| r.get(RSS_DIGEST_REVIEW)) {
                 needs_review.push(format!("{url}: {reason}"));
                 done.insert(key.clone());

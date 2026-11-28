@@ -944,7 +944,10 @@ impl ScanSession<'_> {
 
     fn drop_segment(&mut self, rule: &str) -> CleanText {
         self.report.dropped_segments += 1;
-        if self.scrubber.should_quarantine(self.report.dropped_segments) {
+        if self
+            .scrubber
+            .should_quarantine(self.report.dropped_segments)
+        {
             self.report.quarantined = true;
         }
         CleanText(format!("[redacted:{rule}:segment]"))
