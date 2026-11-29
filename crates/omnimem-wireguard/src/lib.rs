@@ -684,7 +684,10 @@ mod tests {
         assert_eq!(p.peers.len(), 1);
         assert_eq!(p.peers[0].endpoint, "wg.example.com:51820");
         assert_eq!(p.peers[0].persistent_keepalive, Some(25));
-        assert_eq!(first_address(&p), Some("10.66.66.2".parse::<IpAddr>().unwrap()));
+        assert_eq!(
+            first_address(&p),
+            Some("10.66.66.2".parse::<IpAddr>().unwrap())
+        );
         // Comments, blank lines and wg-quick-only keys are ignored.
         let with_noise = format!("# a comment\n{VALID}ListenPort = 51821\nMTU = 1420\n");
         assert!(parse(&with_noise).is_ok());
