@@ -119,7 +119,7 @@ pub(crate) struct Caches {
 }
 
 /// The running WireGuard tunnel's last `wg show` reading.
-pub type TunnelStatusCell = Arc<Mutex<Option<omnimem_wireguard::Status>>>;
+pub type TunnelStatusCell = Arc<Mutex<Option<omnimem_wireguard::Report>>>;
 
 pub(crate) struct Shared {
     engine: RwLock<Option<Arc<Engine>>>,

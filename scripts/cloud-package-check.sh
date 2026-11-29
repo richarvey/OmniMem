@@ -38,56 +38,65 @@ test "$("$cloud/instance-setup" printenv MCP_ALLOWED_HOSTS)" = old.example,metad
 echo 'export MCP_ALLOWED_HOSTS = "new.example" # after the restart' >>"$OMNIMEM_ENV_FILE"
 test "$("$cloud/instance-setup" printenv MCP_ALLOWED_HOSTS)" = new.example,metadata.example
 
-# omnimem-tunnel: install a peer config, then take it out again. Everything
-# that would touch the system is redirected or switched off.
-work2="$work/tunnel"
-mkdir -p "$work2/bin" "$work2/data" "$work2/dropin" "$work2/etc"
-: >"$work2/etc/settings"
-cat >"$work2/bin/wg" <<'STUB'
+# omnimem-tunnel: the permission alone, a peer config, and both taken away.
+# Nothing here touches the system: every path is a scratch one.
+t="$work/tunnel"
+mkdir -p "$t/bin" "$t/data" "$t/dropin" "$t/modules"
+printf 'MCP_PORT=9876\nMCP_AUTH_TOKEN=dummy\n' >"$t/settings"
+cat >"$t/bin/wg" <<'STUB'
 #!/bin/sh
-# wg show <iface> latest-handshakes: one peer, handshaken.
-echo "peerkey	1800000000"
+# wg show <iface> latest-handshakes, as wg prints it: key, tab, time.
+printf 'serverkey\t1800000000\n'
 STUB
-chmod +x "$work2/bin/wg"
-cat >"$work2/omnimem.conf" <<'CONF'
+chmod +x "$t/bin/wg"
+# Made-up keys: base64 of 32 bytes of digits and letters.
+cat >"$t/peer.conf" <<'CONF'
 [Interface]
 PrivateKey = MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-Address = 10.66.66.2/32
+Address = 10.66.66.2/24
 
 [Peer]
 PublicKey = ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=
 Endpoint = wg.example.com:51820
-AllowedIPs = 0.0.0.0/0
+AllowedIPs = 10.66.66.0/24
 CONF
-PATH="$work2/bin:$PATH" OMNIMEM_NO_RESTART=1 OMNIMEM_TUNNEL_TEST=1 OMNIMEM_ENV_FILE="$work2/etc/settings" \
-    OMNIMEM_DATA_DIR="$work2/data" OMNIMEM_DROPIN_DIR="$work2/dropin" \
-    sh "$cloud/omnimem-tunnel" "$work2/omnimem.conf" --port 6875 >"$work2/out" 2>&1 || {
-        cat "$work2/out" >&2; exit 1; }
-grep -Fq 'The tunnel is up: omnimem at 10.66.66.2, listening on port 6875.' "$work2/out"
-test -f "$work2/data/wireguard/omnimem.conf"
-mode="$(stat -f %Lp "$work2/data/wireguard/omnimem.conf" 2>/dev/null || stat -c %a "$work2/data/wireguard/omnimem.conf")"
-test "$mode" = 600
-grep -Fq "WIREGUARD_CONFIG_FILE=$work2/data/wireguard/omnimem.conf" "$work2/etc/settings"
-grep -Fq 'MCP_PORT=6875' "$work2/etc/settings"
-test -f "$work2/dropin/wireguard.conf"
-grep -Fq 'CAP_NET_ADMIN' "$work2/dropin/wireguard.conf"
-PATH="$work2/bin:$PATH" OMNIMEM_NO_RESTART=1 OMNIMEM_TUNNEL_TEST=1 OMNIMEM_ENV_FILE="$work2/etc/settings" \
-    OMNIMEM_DATA_DIR="$work2/data" OMNIMEM_DROPIN_DIR="$work2/dropin" \
-    sh "$cloud/omnimem-tunnel" --off >"$work2/off" 2>&1 || { cat "$work2/off" >&2; exit 1; }
-grep -Fq 'MCP_PORT=8765' "$work2/etc/settings"
-# unset means commented out or empty, never an active line
-grep -Eq '^#?WIREGUARD_CONFIG_FILE=' "$work2/etc/settings"
-! grep -Eq '^WIREGUARD_CONFIG_FILE=' "$work2/etc/settings"
-test ! -e "$work2/data/wireguard"
-test ! -e "$work2/dropin/wireguard.conf"
-# A config whose stem is not an interface name is refused.
-cp "$work2/omnimem.conf" "$work2/bad-name.conf"
-if PATH="$work2/bin:$PATH" OMNIMEM_NO_RESTART=1 OMNIMEM_TUNNEL_TEST=1 OMNIMEM_ENV_FILE="$work2/etc/settings" \
-    OMNIMEM_DATA_DIR="$work2/data" OMNIMEM_DROPIN_DIR="$work2/dropin" \
-    sh "$cloud/omnimem-tunnel" "$work2/bad-name.conf" >/dev/null 2>&1; then
-    echo "a dashed file stem was accepted as an interface name" >&2; exit 1
-fi
-echo "omnimem-tunnel installs, reports and removes the tunnel offline."
+tunnel() {
+    PATH="$t/bin:$PATH" OMNIMEM_TUNNEL_TEST=1 OMNIMEM_ENV_FILE="$t/settings" \
+        OMNIMEM_DATA_DIR="$t/data" OMNIMEM_DROPIN_DIR="$t/dropin" OMNIMEM_MODULES_DIR="$t/modules" \
+        sh "$cloud/omnimem-tunnel" "$@"
+}
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+tunnel --allow | grep -Fq "paste the config into the panel's Tunnel page"
+grep -Fxq 'AmbientCapabilities=CAP_NET_ADMIN' "$t/dropin/wireguard.conf"
+grep -Fxq 'RestrictAddressFamilies=AF_NETLINK' "$t/dropin/wireguard.conf"
+test "$(cat "$t/modules/omnimem-wireguard.conf")" = wireguard
+test ! -e "$t/data/wireguard"
+if grep -q WIREGUARD_CONFIG_FILE "$t/settings"; then exit 1; fi
+
+tunnel "$t/peer.conf" >"$t/out"
+grep -Fq 'OmniMem answers on http://10.66.66.2:9876 as well as where it did' "$t/out"
+cmp -s "$t/peer.conf" "$t/data/wireguard/omnimem.conf"
+test "$(mode "$t/data/wireguard/omnimem.conf")" = 600
+test "$(mode "$t/data/wireguard")" = 700
+grep -Fxq "WIREGUARD_CONFIG_FILE=$t/data/wireguard/omnimem.conf" "$t/settings"
+# Where OmniMem listens is left as it was.
+grep -Fxq 'MCP_PORT=9876' "$t/settings"
+if grep -q MCP_HOST "$t/settings"; then exit 1; fi
+
+tunnel --off >/dev/null
+if grep -q '^WIREGUARD_CONFIG_FILE=' "$t/settings"; then exit 1; fi
+test ! -e "$t/data/wireguard" -a ! -e "$t/dropin/wireguard.conf" -a ! -e "$t/modules/omnimem-wireguard.conf"
+
+# Not a peer config, and no way to authenticate: both refused, nothing written.
+echo 'MCP_PORT=1' >"$t/not.conf"
+if tunnel "$t/not.conf" 2>"$t/err"; then exit 1; fi
+grep -Fq "isn't a WireGuard peer config" "$t/err"
+echo 'MCP_PORT=9876' >"$t/settings"
+if tunnel "$t/peer.conf" 2>"$t/err"; then exit 1; fi
+grep -Fq 'a tunnel is a way in' "$t/err"
+test ! -e "$t/data/wireguard" -a ! -e "$t/dropin/wireguard.conf"
+echo "omnimem-tunnel grants, joins, reports and removes offline."
 
 # Use the real copy command and manifest writer, with an isolated dist/ and
 # an AWS fixture that knows just these responses. No shell function is mocked

@@ -217,22 +217,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
     ),
     (
         "WireGuard tunnel",
-        &[
-            setting(
-                "WIREGUARD_CONFIG_FILE",
-                "Tunnel config file",
-                Kind::Text,
-                "",
-                "A wg-quick config file (mode 0600, it holds a private key). At start OmniMem brings the tunnel up and waits for a handshake; with no MCP_HOST of your own it then listens on the tunnel's address, so the proxy in front can forward to it. The panel's Tunnel page writes this for you.",
-            ),
-            setting(
-                "WIREGUARD_HANDSHAKE_TIMEOUT",
-                "Handshake timeout (s)",
-                Kind::Integer,
-                "30",
-                "How long start waits for the first WireGuard handshake before refusing to come up.",
-            ),
-        ],
+        &[setting(
+            "WIREGUARD_CONFIG_FILE",
+            "Tunnel config file",
+            Kind::Text,
+            "",
+            "A WireGuard config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, on the same port, so a proxy at the far end can forward to it. Needs an access token or OAuth. The Tunnel page writes this for you.",
+        )],
     ),
     (
         "OAuth",
@@ -839,6 +830,29 @@ pub fn set_file_setting(path: &Path, name: &str, value: &str) -> Result<bool, St
     values.insert(name.to_owned(), value.to_owned());
     write_file(path, &values)?;
     Ok(true)
+}
+
+/// One setting as a settings file has it, when it sets it to something.
+pub(crate) fn file_setting(path: &Path, name: &str) -> Option<String> {
+    read_file(path)
+        .ok()?
+        .remove(name)
+        .filter(|value| !value.trim().is_empty())
+}
+
+/// Write a file that holds a secret: made new and its owner's alone from
+/// the first byte, then moved into place whole.
+pub(crate) fn write_private_file(path: &Path, contents: &str) -> Result<(), String> {
+    let problem = |e: std::io::Error| format!("Could not write {}: {e}", path.display());
+    let partial = path.with_extension("partial");
+    let _ = std::fs::remove_file(&partial);
+    new_private_file(&partial)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, contents.as_bytes()))
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&partial);
+            problem(e)
+        })
 }
 
 fn read_file(path: &Path) -> Result<BTreeMap<String, String>, String> {

@@ -119,50 +119,75 @@ curl -s -o /dev/null -w '%{http_code}\n' https://mcp.yourdomain.com/.well-known/
 
 ## WireGuard tunnel to your own server
 
-When you already run a WireGuard server with a proxy in front of it (Traefik, say), OmniMem can call out and join it, and the proxy forwards a name like `something.tunnel.omnimem.cloud` on 443 down the tunnel to OmniMem. Nothing is exposed on the instance's public address at all.
+If you already run a WireGuard server with a proxy on it (Traefik, say), OmniMem can call out and join it, and the proxy forwards a public name on 443 down the tunnel. The machine OmniMem runs on opens nothing: no inbound port, no public address needed, and it can sit behind a NAT.
 
-On the server side, a peer config for the instance and a Traefik route to the tunnel address:
+This is for OmniMem on a Linux server, with the kernel's own WireGuard (5.6 or newer). On a Mac, on Windows, in the desktop app or in the Docker image, use [Tailscale](../guides/omnimem-setup-linux-tailscale.md) for the same job: it is WireGuard underneath, and it brings its own client for each of them.
+
+**On the WireGuard server**, give the instance a peer entry and hand it a peer config:
 
 ```ini
-# /etc/wireguard/omnimem.conf on the server
+# the server's own interface
 [Interface]
 PrivateKey = …
 Address = 10.66.66.1/24
 ListenPort = 51820
 
-[Peer]
-# the instance's public key
+[Peer]                       # this OmniMem
 PublicKey = …
 AllowedIPs = 10.66.66.2/32
 ```
 
+```ini
+# the config for OmniMem
+[Interface]
+PrivateKey = …
+Address = 10.66.66.2/24
+
+[Peer]
+PublicKey = …                # the server's
+Endpoint = wg.example.com:51820
+AllowedIPs = 10.66.66.0/24
+```
+
+**On OmniMem**, as root on a server installed from the package or the cloud image:
+
+```bash
+sudo omnimem-tunnel peer.conf
+```
+
+It copies the config to `/var/lib/omnimem/wireguard/omnimem.conf` (readable by OmniMem alone, since it holds a private key), sets `WIREGUARD_CONFIG_FILE`, gives the service the one permission it needs, restarts it and waits for the server to answer. Or run `sudo omnimem-tunnel --allow` once and paste the config into the panel's **Tunnel** page, which shows the handshake and the traffic afterwards. `sudo omnimem-tunnel --off` takes it all away again.
+
+OmniMem goes on listening where it did, and also listens on its tunnel address on the same port: `http://10.66.66.2:8765` here. That listener is plain HTTP, because the tunnel does the encrypting and the proxy the HTTPS, and it has the same token, OAuth, Host and Origin checks as the other. A tunnel with no `MCP_AUTH_TOKEN` and no OAuth refuses to start, like any listener beyond this machine.
+
+**On the proxy**, forward the name to that address. In Traefik 3, with a wildcard certificate for the names (a DNS challenge):
+
 ```yaml
-# traefik.yml on the same server: 443 with a wildcard certificate for
-# *.tunnel.omnimem.cloud (DNS-01), forwarding to the tunnel address
 http:
   routers:
     omnimem:
-      rule: "HostRegexp(`{sub:[a-z0-9-]+}.tunnel.omnimem.cloud`)"
+      rule: "HostRegexp(`^[a-z0-9-]+\\.tunnel\\.omnimem\\.cloud$`)"
       tls: { certResolver: le }
       service: omnimem
   services:
     omnimem:
       loadBalancer:
         servers:
-          - url: "http://10.66.66.2:6875"
+          - url: "http://10.66.66.2:8765"
 ```
 
-On the OmniMem side, paste the peer config the server gives you into the panel's **Tunnel** page (or run `sudo omnimem-tunnel peer.conf` on a cloud image). The config is saved to `<data folder>/wireguard/<interface>.conf` with mode 0600, because it holds a private key. At the next start OmniMem brings the tunnel up with `wg-quick` (the cloud image grants the service CAP_NET_ADMIN for exactly this), waits for the first handshake, and — with no `MCP_HOST` of your own — listens on the tunnel's address, here `10.66.66.2`, port `MCP_PORT` (6875 in the example). Traefik then reaches it at `http://10.66.66.2:6875`.
-
-Then point clients at `https://something.tunnel.omnimem.cloud/mcp`, and set:
+Then tell OmniMem its public name, so it accepts it as a `Host`, and give clients that:
 
 ```
-MCP_AUTH_TOKEN=…                        # required: the tunnel address is not loopback
 MCP_PUBLIC_URL=https://something.tunnel.omnimem.cloud
-MCP_ALLOWED_HOSTS=something.tunnel.omnimem.cloud
 ```
 
-TLS is the proxy's (the wildcard certificate above), so OmniMem itself stays plain HTTP on 6875. `WIREGUARD_HANDSHAKE_TIMEOUT` (default 30s) bounds the wait for the handshake; a tunnel that cannot come up stops the start, it doesn't serve anyway. The panel's Tunnel page shows the interface, each peer's endpoint, the last handshake and the traffic.
+To reach the settings panel through the proxy as well, name the proxy's tunnel address in `ADMIN_TRUSTED_PROXIES` (`10.66.66.1` here), so its word that the request arrived over HTTPS counts.
+
+What it deliberately doesn't do:
+
+- **It isn't `wg-quick`.** OmniMem makes the interface itself and never runs as root. `PostUp` and the other hooks in a config are never run, and `DNS` and `Table` are ignored; the Tunnel page names any it found
+- **It never becomes this machine's default route.** `AllowedIPs = 0.0.0.0/0` is accepted from the server but only the tunnel's own networks are routed down it, so OmniMem's calls to Claude and your feeds leave as they always did. With a one-host `Address` (`/32`) that leaves no way back to the proxy, which the Tunnel page refuses: give the address its network, as above
+- **A tunnel that is down stops nothing.** If the server isn't there, the config is wrong or someone removes the interface, OmniMem says so in its log and on the Tunnel page and tries again, after 5 seconds and then less often, up to every 5 minutes. A peer with no `PersistentKeepalive` gets 25 seconds, since an instance that only calls out would otherwise never be reachable
 
 ## Security checklist
 

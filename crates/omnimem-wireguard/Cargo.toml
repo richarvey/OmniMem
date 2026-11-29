@@ -1,6 +1,6 @@
 [package]
 name = "omnimem-wireguard"
-description = "Bringing up an outbound WireGuard tunnel from a wg-quick config file"
+description = "An outbound WireGuard tunnel from a peer config file, made with ip and wg and never wg-quick"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

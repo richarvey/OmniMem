@@ -176,64 +176,21 @@ fn serve_until_shutdown(
     // A certificate OmniMem fetches itself (MCP_ACME_DOMAIN) and its
     // account live beside the database.
     config.tls.keep_in(data_dir(db).join("acme"));
-    // An outbound WireGuard tunnel (WIREGUARD_CONFIG_FILE) comes up before
-    // anything binds or is checked: a tunnel that cannot come up is an
-    // error, not a warning. With the tunnel up and no MCP_HOST of the
-    // operator's own, OmniMem listens on the tunnel's address, so the proxy
-    // in front can reach it down the tunnel and the LAN does not get a
-    // listener; validate() sees that address and asks for a token as usual.
-    let tunnel = match omnimem_wireguard::config_file_from_env() {
-        Some(path) => {
-            let tunnel = omnimem_wireguard::Tunnel::start(
-                &path,
-                omnimem_wireguard::handshake_timeout_from_env(),
-                &omnimem_wireguard::RealRunner,
-            )
-            .map_err(|e| {
-                anyhow!(
-                    "the WireGuard tunnel from {} could not come up: {e}",
-                    path.display()
-                )
-            })?;
-            if omnimem_core::env::var("MCP_HOST").is_none()
-                && (config.host == "127.0.0.1" || config.host == "::1")
-            {
-                info!(
-                    "WIREGUARD_CONFIG_FILE set and no MCP_HOST: listening on the tunnel address {}",
-                    tunnel.address()
-                );
-                config.host = tunnel.address().to_string();
-            }
-            info!(
-                "the WireGuard tunnel is up on {} ({}), reachable at {}",
-                tunnel.iface(),
-                path.display(),
-                tunnel.address()
-            );
-            Some(tunnel)
-        }
-        None => None,
-    };
     config.validate()?;
-    // The panel shows the tunnel's status while the services run.
-    if let (Some(t), Some(panel)) = (&tunnel, &panel) {
+    // An outbound WireGuard tunnel is a second way in, so it can't be one
+    // nothing authenticates. Said before anything opens, like a public bind.
+    let tunnel_conf = omnimem_wireguard::config_file_from_env();
+    if tunnel_conf.is_some() && !config.authenticated() {
+        return Err(anyhow!(
+            "refusing to start: WIREGUARD_CONFIG_FILE is set but no authentication is configured. \
+             Set MCP_AUTH_TOKEN or turn on OAuth (OAUTH_ENABLED), or unset WIREGUARD_CONFIG_FILE"
+        ));
+    }
+    if let Some(panel) = &panel {
         panel.set_data_dir(data_dir(db));
-        let status = panel.tunnel_status();
-        let iface = t.iface().to_owned();
-        let shutdown = shutdown.clone();
-        std::thread::Builder::new()
-            .name("wireguard-status".into())
-            .spawn(move || {
-                while !shutdown.is_cancelled() {
-                    if let Ok(s) = omnimem_wireguard::status(&iface, &omnimem_wireguard::RealRunner)
-                    {
-                        *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
-                    }
-                    std::thread::sleep(Duration::from_secs(10));
-                }
-            })?;
     }
     let engine = Arc::new(open_engine(db)?);
+    let tunnel_report = panel.as_ref().map(Panel::tunnel_status);
     let admin = match panel {
         Some(panel) if admin_panel_enabled() => {
             panel.set_engine(engine.clone());
@@ -301,7 +258,22 @@ fn serve_until_shutdown(
             shutdown.clone(),
             Duration::from_mins(1),
         ));
-        let mcp_url = local_mcp_url(listener.local_addr()?, config.tls.is_on());
+        let bound = listener.local_addr()?;
+        if let Some(conf) = tunnel_conf {
+            tokio::spawn(keep_tunnel(
+                TunnelServer {
+                    engine: engine.clone(),
+                    config: config.clone(),
+                    admin: admin.clone(),
+                    port: bound.port(),
+                },
+                conf,
+                Arc::new(omnimem_wireguard::RealRunner),
+                tunnel_report.unwrap_or_default(),
+                shutdown.clone(),
+            ));
+        }
+        let mcp_url = local_mcp_url(bound, config.tls.is_on());
         let count: Counter = {
             let engine = engine.clone();
             Arc::new(move || count_memories(&engine))
@@ -318,6 +290,145 @@ fn serve_until_shutdown(
         error!("the enrichment worker panicked");
     }
     served
+}
+
+/// What the tunnel's listener serves: the same server on the same port.
+struct TunnelServer {
+    engine: Arc<Engine>,
+    config: ServerConfig,
+    admin: Option<axum::Router>,
+    port: u16,
+}
+
+/// How long after a failure the tunnel is tried again, at first and at most.
+const TUNNEL_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_mins(5));
+/// How often a tunnel that is up is looked at.
+const TUNNEL_CHECK: Duration = Duration::from_secs(15);
+
+/// Keep the WireGuard tunnel in `conf` up and OmniMem listening on its
+/// address until shutdown, saying how it is doing in `report` for the panel.
+/// Nothing here stops the services: a config that won't load, a server that
+/// isn't there yet or an interface someone took away is logged, shown and
+/// tried again, less often each time, while OmniMem goes on answering where
+/// it always did.
+async fn keep_tunnel(
+    server: TunnelServer,
+    conf: PathBuf,
+    runner: Arc<dyn omnimem_wireguard::Runner>,
+    report: omnimem_settings::TunnelStatusCell,
+    shutdown: CancellationToken,
+) {
+    let say = |r: omnimem_wireguard::Report| {
+        *report
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+    };
+    let mut wait = TUNNEL_RETRY.0;
+    while !shutdown.is_cancelled() {
+        let up = {
+            let (conf, runner) = (conf.clone(), runner.clone());
+            tokio::task::spawn_blocking(move || omnimem_wireguard::Tunnel::start(&conf, runner))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        };
+        let problem = match up {
+            Ok(tunnel) => {
+                let ran = std::time::Instant::now();
+                let problem = serve_on_tunnel(&server, tunnel, &say, &shutdown).await;
+                // One that stayed up a while starts the waits over.
+                if ran.elapsed() > TUNNEL_RETRY.1 {
+                    wait = TUNNEL_RETRY.0;
+                }
+                problem
+            }
+            Err(problem) => problem,
+        };
+        if shutdown.is_cancelled() {
+            return;
+        }
+        tracing::warn!(
+            error = %problem,
+            retry_in_seconds = wait.as_secs(),
+            "the WireGuard tunnel is down"
+        );
+        let iface = conf
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        say(omnimem_wireguard::Report {
+            interface: iface,
+            listening: None,
+            status: None,
+            error: Some(problem),
+        });
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(TUNNEL_RETRY.1);
+    }
+}
+
+/// Listen on a tunnel's address until shutdown or until the tunnel goes,
+/// and say why it stopped. The interface is taken away on the way out.
+async fn serve_on_tunnel(
+    server: &TunnelServer,
+    tunnel: omnimem_wireguard::Tunnel,
+    say: &(dyn Fn(omnimem_wireguard::Report) + Sync),
+    shutdown: &CancellationToken,
+) -> String {
+    let addr = SocketAddr::new(tunnel.address(), server.port);
+    let iface = tunnel.iface().to_owned();
+    let tunnel = Arc::new(tunnel);
+    let stop = shutdown.child_token();
+    let problem = match TcpListener::bind(addr).await {
+        Err(e) => format!("could not listen on {addr}: {e}"),
+        Ok(listener) => {
+            let addr = listener.local_addr().unwrap_or(addr);
+            info!(interface = %iface, address = %addr, "the WireGuard tunnel is up");
+            // The proxy at the far end may ask for this address by number.
+            let mut config = server.config.clone();
+            config.extra_hosts.push(addr.ip().to_string());
+            let serving = omnimem_mcp::serve_also(
+                server.engine.clone(),
+                &config,
+                listener,
+                stop.clone(),
+                server.admin.clone(),
+            );
+            tokio::pin!(serving);
+            let mut checks = tokio::time::interval(TUNNEL_CHECK);
+            loop {
+                tokio::select! {
+                    served = &mut serving => break match served {
+                        Ok(()) => "stopped".to_owned(),
+                        Err(e) => e.to_string(),
+                    },
+                    _ = checks.tick() => {
+                        let asked = tunnel.clone();
+                        let status = tokio::task::spawn_blocking(move || asked.status())
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                        match status {
+                            Ok(status) => say(omnimem_wireguard::Report {
+                                interface: iface.clone(),
+                                listening: Some(addr.to_string()),
+                                status: Some(status),
+                                error: None,
+                            }),
+                            // The interface has gone: start again.
+                            Err(problem) => break problem,
+                        }
+                    }
+                }
+            }
+        }
+    };
+    stop.cancel();
+    // `ip link del`, which blocks; and the status check may hold the other
+    // reference for a moment yet.
+    let _ = tokio::task::spawn_blocking(move || drop(tunnel)).await;
+    problem
 }
 
 /// Run on both service entry points, including a headless server that never
@@ -541,40 +652,194 @@ mod tests {
     }
 
     #[test]
-    fn a_tunnel_that_cannot_come_up_fails_before_anything_opens() {
-        let _env = crate::test_env_lock();
-        // SAFETY: this test holds the lock for the whole run, and puts the
-        // variable back as it found it.
-        let saved = std::env::var_os("WIREGUARD_CONFIG_FILE");
-        unsafe {
-            std::env::set_var("WIREGUARD_CONFIG_FILE", "/no/such/omnimem.conf");
-        }
-        let states = std::sync::Mutex::new(Vec::new());
+    fn a_tunnel_nothing_authenticates_is_refused_before_anything_opens() {
+        let _env = crate::TestEnv::set(&[
+            (
+                "WIREGUARD_CONFIG_FILE",
+                Some("/no/such/omnimem.conf".as_ref()),
+            ),
+            ("MCP_HOST", None),
+            ("MCP_AUTH_TOKEN", None),
+            ("OAUTH_ENABLED", None),
+            ("MCP_TLS_CERT", None),
+            ("MCP_TLS_KEY", None),
+            ("MCP_ACME_DOMAIN", None),
+        ]);
         let result = run_services(
             Path::new("/nonexistent/omnimem.db"),
             CancellationToken::new(),
             false,
             None,
-            Some(&|s| states.lock().unwrap().push(s)),
+            None,
             &|_| {},
         );
-        // SAFETY: this test held the lock throughout.
-        unsafe {
-            match &saved {
-                Some(value) => std::env::set_var("WIREGUARD_CONFIG_FILE", value),
-                None => std::env::remove_var("WIREGUARD_CONFIG_FILE"),
-            }
-        }
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(err.contains("WireGuard tunnel"), "{err}");
-        assert!(err.contains("/no/such/omnimem.conf"), "{err}");
-        let states = states.into_inner().unwrap();
-        assert_eq!(states.len(), 2, "{states:?}");
-        assert_eq!(states[0], ServiceState::Starting);
+        let problem = format!("{:#}", result.unwrap_err());
         assert!(
-            matches!(&states[1], ServiceState::Failed(f) if f.contains("WireGuard")),
-            "{states:?}"
+            problem.contains("WIREGUARD_CONFIG_FILE is set but no authentication"),
+            "{problem}"
         );
+    }
+
+    /// `ip` and `wg` as a machine with WireGuard answers them, or one where
+    /// the interface can't be made.
+    struct Commands {
+        seen: std::sync::Mutex<Vec<String>>,
+        works: bool,
+    }
+
+    impl omnimem_wireguard::Runner for Commands {
+        fn run(
+            &self,
+            program: &str,
+            args: &[&str],
+            _input: Option<&str>,
+        ) -> Result<omnimem_wireguard::CmdOutput, String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(format!("{program} {}", args.join(" ")));
+            Ok(omnimem_wireguard::CmdOutput {
+                ok: self.works,
+                stdout: "private\tpublic\t51820\toff\npeer\t(none)\t192.0.2.1:51820\t10.66.66.0/24\t0\t0\t0\t25\n".into(),
+                stderr: "Operation not permitted".into(),
+            })
+        }
+    }
+
+    struct NoModel;
+
+    impl omnimem_core::TextEmbedder for NoModel {
+        fn dimension(&self) -> usize {
+            omnimem_core::VECTOR_DIM
+        }
+        fn embed_texts(
+            &self,
+            texts: &[&str],
+        ) -> Result<Vec<Vec<f32>>, omnimem_core::EmbeddingError> {
+            Ok(texts
+                .iter()
+                .map(|_| vec![0.0; omnimem_core::VECTOR_DIM])
+                .collect())
+        }
+    }
+
+    /// A config whose tunnel address is this machine's own, so the listener
+    /// the tunnel gets can be bound and asked without a tunnel.
+    fn tunnel_conf(name: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("omnimem-tunnel-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conf = dir.join("omnimem.conf");
+        // Base64 of made-up bytes, never real keys.
+        std::fs::write(
+            &conf,
+            "[Interface]\nPrivateKey = MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\nAddress = 127.0.0.1/32\n\
+             [Peer]\nPublicKey = ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=\n\
+             Endpoint = 192.0.2.1:51820\nAllowedIPs = 10.66.66.0/24\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o600)).unwrap();
+        conf
+    }
+
+    fn tunnel_server() -> TunnelServer {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        TunnelServer {
+            engine: Arc::new(Engine::new(
+                store,
+                Arc::new(NoModel),
+                EngineConfig::default(),
+            )),
+            config: ServerConfig {
+                auth_token: Some("made-up-for-the-test".into()),
+                ..ServerConfig::default()
+            },
+            admin: None,
+            port: 0,
+        }
+    }
+
+    async fn reported(
+        report: &omnimem_settings::TunnelStatusCell,
+        wanted: impl Fn(&omnimem_wireguard::Report) -> bool,
+    ) -> omnimem_wireguard::Report {
+        for _ in 0..500 {
+            if let Some(r) = report.lock().unwrap().clone().filter(|r| wanted(r)) {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never reported: {:?}", report.lock().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn omnimem_answers_on_the_tunnels_address_and_takes_the_interface_away_after() {
+        let conf = tunnel_conf("up");
+        let runner = Arc::new(Commands {
+            seen: Default::default(),
+            works: true,
+        });
+        let report = omnimem_settings::TunnelStatusCell::default();
+        let shutdown = CancellationToken::new();
+        let kept = tokio::spawn(keep_tunnel(
+            tunnel_server(),
+            conf.clone(),
+            runner.clone(),
+            report.clone(),
+            shutdown.clone(),
+        ));
+        let up = reported(&report, |r| r.listening.is_some()).await;
+        assert_eq!((up.interface.as_str(), &up.error), ("omnimem", &None));
+        assert_eq!(up.status.unwrap().peers[0].endpoint, "192.0.2.1:51820");
+
+        let base = format!("http://{}", up.listening.unwrap());
+        let client = reqwest::Client::new();
+        let health = client.get(format!("{base}/healthz")).send().await.unwrap();
+        assert_eq!(health.status(), 200);
+        // The same guards as the main listener: no token, no MCP.
+        let mcp = client.post(format!("{base}/mcp")).send().await.unwrap();
+        assert_eq!(mcp.status(), 401);
+
+        shutdown.cancel();
+        kept.await.unwrap();
+        let seen = runner.seen.lock().unwrap().clone();
+        assert_eq!(seen[0], "ip link add dev omnimem type wireguard");
+        assert_eq!(seen.last().unwrap(), "ip link del dev omnimem", "{seen:?}");
+        let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tunnel_that_wont_come_up_is_reported_and_stops_nothing() {
+        let conf = tunnel_conf("down");
+        let runner = Arc::new(Commands {
+            seen: Default::default(),
+            works: false,
+        });
+        let report = omnimem_settings::TunnelStatusCell::default();
+        let shutdown = CancellationToken::new();
+        let kept = tokio::spawn(keep_tunnel(
+            tunnel_server(),
+            conf.clone(),
+            runner,
+            report.clone(),
+            shutdown.clone(),
+        ));
+        let down = reported(&report, |r| r.error.is_some()).await;
+        assert_eq!(down.listening, None);
+        let problem = down.error.unwrap();
+        assert!(problem.contains("ip link add dev omnimem"), "{problem}");
+        assert!(problem.contains("Operation not permitted"), "{problem}");
+        // Waiting to try again, and ending at once when told to.
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_secs(5), kept)
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(conf.parent().unwrap());
     }
 
     #[test]

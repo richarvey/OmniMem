@@ -1,174 +1,230 @@
-//! `/tunnel`: the WireGuard tunnel page — saving a pasted config writes a
-//! 0600 file under the data folder and sets WIREGUARD_CONFIG_FILE, a bad
-//! config is refused without writing anything, and removing unsets the
-//! setting and deletes the file the panel wrote.
+//! `/tunnel`: what the page says of a tunnel that is up, waiting or down,
+//! and that a config is only saved where it could come up. Saving needs a
+//! Linux server allowed to make an interface, which a test run isn't, so
+//! the write itself is checked where it lives; here it is the refusals,
+//! the removal and the page.
 
-use crate::support::{get, panel, post, scratch, text};
+use std::sync::{Arc, Mutex};
 
+use omnimem_wireguard::{PeerStatus, Report, Status};
+
+use crate::support::{Scratch, get, panel, post, scratch, text};
+
+// Base64 of made-up bytes, never real keys.
 const KEY: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 const PEER: &str = "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=";
 
-fn valid_config() -> String {
+fn config(address: &str, allowed: &str) -> String {
     format!(
-        "[Interface]\nPrivateKey = {KEY}\nAddress = 10.66.66.2/32\n\n[Peer]\nPublicKey = {PEER}\nEndpoint = wg.example.com:51820\nAllowedIPs = 0.0.0.0/0\n"
+        "[Interface]\nPrivateKey = {KEY}\nAddress = {address}\nPostUp = touch /tmp/x\n\n\
+         [Peer]\nPublicKey = {PEER}\nEndpoint = wg.example.com:51820\nAllowedIPs = {allowed}\n"
     )
 }
 
-fn panel_with_dirs() -> (
-    omnimem_settings::Panel,
-    std::sync::Arc<omnimem_engine::Engine>,
-    crate::support::Scratch,
-    std::path::PathBuf,
-) {
-    let (panel, engine) = panel();
+fn with_settings() -> (omnimem_settings::Panel, Scratch, std::path::PathBuf) {
+    let (panel, _engine) = panel();
     let scratch = scratch("tunnel");
     let settings = scratch.0.join("omnimem.env");
     std::fs::write(&settings, "MCP_PORT=8765\n").unwrap();
     panel.set_settings_path(settings.clone());
     panel.set_data_dir(scratch.0.clone());
-    (panel, engine, scratch, settings)
+    (panel, scratch, settings)
 }
 
-#[tokio::test]
-async fn saving_a_config_writes_a_private_file_and_sets_the_setting() {
-    let (panel, _engine, scratch, settings) = panel_with_dirs();
-    let body = format!("config={}&iface=omnimem", urlencode(&valid_config()));
-    let response = post(&panel, "/tunnel", &body).await;
-    assert!(response.status().is_redirection(), "{}", response.status());
-
-    let conf = scratch.0.join("wireguard/omnimem.conf");
-    let written = std::fs::read_to_string(&conf).unwrap();
-    assert_eq!(written, valid_config());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&conf).unwrap().permissions().mode() & 0o777,
-            0o600,
-            "the config holds a private key"
-        );
+fn location(response: &axum::http::Response<Vec<u8>>) -> String {
+    let raw = response.headers()["location"].to_str().unwrap().as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hex = std::str::from_utf8(&raw[i + 1..i + 3]).unwrap();
+            out.push(u8::from_str_radix(hex, 16).unwrap());
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
     }
-    let settings = std::fs::read_to_string(&settings).unwrap();
-    assert!(
-        settings.contains(&format!("WIREGUARD_CONFIG_FILE={}", conf.display())),
-        "{settings}"
-    );
+    String::from_utf8(out).unwrap()
 }
 
-#[tokio::test]
-async fn an_invalid_config_is_refused_and_nothing_is_written() {
-    let (panel, _engine, scratch, settings) = panel_with_dirs();
-    let body = format!(
-        "config={}",
-        urlencode("[Interface]\nAddress = 10.0.0.2/32\n")
-    );
-    let response = post(&panel, "/tunnel", &body).await;
-    assert_eq!(response.status(), 500, "{}", text(&response));
-    assert!(
-        text(&response).contains("PrivateKey"),
-        "{}",
-        text(&response)
-    );
-    assert!(!scratch.0.join("wireguard").exists());
-    assert!(
-        !std::fs::read_to_string(&settings)
-            .unwrap()
-            .contains("WIREGUARD_CONFIG_FILE")
-    );
-}
-
-#[tokio::test]
-async fn a_bad_interface_name_is_refused() {
-    let (panel, _engine, _scratch, _settings) = panel_with_dirs();
-    let body = format!("config={}&iface=has-dash", urlencode(&valid_config()));
-    let response = post(&panel, "/tunnel", &body).await;
-    assert_eq!(response.status(), 500);
-    assert!(
-        text(&response).contains("interface name"),
-        "{}",
-        text(&response)
-    );
-}
-
-#[tokio::test]
-async fn removing_unsets_the_setting_and_deletes_the_file_the_panel_wrote() {
-    let (panel, _engine, scratch, settings) = panel_with_dirs();
-    let body = format!("config={}", urlencode(&valid_config()));
-    post(&panel, "/tunnel", &body).await;
-    let conf = scratch.0.join("wireguard/omnimem.conf");
-    assert!(conf.is_file());
-
-    // The setting is what the process would read; point the env at it so
-    // remove() sees the file as ours. Set and cleared around the await.
-    {
-        let _env = env_lock();
-        unsafe { std::env::set_var("WIREGUARD_CONFIG_FILE", &conf) };
-    }
-    let response = post(&panel, "/tunnel/remove", "").await;
-    {
-        let _env = env_lock();
-        unsafe { std::env::remove_var("WIREGUARD_CONFIG_FILE") };
-    }
-    assert!(response.status().is_redirection());
-    assert!(!conf.exists(), "the panel's own config file is deleted");
-    let parsed = omnimem_core::env::parse_settings(&std::fs::read_to_string(&settings).unwrap());
-    assert!(
-        parsed
-            .get("WIREGUARD_CONFIG_FILE")
-            .is_none_or(|v| v.is_empty()),
-        "the setting is empty, which reads as unset: {parsed:?}"
-    );
-}
-
-#[tokio::test]
-async fn the_page_shows_the_running_tunnel_and_a_form_to_replace_it() {
-    let (panel, _engine, scratch, _settings) = panel_with_dirs();
-    panel.set_tunnel_status(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        omnimem_wireguard::parse_dump(
-            "omnimem",
-            "omnimem\tDUMPPRIVATEKEYLEAK\tpub\t51820\toff\npeer\t(none)\twg.example.com:51820\t0.0.0.0/0\t1800000000\t1024\t2048\t25\n",
-            1_800_000_100,
-        ),
-    ))));
-    let response = get(&panel, "/tunnel").await;
-    assert_eq!(response.status(), 200, "{}", text(&response));
-    let page = text(&response);
-    assert!(page.contains("omnimem"), "{page}");
-    assert!(page.contains("wg.example.com:51820"), "{page}");
-    assert!(page.contains("100s ago"), "{page}");
-    assert!(page.contains("Save tunnel config"), "{page}");
-    assert!(
-        !page.contains("DUMPPRIVATEKEYLEAK"),
-        "the dump's private key must not render"
-    );
-    let _ = scratch;
-}
-
-#[tokio::test]
-async fn without_a_data_folder_the_page_says_so_and_offers_no_form() {
-    let (panel, _engine) = panel();
-    let response = get(&panel, "/tunnel").await;
-    assert_eq!(response.status(), 200);
-    let page = text(&response);
-    assert!(page.contains("No tunnel is configured"), "{page}");
-    assert!(!page.contains("Save tunnel config"), "{page}");
-}
-
-fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Percent-encode a form value, enough for the config's characters.
-fn urlencode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
+fn form(config: &str) -> String {
+    let mut out = String::from("config=");
+    for b in config.replace('\n', "\r\n").bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
+}
+
+fn report(error: Option<&str>, handshake_age: Option<u64>) -> Report {
+    Report {
+        interface: "omnimem".into(),
+        listening: error.is_none().then(|| "10.66.66.2:8765".to_owned()),
+        status: error.is_none().then(|| Status {
+            interface: "omnimem".into(),
+            peers: vec![PeerStatus {
+                public_key: PEER.into(),
+                endpoint: "192.0.2.1:51820".into(),
+                allowed_ips: "10.66.66.0/24".into(),
+                handshake_age,
+                rx: 1024,
+                tx: 2048,
+            }],
+        }),
+        error: error.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn a_config_that_cant_work_is_refused_with_the_reason_and_nothing_is_written() {
+    let (panel, scratch, settings) = with_settings();
+    for (config, reason) in [
+        (
+            "[Interface]\nAddress = 10.0.0.2/24\n".to_owned(),
+            "no [Interface] PrivateKey",
+        ),
+        (config("10.66.66.2/32", "0.0.0.0/0"), "find their way back"),
+        // One that would work is still refused where it couldn't come up:
+        // nothing authenticates callers, in a test run or anywhere.
+        (config("10.66.66.2/24", "10.66.66.0/24"), "access token"),
+    ] {
+        let response = post(&panel, "/tunnel", &form(&config)).await;
+        assert!(response.status().is_redirection(), "{}", response.status());
+        let to = location(&response);
+        assert!(to.starts_with("/admin/tunnel?error="), "{to}");
+        assert!(to.contains(reason), "{reason:?} not in {to}");
+        assert!(!to.contains("MDEy"), "no key in a URL: {to}");
+    }
+    assert!(!scratch.0.join("wireguard").exists());
+    let after = std::fs::read_to_string(&settings).unwrap();
+    assert!(!after.contains("WIREGUARD_CONFIG_FILE"), "{after}");
+}
+
+#[tokio::test]
+async fn removing_unsets_the_setting_and_deletes_only_the_file_the_page_wrote() {
+    let (panel, scratch, settings) = with_settings();
+    let ours = scratch.0.join("wireguard/omnimem.conf");
+    let theirs = scratch.0.join("by-hand.conf");
+    std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+    for conf in [&theirs, &ours] {
+        std::fs::write(conf, config("10.66.66.2/24", "10.66.66.0/24")).unwrap();
+        std::fs::write(
+            &settings,
+            format!("MCP_PORT=8765\nWIREGUARD_CONFIG_FILE={}\n", conf.display()),
+        )
+        .unwrap();
+        let response = post(&panel, "/tunnel/remove", "").await;
+        assert!(location(&response).contains("message=Removed"));
+        let left = omnimem_core::env::parse_settings(&std::fs::read_to_string(&settings).unwrap());
+        assert!(
+            left.get("WIREGUARD_CONFIG_FILE")
+                .is_none_or(String::is_empty),
+            "{left:?}"
+        );
+        assert_eq!(left.get("MCP_PORT").map(String::as_str), Some("8765"));
+    }
+    assert!(!ours.exists());
+    assert!(
+        theirs.exists(),
+        "a file put there by hand is not the page's to delete"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_page_describes_a_saved_config_without_its_keys() {
+    use std::os::unix::fs::PermissionsExt;
+    let (panel, scratch, settings) = with_settings();
+    let conf = scratch.0.join("wireguard/omnimem.conf");
+    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+    std::fs::write(&conf, config("10.66.66.2/32", "10.66.66.0/24, 0.0.0.0/0")).unwrap();
+    std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(
+        &settings,
+        format!("WIREGUARD_CONFIG_FILE={}\n", conf.display()),
+    )
+    .unwrap();
+
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("No tunnel is running"), "{page}");
+    assert!(page.contains("applies at the next start"), "{page}");
+    assert!(
+        page.contains("10.66.66.2/32") && page.contains("wg.example.com:51820"),
+        "{page}"
+    );
+    assert!(
+        page.contains("routing <span class=\"mono\">10.66.66.0/24</span>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("doesn&#x27;t send this machine&#x27;s own traffic")
+            || page.contains("own traffic"),
+        "{page}"
+    );
+    assert!(page.contains("never run: PostUp"), "{page}");
+    assert!(
+        !page.contains(KEY) && !page.contains(PEER),
+        "no key on the page"
+    );
+
+    // One that others can read is said to be, not read.
+    std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("chmod 600"), "{page}");
+}
+
+#[tokio::test]
+async fn the_page_says_how_a_running_tunnel_is_doing() {
+    let (panel, _scratch, _settings) = with_settings();
+    let cell = Arc::new(Mutex::new(Some(report(None, Some(40)))));
+    panel.set_tunnel_status(cell.clone());
+
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("connected"), "{page}");
+    assert!(page.contains("http://10.66.66.2:8765"), "{page}");
+    assert!(
+        page.contains("192.0.2.1:51820") && page.contains("40 s ago"),
+        "{page}"
+    );
+    let dashboard = text(&get(&panel, "/").await);
+    assert!(dashboard.contains("connected, answering on"), "{dashboard}");
+
+    *cell.lock().unwrap() = Some(report(None, None));
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(
+        page.contains("shaken hands yet") && page.contains("never"),
+        "{page}"
+    );
+
+    *cell.lock().unwrap() = Some(report(
+        Some("`ip link add dev omnimem type wireguard` failed: Operation not permitted"),
+        None,
+    ));
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(
+        page.contains("keeps trying") && page.contains("Operation not permitted"),
+        "{page}"
+    );
+    let dashboard = text(&get(&panel, "/").await);
+    assert!(
+        dashboard.contains("down, and being tried again"),
+        "{dashboard}"
+    );
+}
+
+#[tokio::test]
+async fn without_a_tunnel_the_dashboard_says_nothing_and_the_page_says_why_it_cant_add_one() {
+    let (panel, _engine) = panel();
+    let dashboard = text(&get(&panel, "/").await);
+    assert!(
+        !dashboard.contains("WireGuard"),
+        "no card for a feature not in use"
+    );
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("No tunnel is running"), "{page}");
+    assert!(page.contains("no settings file"), "{page}");
+    assert!(!page.contains("Save tunnel config"), "{page}");
 }

@@ -21,8 +21,3 @@
 # curl-auth-user rule reads as credentials. Both are synthetic.
 2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-settings/tests/edges/skills.rs:generic-api-key:339
 2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-transcripts/tests/vibe_shapes.rs:curl-auth-user:1065
-
-# The WireGuard feature's synthetic test keys: base64 of 32 bytes of digits,
-# made up for the parser and omnimem-tunnel checks. Never real keys.
-78c8978d411e51c994e17e8f60939dcf21af7571:scripts/cloud-package-check.sh:generic-api-key:54
-78c8978d411e51c994e17e8f60939dcf21af7571:crates/omnimem-wireguard/src/lib.rs:generic-api-key:668

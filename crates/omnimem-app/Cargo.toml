@@ -11,6 +11,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The panel's router, handed on to the tunnel's listener.
+axum.workspace = true
 directories.workspace = true
 omnimem-core.workspace = true
 omnimem-embed.workspace = true

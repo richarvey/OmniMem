@@ -152,8 +152,7 @@ impl ServerConfig {
         if let TlsSetup::Invalid(problem) = &self.tls {
             return Err(ServerError::Tls(problem.clone()));
         }
-        let authenticated = self.auth_token.is_some() || matches!(self.oauth, OAuthSetup::On(_));
-        if !authenticated && !LOOPBACK.contains(&self.host.as_str()) {
+        if !self.authenticated() && !LOOPBACK.contains(&self.host.as_str()) {
             return Err(ServerError::Unauthenticated(self.host.clone()));
         }
         Ok(())
@@ -488,6 +487,41 @@ pub async fn serve(
     shutdown: CancellationToken,
 ) -> Result<(), ServerError> {
     serve_with(engine, config, listener, shutdown, None).await
+}
+
+impl ServerConfig {
+    /// Whether anything authenticates a caller: a token or OAuth. A listener
+    /// beyond this machine is refused without one.
+    pub fn authenticated(&self) -> bool {
+        self.auth_token.is_some() || matches!(self.oauth, OAuthSetup::On(_))
+    }
+}
+
+/// A second way in to the same server, over plain HTTP whatever the main
+/// listener answers: the WireGuard tunnel's address, where the tunnel does
+/// the encrypting and a proxy at its far end the HTTPS. It has a router of
+/// its own, so an MCP session belongs to the listener it was opened on.
+/// Refused without a token or OAuth, like any listener beyond this machine.
+pub async fn serve_also(
+    engine: Arc<Engine>,
+    config: &ServerConfig,
+    listener: TcpListener,
+    shutdown: CancellationToken,
+    admin: Option<Router>,
+) -> Result<(), ServerError> {
+    let local: SocketAddr = listener.local_addr()?;
+    if !config.authenticated() {
+        return Err(ServerError::Unauthenticated(local.ip().to_string()));
+    }
+    let app = router_with(engine, config, shutdown.clone(), admin)?;
+    info!(address = %local, "OmniMem MCP server also listening on /mcp");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move { shutdown.cancelled().await })
+    .await?;
+    Ok(())
 }
 
 /// [`serve`] with the settings panel mounted, as [`router_with`] does.

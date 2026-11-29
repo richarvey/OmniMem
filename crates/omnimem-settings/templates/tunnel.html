@@ -1,54 +1,89 @@
 {% extends "base.html" %}
-{% block title %}WireGuard tunnel — OmniMem{% endblock %}
+{% block title %}Tunnel — OmniMem{% endblock %}
 {% block content %}
+<header class="page-header">
+  <h1>WireGuard tunnel</h1>
+</header>
 
-<section class="panel dash-wide" aria-labelledby="tunnel-h">
-  <h2 id="tunnel-h" class="section-heading">WireGuard tunnel</h2>
-  <p class="note-bar">
-    An outbound tunnel from a wg-quick config, so a proxy in front of your WireGuard server
-    (Traefik, say) can forward <span class="mono">*.tunnel.omnimem.cloud</span> on 443 down the
-    tunnel to this OmniMem. See <a href="https://omnimem.org/docs/remote-access.html#wireguard-tunnel-to-your-own-server">the guide</a>.
-  </p>
+{% if message %}
+<div class="flash flash-success" role="status">
+  {{ message }}
+  <button class="flash-close" data-dismiss>&times;</button>
+</div>
+{% endif %}
 
-  {% if configured %}
-  <p>Configured from <span class="mono">{{ configured }}</span> (applies at the next start).</p>
+{% if error %}
+<div class="flash flash-error" role="alert">
+  {{ error }}
+  <button class="flash-close" data-dismiss>&times;</button>
+</div>
+{% endif %}
+
+<p class="note-bar">OmniMem calls out to your WireGuard server and also listens on its tunnel address, so a proxy there can forward a public name to it. Nothing is opened on this machine's own address.</p>
+
+<section class="panel" aria-labelledby="tunnel-now-h">
+  <h2 id="tunnel-now-h" class="section-heading">Now</h2>
+  {% if report %}
+    {% if report.error %}
+    <p><span class="badge deprioritised">down</span> <span class="mono">{{ report.interface }}</span> isn't up, and OmniMem keeps trying: {{ report.error }}</p>
+    {% else %}
+    <p>
+      {% if report.connected %}<span class="badge active">connected</span>{% else %}<span class="badge deprioritised">waiting</span>{% endif %}
+      <span class="mono">{{ report.interface }}</span> is up and OmniMem answers on <span class="mono">http://{{ report.listening }}</span>{% if not report.connected %}, but the server hasn't shaken hands yet: check its peer entry has this config's public key and that its UDP port is open{% endif %}.
+    </p>
+    <table>
+      <caption class="visually-hidden">Peers</caption>
+      <thead><tr><th scope="col">Server</th><th scope="col">Networks</th><th scope="col">Last handshake</th><th scope="col">Received</th><th scope="col">Sent</th></tr></thead>
+      <tbody>
+        {% for p in report.peers %}
+        <tr>
+          <td class="mono">{{ p.endpoint }}</td>
+          <td class="mono">{{ p.allowed_ips }}</td>
+          <td>{% if p.handshake_age is none %}never{% else %}{{ p.handshake_age }} s ago{% endif %}</td>
+          <td class="mono">{{ p.rx }} B</td>
+          <td class="mono">{{ p.tx }} B</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
   {% else %}
-  <p>No tunnel is configured.</p>
+  <p>No tunnel is running.</p>
   {% endif %}
 
-  {% if status %}
-  <table class="kv-table">
-    <tr><th>Interface</th><td class="mono">{{ status.interface }}</td></tr>
-    <tr><th>Listen port</th><td class="mono">{{ status.listen_port or "—" }}</td></tr>
-    {% for p in status.peers %}
-    <tr><th>Peer</th><td class="mono">{{ p.endpoint }} ({{ p.allowed_ips }})</td></tr>
-    <tr><th>Last handshake</th><td>{% if p.handshake_age is not none %}{{ p.handshake_age }}s ago{% else %}never{% endif %}</td></tr>
-    <tr><th>Traffic</th><td class="mono">{{ p.rx }} B in, {{ p.tx }} B out</td></tr>
-    {% endfor %}
-  </table>
-  {% endif %}
-
-  {% if can_save %}
-  <form method="POST" action="{{ admin }}/tunnel" class="config-form">
-    <div class="form-group">
-      <label for="tunnel-config">wg-quick config <span class="mono">[Interface] / [Peer]</span></label>
-      <textarea id="tunnel-config" name="config" class="form-input mono" rows="10"
-                placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.66.66.2/32&#10;&#10;[Peer]&#10;PublicKey = …&#10;Endpoint = wg.example.com:51820&#10;AllowedIPs = 0.0.0.0/0"></textarea>
-      <small class="field-help">Saved to <span class="mono">{{ data_dir }}/wireguard/&lt;interface&gt;.conf</span>, mode 0600: it holds a private key. The interface name comes from the file, or set it here: <input type="text" name="iface" class="form-input field-narrow" placeholder="omnimem"></small>
-    </div>
-    <div class="save-bar">
-      <span class="text-dim">The tunnel comes up at the next start; a proxy in front forwards to its address.</span>
-      <button type="submit" class="btn btn-primary">Save tunnel config</button>
-    </div>
-  </form>
-  {% if configured %}
+  {% if saved %}
+  <p>Config: <span class="mono">{{ saved }}</span>{% if restart_needed %} <span class="badge deprioritised">applies at the next start</span>{% endif %}</p>
+    {% if config.problem %}
+    <p class="text-dim">{{ config.problem }}</p>
+    {% elif config %}
+    <p class="text-dim">Address <span class="mono">{{ config.addresses }}</span>, server <span class="mono">{{ config.endpoints }}</span>{% if config.routes %}, routing <span class="mono">{{ config.routes }}</span>{% endif %}.</p>
+    {% for note in config.notes %}<p class="text-dim">{{ note }}</p>{% endfor %}
+    {% endif %}
   <form method="POST" action="{{ admin }}/tunnel/remove">
     <button type="submit" class="btn">Remove the tunnel</button>
   </form>
-  {% endif %}
-  {% else %}
-  <p class="note-bar">Paste a config here once the app has a data folder and a settings file; on a server, use <span class="mono">omnimem-tunnel</span> instead.</p>
+  {% elif restart_needed %}
+  <p><span class="badge deprioritised">removed, and goes at the next start</span></p>
   {% endif %}
 </section>
 
+<section class="panel" aria-labelledby="tunnel-set-h">
+  <h2 id="tunnel-set-h" class="section-heading">{% if saved %}Replace the config{% else %}Add a config{% endif %}</h2>
+  {% if cannot %}
+  <p>{{ cannot }}</p>
+  {% else %}
+  <form method="POST" action="{{ admin }}/tunnel" class="config-form">
+    <div class="form-group">
+      <label for="tunnel-config">The peer config from your WireGuard server</label>
+      <textarea id="tunnel-config" name="config" class="form-textarea mono" rows="11" required
+                autocomplete="off" spellcheck="false" aria-describedby="tunnel-config-help"></textarea>
+      <small id="tunnel-config-help" class="field-help">An <span class="mono">[Interface]</span> with a PrivateKey and an Address in the tunnel's network (10.66.66.2/24), and a <span class="mono">[Peer]</span> with the server's PublicKey, Endpoint and AllowedIPs. It holds a private key, so it is kept readable by OmniMem alone and never shown again. PostUp and the like are never run.</small>
+    </div>
+    <div class="save-bar">
+      <span class="text-dim">Applies the next time OmniMem starts.</span>
+      <button type="submit" class="btn btn-primary">Save tunnel config</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
 {% endblock %}
