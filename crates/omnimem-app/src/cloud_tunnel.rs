@@ -1,0 +1,720 @@
+//! A tunnel OmniMem Cloud offers an enrolled instance, picked up without
+//! anyone signing in to it: the instance asks, and when the dashboard has
+//! switched a tunnel on for it the answer is the WireGuard server to join.
+//! The supervisor in `services.rs` sees the config file appear and brings
+//! the tunnel up, and takes it down again when the offer is withdrawn.
+//!
+//! On for every enrolled instance on a Linux server unless `CLOUD_TUNNEL`
+//! is false (Ric's decision of 29 November 2026). The instance still only
+//! calls out: to the control plane to ask, and to the WireGuard server.
+//!
+//! What keeps that safe:
+//!
+//! - **The WireGuard key is made here and stays here.** Only its public half
+//!   is sent, so the control plane never holds a key that could join the
+//!   tunnel as this instance.
+//! - **An offer is signed by the control plane**, with the Ed25519 key it
+//!   gave when the instance enrolled (`Enrolment::offers_key`). An enrolment
+//!   without that key is offered nothing. A forged offer would point the
+//!   instance at somebody else's server, so this is the check that matters.
+//! - **An offer is sealed to this instance**: X25519 between a one-time key
+//!   and the instance's WireGuard key, HKDF-SHA256, ChaCha20-Poly1305, with
+//!   the instance id as the associated data. It can carry a preshared key.
+//! - **An older offer is never taken over a newer one** (`serial`).
+//! - **The config is built from the offer's fields**, each checked, and then
+//!   read back through `omnimem_wireguard::parse`, so nothing in an offer
+//!   can become a line of its own, and nothing in it is ever run.
+//!
+//! The protocol, for the control plane (the `omnimem-cloud` repository),
+//! which has neither endpoint nor key yet:
+//!
+//! ```text
+//! enrol's answer gains   "tunnel_key": base64url(Ed25519 public key)
+//!
+//! POST /v1/instances/{id}/tunnel      signed like every other request
+//!   {"public_key": "<the instance's WireGuard public key, base64>"}
+//! 200 {"offer": {"ephemeral", "nonce", "sealed", "signature"},   base64url
+//!      "ask_again_seconds": 300}
+//! 204 or 404: no tunnel for this instance, and any it had is taken down
+//!
+//! signature = Ed25519 over
+//!   "omnimem-cloud-tunnel-v1\n{id}\n{hex sha256(ephemeral || nonce || sealed)}"
+//! key       = HKDF-SHA256(salt "omnimem-cloud-tunnel-v1",
+//!               ikm X25519(ephemeral, instance), info ephemeral || instance public)
+//! sealed    = ChaCha20-Poly1305(key, nonce, aad {id}, the JSON below)
+//!   {"serial": 3, "address": "10.66.66.2/24",
+//!    "server_public_key": "…", "endpoint": "wg.omnimem.cloud:51820",
+//!    "allowed_ips": ["10.66.66.0/24"], "preshared_key": null,
+//!    "public_url": "https://name.tunnel.omnimem.cloud"}
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use aws_lc_rs::agreement::{self, X25519};
+use aws_lc_rs::encoding::{AsBigEndian, Curve25519SeedBin};
+use aws_lc_rs::{aead, hkdf, signature};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tracing::{info, warn};
+
+use crate::cloud::{Enrolment, answer, enrolment, refusal, send_signed};
+
+/// `CLOUD_TUNNEL`: false stops an enrolled instance asking for a tunnel.
+pub const CLOUD_TUNNEL: &str = "CLOUD_TUNNEL";
+
+const CONTEXT: &[u8] = b"omnimem-cloud-tunnel-v1";
+/// How often to ask when the control plane doesn't say, and its limits.
+const ASK_EVERY: u64 = 300;
+const SOONEST: u64 = 60;
+const LATEST: u64 = 3600;
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether an enrolled instance asks for a tunnel: yes, unless told not to.
+pub fn enabled() -> bool {
+    omnimem_core::env::var(CLOUD_TUNNEL).is_none_or(|v| {
+        !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        )
+    })
+}
+
+/// The config the supervisor watches: `<data folder>/cloud/omnimem.conf`.
+pub fn conf_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("omnimem.conf")
+}
+
+fn key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("tunnel.key")
+}
+
+fn applied_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("tunnel.json")
+}
+
+/// What is kept of the offer in force, beside its config: which one it was,
+/// and the name the proxy forwards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub serial: u64,
+    pub public_url: String,
+}
+
+/// The offer in force, if there is one.
+pub fn applied(data_dir: &Path) -> Option<Applied> {
+    let text = std::fs::read_to_string(applied_path(data_dir)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// A file its owner alone can read, written beside and renamed into place.
+fn keep_private(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let folder = path.parent().expect("the file has a folder");
+    std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
+    let beside = path.with_extension("new");
+    let _ = std::fs::remove_file(&beside);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut file = options
+        .open(&beside)
+        .with_context(|| format!("writing {}", beside.display()))?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&beside, path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// This instance's WireGuard key, made the first time it is wanted.
+struct TunnelKey {
+    private: agreement::PrivateKey,
+    /// Both halves as WireGuard writes them: base64 of 32 bytes.
+    private_text: String,
+    public: Vec<u8>,
+}
+
+impl TunnelKey {
+    fn from_seed(seed: &[u8]) -> Result<Self> {
+        let damaged = || anyhow!("the tunnel key file is damaged");
+        let private =
+            agreement::PrivateKey::from_private_key(&X25519, seed).map_err(|_| damaged())?;
+        let public = private
+            .compute_public_key()
+            .map_err(|_| damaged())?
+            .as_ref()
+            .to_vec();
+        Ok(Self {
+            private,
+            private_text: STANDARD.encode(seed),
+            public,
+        })
+    }
+
+    fn load_or_make(data_dir: &Path) -> Result<Self> {
+        let path = key_path(data_dir);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let seed = STANDARD
+                    .decode(text.trim())
+                    .map_err(|_| anyhow!("the tunnel key file is damaged"))?;
+                Self::from_seed(&seed)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let made = agreement::PrivateKey::generate(&X25519)
+                    .map_err(|_| anyhow!("could not make a tunnel key"))?;
+                let seed: Curve25519SeedBin<'static> = made
+                    .as_be_bytes()
+                    .map_err(|_| anyhow!("could not make a tunnel key"))?;
+                let key = Self::from_seed(seed.as_ref())?;
+                keep_private(&path, key.private_text.as_bytes())?;
+                Ok(key)
+            }
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    fn public_text(&self) -> String {
+        STANDARD.encode(&self.public)
+    }
+}
+
+/// An offer as it arrives: sealed and signed.
+#[derive(Debug, Deserialize)]
+struct Envelope {
+    ephemeral: String,
+    nonce: String,
+    sealed: String,
+    signature: String,
+}
+
+/// What an offer says, once opened.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    serial: u64,
+    address: String,
+    server_public_key: String,
+    endpoint: String,
+    allowed_ips: Vec<String>,
+    #[serde(default)]
+    preshared_key: Option<String>,
+    public_url: String,
+}
+
+// By hand, since an offer can hold a preshared key.
+impl std::fmt::Debug for Offer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Offer")
+            .field("serial", &self.serial)
+            .field("endpoint", &self.endpoint)
+            .field("public_url", &self.public_url)
+            .finish_non_exhaustive()
+    }
+}
+
+fn signed_message(instance_id: &str, ephemeral: &[u8], nonce: &[u8], sealed: &[u8]) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    for part in [ephemeral, nonce, sealed] {
+        hasher.update(part);
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut message = CONTEXT.to_vec();
+    message.extend_from_slice(format!("\n{instance_id}\n{digest}").as_bytes());
+    message
+}
+
+fn sealing_key(
+    shared: &[u8],
+    ephemeral: &[u8],
+    instance_public: &[u8],
+) -> Result<aead::LessSafeKey> {
+    let mut key = [0u8; 32];
+    hkdf::Salt::new(hkdf::HKDF_SHA256, CONTEXT)
+        .extract(shared)
+        .expand(&[ephemeral, instance_public], hkdf::HKDF_SHA256)
+        .and_then(|okm| okm.fill(&mut key))
+        .map_err(|_| anyhow!("could not derive the offer's key"))?;
+    let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &key)
+        .map_err(|_| anyhow!("could not derive the offer's key"))?;
+    Ok(aead::LessSafeKey::new(unbound))
+}
+
+/// Check an offer is the control plane's and open it. Every failure says
+/// the same little: which check failed, and nothing of what was sent.
+fn open(enrolment: &Enrolment, key: &TunnelKey, envelope: &Envelope) -> Result<Offer> {
+    let part = |text: &str, what: &str| {
+        URL_SAFE_NO_PAD
+            .decode(text)
+            .map_err(|_| anyhow!("the offer's {what} is not base64"))
+    };
+    let ephemeral = part(&envelope.ephemeral, "key")?;
+    let nonce = part(&envelope.nonce, "nonce")?;
+    let mut sealed = part(&envelope.sealed, "body")?;
+    let signature = part(&envelope.signature, "signature")?;
+    if sealed.len() > 16 * 1024 {
+        bail!("the offer is far too long to be one");
+    }
+
+    let offers_key = enrolment
+        .offers_key
+        .as_deref()
+        .and_then(|k| URL_SAFE_NO_PAD.decode(k).ok())
+        .ok_or_else(|| anyhow!("this enrolment has no key to check an offer with"))?;
+    signature::UnparsedPublicKey::new(&signature::ED25519, &offers_key)
+        .verify(
+            &signed_message(&enrolment.instance_id, &ephemeral, &nonce, &sealed),
+            &signature,
+        )
+        .map_err(|_| anyhow!("the offer isn't signed by OmniMem Cloud"))?;
+
+    let cannot = || anyhow!("the offer isn't sealed to this instance");
+    let opening = agreement::agree(
+        &key.private,
+        agreement::UnparsedPublicKey::new(&X25519, ephemeral.as_slice()),
+        cannot(),
+        |shared| sealing_key(shared, &ephemeral, &key.public),
+    )?;
+    let nonce = aead::Nonce::try_assume_unique_for_key(&nonce).map_err(|_| cannot())?;
+    let plain = opening
+        .open_in_place(
+            nonce,
+            aead::Aad::from(enrolment.instance_id.as_bytes()),
+            &mut sealed,
+        )
+        .map_err(|_| cannot())?;
+    serde_json::from_slice(plain).map_err(|_| anyhow!("the offer isn't one this OmniMem knows"))
+}
+
+/// The name a proxy forwards, as `https://host` and nothing after it.
+fn public_url(text: &str) -> Option<String> {
+    let host = text.strip_prefix("https://")?.trim_end_matches('/');
+    let ok = !host.is_empty()
+        && host.len() <= 253
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    ok.then(|| format!("https://{}", host.to_ascii_lowercase()))
+}
+
+/// The config for an offer, with this instance's key in it. Each field is
+/// one plain token, and the whole is read back before it is believed.
+fn config_for(offer: &Offer, key: &TunnelKey) -> Result<String> {
+    // No spaces, breaks, commas or comments: each lands after a `Key = ` on
+    // a line of its own, and can be nothing but that line's value.
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 256
+            && text
+                .chars()
+                .all(|c| c.is_ascii_graphic() && c != '#' && c != ',')
+    };
+    let mut fields = vec![
+        offer.address.as_str(),
+        offer.server_public_key.as_str(),
+        offer.endpoint.as_str(),
+    ];
+    fields.extend(offer.allowed_ips.iter().map(String::as_str));
+    fields.extend(offer.preshared_key.as_deref());
+    if fields.iter().any(|f| !plain(f)) {
+        bail!("the offer has a field that isn't one plain value");
+    }
+    let mut config = format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {}\n\n[Peer]\nPublicKey = {}\n",
+        key.private_text, offer.address, offer.server_public_key
+    );
+    if let Some(preshared) = &offer.preshared_key {
+        config.push_str(&format!("PresharedKey = {preshared}\n"));
+    }
+    config.push_str(&format!(
+        "Endpoint = {}\nAllowedIPs = {}\n",
+        offer.endpoint,
+        offer.allowed_ips.join(", ")
+    ));
+    let parsed = omnimem_wireguard::parse(&config).map_err(|e| anyhow!("the offer: {e}"))?;
+    if !parsed.can_answer_the_peer() {
+        bail!("the offer leaves no route back to its server");
+    }
+    if parsed.peers.len() != 1 || !parsed.ignored.is_empty() {
+        bail!("the offer has a field that isn't one plain value");
+    }
+    Ok(config)
+}
+
+/// What became of asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// A new offer is in force.
+    Applied(Applied),
+    /// The offer already in force is still the one.
+    Unchanged,
+    /// There is no tunnel for this instance, and none is left set up.
+    None,
+}
+
+/// Put an opened offer in force, unless it is no newer than the one that is.
+fn apply(data_dir: &Path, offer: &Offer, key: &TunnelKey) -> Result<Asked> {
+    let url = public_url(&offer.public_url)
+        .ok_or_else(|| anyhow!("the offer's public name isn't an https:// name"))?;
+    let conf = conf_path(data_dir);
+    if let Some(current) = applied(data_dir) {
+        if offer.serial < current.serial {
+            bail!("the offer is older than the one in force");
+        }
+        if offer.serial == current.serial && conf.is_file() {
+            return Ok(Asked::Unchanged);
+        }
+    }
+    let config = config_for(offer, key)?;
+    let now = Applied {
+        serial: offer.serial,
+        public_url: url,
+    };
+    // The name first: the supervisor acts on the config appearing.
+    keep_private(&applied_path(data_dir), &serde_json::to_vec(&now)?)?;
+    keep_private(&conf, config.as_bytes())?;
+    Ok(Asked::Applied(now))
+}
+
+/// Take the tunnel's config away, which takes the tunnel down. The serial
+/// is kept, so an offer withdrawn can't be replayed back into force.
+pub(crate) fn withdraw(data_dir: &Path) {
+    let _ = std::fs::remove_file(conf_path(data_dir));
+}
+
+/// Everything the tunnel kept, for an instance that has left.
+pub fn forget(data_dir: &Path) {
+    for path in [
+        conf_path(data_dir),
+        applied_path(data_dir),
+        key_path(data_dir),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Ask the control plane once, and act on the answer. Says how long to wait
+/// before asking again. An answer that can't be had or believed changes
+/// nothing: a control plane that is down takes no tunnel with it.
+pub fn ask(data_dir: &Path, enrolment: &Enrolment) -> Result<(Asked, Duration)> {
+    let key = TunnelKey::load_or_make(data_dir)?;
+    let path = format!("/v1/instances/{}/tunnel", enrolment.instance_id);
+    let body = serde_json::to_vec(&serde_json::json!({ "public_key": key.public_text() }))?;
+    let response = send_signed(enrolment, reqwest::Method::POST, &path, body)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NO_CONTENT || status == reqwest::StatusCode::NOT_FOUND {
+        withdraw(data_dir);
+        return Ok((Asked::None, Duration::from_secs(ASK_EVERY)));
+    }
+    if !status.is_success() {
+        return Err(refusal(response));
+    }
+    let said = answer(response).ok_or_else(|| anyhow!("OmniMem Cloud's answer wasn't JSON"))?;
+    let every = said["ask_again_seconds"]
+        .as_u64()
+        .unwrap_or(ASK_EVERY)
+        .clamp(SOONEST, LATEST);
+    let envelope: Envelope = serde_json::from_value(said["offer"].clone())
+        .map_err(|_| anyhow!("OmniMem Cloud's answer has no offer in it"))?;
+    let offer = open(enrolment, &key, &envelope)?;
+    Ok((apply(data_dir, &offer, &key)?, Duration::from_secs(every)))
+}
+
+/// Ask for as long as the services run. Costs a look for a file once a
+/// minute until the instance is enrolled, and sends nothing before that.
+pub fn run(db: &Path, stop: &AtomicBool) {
+    let data_dir = crate::data_dir(db);
+    let mut said = String::new();
+    let mut note = |line: String, problem: bool| {
+        if line != said {
+            if problem {
+                warn!("{line}");
+            } else {
+                info!("{line}");
+            }
+            said = line;
+        }
+    };
+    loop {
+        let next = match enrolment(&data_dir) {
+            Ok(None) => LOOK_EVERY,
+            Ok(Some(enrolment)) if enrolment.offers_key.is_none() => {
+                note(
+                    "OmniMem Cloud gave this instance no key for tunnel offers, so none is asked for".into(),
+                    false,
+                );
+                Duration::from_secs(LATEST)
+            }
+            Ok(Some(enrolment)) => match ask(&data_dir, &enrolment) {
+                Ok((asked, every)) => {
+                    match asked {
+                        Asked::Applied(now) => note(
+                            format!("OmniMem Cloud switched a tunnel on: {}", now.public_url),
+                            false,
+                        ),
+                        Asked::None => note(
+                            "OmniMem Cloud has no tunnel for this instance".into(),
+                            false,
+                        ),
+                        Asked::Unchanged => {}
+                    }
+                    every
+                }
+                Err(problem) => {
+                    note(format!("OmniMem Cloud's tunnel: {problem:#}"), true);
+                    Duration::from_secs(ASK_EVERY)
+                }
+            },
+            Err(problem) => {
+                note(format!("OmniMem Cloud: {problem:#}"), true);
+                Duration::from_secs(LATEST)
+            }
+        };
+        if !crate::update::wait(stop, next) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+
+    use super::*;
+
+    // Base64 of made-up bytes, never a real key.
+    const SERVER_KEY: &str = "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "omnimem-cloud-tunnel-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The control plane's half: a signing key, and an instance enrolled
+    /// against it.
+    struct Plane {
+        signer: Ed25519KeyPair,
+        enrolment: Enrolment,
+    }
+
+    fn plane() -> Plane {
+        let signer = Ed25519KeyPair::generate().unwrap();
+        let mut enrolment: Enrolment = serde_json::from_value(serde_json::json!({
+            "url": "http://127.0.0.1:1",
+            "instance_id": "inst_test",
+            "enrolled_at": 1,
+            "key": URL_SAFE_NO_PAD.encode(Ed25519KeyPair::generate().unwrap().to_pkcs8().unwrap().as_ref()),
+        }))
+        .unwrap();
+        enrolment.offers_key = Some(URL_SAFE_NO_PAD.encode(signer.public_key().as_ref()));
+        Plane { signer, enrolment }
+    }
+
+    fn offer(serial: u64) -> Offer {
+        Offer {
+            serial,
+            address: "10.66.66.2/24".into(),
+            server_public_key: SERVER_KEY.into(),
+            endpoint: "wg.omnimem.cloud:51820".into(),
+            allowed_ips: vec!["10.66.66.0/24".into()],
+            preshared_key: None,
+            public_url: "https://Brave-Otter.tunnel.omnimem.cloud/".into(),
+        }
+    }
+
+    /// Seal and sign as the control plane would, for the instance whose
+    /// public key and id are given.
+    fn seal(plane: &Plane, instance_public: &[u8], instance_id: &str, offer: &Offer) -> Envelope {
+        let one_time = agreement::PrivateKey::generate(&X25519).unwrap();
+        let ephemeral = one_time.compute_public_key().unwrap().as_ref().to_vec();
+        let key = agreement::agree(
+            &one_time,
+            agreement::UnparsedPublicKey::new(&X25519, instance_public),
+            anyhow!("agree"),
+            |shared| sealing_key(shared, &ephemeral, instance_public),
+        )
+        .unwrap();
+        let nonce = [7u8; 12];
+        let mut sealed = serde_json::to_vec(offer).unwrap();
+        key.seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(instance_id.as_bytes()),
+            &mut sealed,
+        )
+        .unwrap();
+        let signature =
+            plane
+                .signer
+                .sign(&signed_message(instance_id, &ephemeral, &nonce, &sealed));
+        Envelope {
+            ephemeral: URL_SAFE_NO_PAD.encode(&ephemeral),
+            nonce: URL_SAFE_NO_PAD.encode(nonce),
+            sealed: URL_SAFE_NO_PAD.encode(&sealed),
+            signature: URL_SAFE_NO_PAD.encode(signature.as_ref()),
+        }
+    }
+
+    #[test]
+    fn the_tunnel_key_is_made_once_kept_private_and_is_a_wireguard_key() {
+        let dir = scratch("key");
+        let first = TunnelKey::load_or_make(&dir).unwrap();
+        let again = TunnelKey::load_or_make(&dir).unwrap();
+        assert_eq!(first.public, again.public);
+        assert_eq!(first.public_text().len(), 44);
+        assert_eq!(first.private_text.len(), 44);
+        assert_ne!(first.private_text, first.public_text());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(key_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::write(key_path(&dir), "not a key").unwrap();
+        assert!(
+            TunnelKey::load_or_make(&dir).is_err(),
+            "never silently replaced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offer_from_the_control_plane_opens_and_becomes_a_config_with_our_key() {
+        let dir = scratch("apply");
+        let plane = plane();
+        let key = TunnelKey::load_or_make(&dir).unwrap();
+        let envelope = seal(&plane, &key.public, "inst_test", &offer(3));
+        let opened = open(&plane.enrolment, &key, &envelope).unwrap();
+        assert!(opened == offer(3));
+
+        let asked = apply(&dir, &opened, &key).unwrap();
+        let now = Applied {
+            serial: 3,
+            public_url: "https://brave-otter.tunnel.omnimem.cloud".into(),
+        };
+        assert_eq!(asked, Asked::Applied(now.clone()));
+        assert_eq!(applied(&dir), Some(now));
+        // What the supervisor will read: this instance's key, their server.
+        let (iface, parsed) = omnimem_wireguard::load(&conf_path(&dir)).unwrap();
+        assert_eq!(iface, "omnimem");
+        assert_eq!(parsed.private_key, key.private_text);
+        assert_eq!(parsed.peers[0].public_key, SERVER_KEY);
+        assert_eq!(parsed.peers[0].endpoint, "wg.omnimem.cloud:51820");
+
+        // The same offer again changes nothing; an older one is refused.
+        assert_eq!(apply(&dir, &opened, &key).unwrap(), Asked::Unchanged);
+        let older = apply(&dir, &offer(2), &key).unwrap_err().to_string();
+        assert!(older.contains("older"), "{older}");
+
+        // Withdrawn, the config goes and the serial stays, so the old
+        // offer can't be played back in.
+        withdraw(&dir);
+        assert!(!conf_path(&dir).exists());
+        assert!(apply(&dir, &offer(2), &key).is_err());
+        assert!(matches!(
+            apply(&dir, &offer(3), &key).unwrap(),
+            Asked::Applied(_)
+        ));
+
+        forget(&dir);
+        assert!(!key_path(&dir).exists() && applied(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_offer_that_isnt_the_control_planes_or_isnt_for_us_is_refused() {
+        let dir = scratch("refuse");
+        let plane = plane();
+        let key = TunnelKey::load_or_make(&dir).unwrap();
+        let refused = |enrolment: &Enrolment, envelope: &Envelope, why: &str| {
+            let problem = open(enrolment, &key, envelope).unwrap_err().to_string();
+            assert!(problem.contains(why), "{why:?} not in {problem:?}");
+        };
+        let good = seal(&plane, &key.public, "inst_test", &offer(1));
+
+        // Signed by somebody else.
+        let stranger = self::plane();
+        refused(&stranger.enrolment, &good, "isn't signed by OmniMem Cloud");
+        // An enrolment that was given no key takes nothing.
+        let mut keyless = plane.enrolment.clone();
+        keyless.offers_key = None;
+        refused(&keyless, &good, "no key to check");
+        // Changed on the way.
+        let mut changed = seal(&plane, &key.public, "inst_test", &offer(1));
+        changed.sealed = URL_SAFE_NO_PAD.encode([0u8; 64]);
+        refused(&plane.enrolment, &changed, "isn't signed by OmniMem Cloud");
+        // Properly signed, but sealed to another instance's key, or id.
+        let other = TunnelKey::load_or_make(&scratch("refuse-other")).unwrap();
+        let theirs = seal(&plane, &other.public, "inst_test", &offer(1));
+        refused(&plane.enrolment, &theirs, "isn't sealed to this instance");
+        let mut renamed = plane.enrolment.clone();
+        renamed.instance_id = "inst_other".into();
+        refused(&renamed, &good, "isn't signed by OmniMem Cloud");
+        // A field this OmniMem doesn't know is not quietly dropped.
+        let mut extra = serde_json::to_value(offer(1)).unwrap();
+        extra["post_up"] = "touch /tmp/x".into();
+        let odd: Offer = serde_json::from_value(serde_json::to_value(offer(1)).unwrap()).unwrap();
+        assert!(serde_json::from_value::<Offer>(extra).is_err());
+        assert!(odd == offer(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_in_an_offer_can_become_a_line_of_its_own() {
+        let dir = scratch("inject");
+        let key = TunnelKey::load_or_make(&dir).unwrap();
+        let bad = |change: &dyn Fn(&mut Offer)| {
+            let mut offer = offer(1);
+            change(&mut offer);
+            assert!(apply(&dir, &offer, &key).is_err());
+            assert!(!conf_path(&dir).exists(), "nothing written");
+        };
+        bad(&|o| o.endpoint = "wg.example.com:51820\nPostUp = touch /tmp/x".into());
+        bad(&|o| o.address = "10.66.66.2/24\n[Peer]".into());
+        bad(&|o| o.allowed_ips = vec!["10.66.66.0/24, 0.0.0.0/0".into()]);
+        bad(&|o| o.server_public_key = "short".into());
+        bad(&|o| o.preshared_key = Some("x # y".into()));
+        bad(&|o| o.allowed_ips.clear());
+        // No way back to the server: a one-host address and a default route.
+        bad(&|o| {
+            o.address = "10.66.66.2/32".into();
+            o.allowed_ips = vec!["0.0.0.0/0".into()];
+        });
+        bad(&|o| o.public_url = "http://plain.example".into());
+        bad(&|o| o.public_url = "https://a.example/path?x".into());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asking_is_on_unless_the_setting_says_otherwise() {
+        let _env = crate::TestEnv::set(&[(CLOUD_TUNNEL, None)]);
+        assert!(enabled());
+        drop(_env);
+        for off in ["false", "0", "No", " off "] {
+            let _env = crate::TestEnv::set(&[(CLOUD_TUNNEL, Some(off.as_ref()))]);
+            assert!(!enabled(), "{off}");
+        }
+        let _env = crate::TestEnv::set(&[(CLOUD_TUNNEL, Some("true".as_ref()))]);
+        assert!(enabled());
+    }
+}

@@ -787,13 +787,22 @@ const GROUPS: &[(&str, &[Setting])] = &[
     ),
     (
         "OmniMem Cloud",
-        &[setting(
-            "CLOUD_URL",
-            "Control plane",
-            Kind::Text,
-            "https://api.omnimem.cloud",
-            "Where an enrolled instance reports that it is healthy: a version, times and counts, never a memory. Nothing is sent until someone runs omnimem cloud enrol on this machine. Only worth changing to run a control plane of your own.",
-        )],
+        &[
+            setting(
+                "CLOUD_URL",
+                "Control plane",
+                Kind::Text,
+                "https://api.omnimem.cloud",
+                "Where an enrolled instance reports that it is healthy: a version, times and counts, never a memory. Nothing is sent until someone runs omnimem cloud enrol on this machine. Only worth changing to run a control plane of your own.",
+            ),
+            setting(
+                "CLOUD_TUNNEL",
+                "Tunnel from the dashboard",
+                Kind::Flag,
+                "true",
+                "An enrolled instance on a Linux server joins the WireGuard tunnel OmniMem Cloud offers it when one is switched on in the dashboard, and leaves it when it is switched off. The instance makes its own key and only ever calls out. Off stops it asking. A tunnel config of your own always comes first.",
+            ),
+        ],
     ),
     (
         "Dashboard and telemetry",

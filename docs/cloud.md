@@ -17,7 +17,7 @@ omnimem cloud enrol 7KQM-2XWP-9HRT --label "eu-west-1 box"
 
 On a server installed from the package, run it as OmniMem's user so the key ends up where the service can read it: `sudo -u omnimem omnimem cloud enrol …`.
 
-That's it. A running OmniMem notices within a minute and starts reporting, then once an hour. No restart, no open ports: the instance calls out, and nothing calls in.
+That's it. A running OmniMem notices within a minute and starts reporting, then once an hour. No restart, no open ports: the instance only ever calls out.
 
 ## What enrolling does
 
@@ -50,6 +50,23 @@ omnimem cloud report
 ```
 
 prints exactly what your instance would send, without sending it.
+
+## A tunnel from the dashboard
+
+An enrolled instance on a Linux server can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a few minutes the instance has joined OmniMem Cloud's WireGuard server and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the instance leaves.
+
+It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
+
+- **The instance still only calls out**: to the control plane to ask whether there is a tunnel for it, and to the WireGuard server. Nothing is opened on its own address
+- **The WireGuard key is made on your machine** and only its public half is sent, so the control plane holds nothing that could join the tunnel as your instance
+- **An offer has to be signed by the control plane**, with a key your instance was given when it enrolled, and is sealed so only your instance can read it. An offer that fails either check is ignored and logged
+- **What comes down the tunnel still needs your token.** The tunnel is another way to the same `/mcp`, with the same `MCP_AUTH_TOKEN` or OAuth in front of it. Without either, the instance takes no tunnel at all
+- **It never reroutes your machine**: only the tunnel's own network goes down it
+- **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
+
+A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's Tunnel page shows whichever is running. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
+
+> The control plane can't offer a tunnel yet: this is the instance's half.
 
 ## Checking and leaving
 

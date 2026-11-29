@@ -779,6 +779,18 @@ fn cloud(db: &Path, action: CloudAction) -> Result<()> {
                     enrolled.url, enrolled.instance_id
                 );
                 println!("Its key is in {}.", cloud::enrolment_path(&data).display());
+                match omnimem_app::cloud_tunnel::applied(&data) {
+                    Some(tunnel) if omnimem_app::cloud_tunnel::conf_path(&data).is_file() => {
+                        println!(
+                            "It has given this instance a tunnel: {}/mcp",
+                            tunnel.public_url
+                        );
+                    }
+                    _ if !omnimem_app::cloud_tunnel::enabled() => {
+                        println!("Tunnels from the dashboard are off (CLOUD_TUNNEL=false).");
+                    }
+                    _ => println!("No tunnel is switched on for it in the dashboard."),
+                }
             }
             None => println!("Not enrolled. Nothing is sent to OmniMem Cloud."),
         },

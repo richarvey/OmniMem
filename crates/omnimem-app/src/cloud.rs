@@ -75,6 +75,11 @@ pub struct Enrolment {
     pub enrolled_at: u64,
     /// The Ed25519 key as PKCS#8, base64url.
     key: String,
+    /// The control plane's own Ed25519 public key, base64url, as it gave it
+    /// when this instance enrolled. A tunnel it offers has to be signed with
+    /// it; an enrolment without one is offered none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) offers_key: Option<String>,
 }
 
 impl std::fmt::Debug for Enrolment {
@@ -137,7 +142,7 @@ fn keep(data_dir: &Path, enrolment: &Enrolment) -> Result<()> {
     std::fs::rename(&beside, &path).with_context(|| format!("writing {}", path.display()))
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -153,12 +158,12 @@ fn client() -> Result<reqwest::blocking::Client> {
 }
 
 /// A response's body as JSON, if it is JSON.
-fn answer(response: reqwest::blocking::Response) -> Option<serde_json::Value> {
+pub(crate) fn answer(response: reqwest::blocking::Response) -> Option<serde_json::Value> {
     serde_json::from_str(&response.text().ok()?).ok()
 }
 
 /// What the control plane said went wrong, in its own words when it gave any.
-fn refusal(response: reqwest::blocking::Response) -> anyhow::Error {
+pub(crate) fn refusal(response: reqwest::blocking::Response) -> anyhow::Error {
     let status = response.status();
     let said = answer(response).and_then(|body| body["error"].as_str().map(str::to_owned));
     match said {
@@ -209,6 +214,11 @@ pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolme
         instance_id,
         enrolled_at: now(),
         key: URL_SAFE_NO_PAD.encode(pkcs8.as_ref()),
+        // 32 bytes, or it is nothing: a key that can't be one is no key.
+        offers_key: said["tunnel_key"]
+            .as_str()
+            .filter(|key| URL_SAFE_NO_PAD.decode(key).is_ok_and(|raw| raw.len() == 32))
+            .map(str::to_owned),
     };
     keep(data_dir, &enrolment)?;
     Ok(enrolment)
@@ -238,7 +248,7 @@ fn signed(
     ])
 }
 
-fn send_signed(
+pub(crate) fn send_signed(
     enrolment: &Enrolment,
     method: reqwest::Method,
     path: &str,
@@ -276,6 +286,8 @@ pub fn leave(data_dir: &Path) -> Result<Enrolment> {
         return Err(refusal(response));
     }
     std::fs::remove_file(enrolment_path(data_dir))?;
+    // The tunnel it set up goes with it, and the key made for it.
+    crate::cloud_tunnel::forget(data_dir);
     Ok(enrolment)
 }
 
@@ -455,6 +467,7 @@ mod tests {
             instance_id: "inst_test".into(),
             enrolled_at: 1,
             key: URL_SAFE_NO_PAD.encode(pair.to_pkcs8().unwrap().as_ref()),
+            offers_key: None,
         }
     }
 

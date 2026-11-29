@@ -189,6 +189,17 @@ fn serve_until_shutdown(
     if let Some(panel) = &panel {
         panel.set_data_dir(data_dir(db));
     }
+    // Without a config of its owner's, an enrolled instance on a Linux
+    // server takes the tunnel OmniMem Cloud offers it, when it offers one.
+    // Never without a token or OAuth, which can't change while this runs.
+    let offered_tunnel = tunnel_conf.is_none() && cfg!(target_os = "linux") && {
+        if !crate::cloud_tunnel::enabled() {
+            crate::cloud_tunnel::withdraw(&data_dir(db));
+            false
+        } else {
+            config.authenticated()
+        }
+    };
     let engine = Arc::new(open_engine(db)?);
     let tunnel_report = panel.as_ref().map(Panel::tunnel_status);
     let admin = match panel {
@@ -245,6 +256,15 @@ fn serve_until_shutdown(
             move || crate::cloud::run_reports(&engine, &db, &stop)
         })
         .context("starting the OmniMem Cloud reporter")?;
+    if offered_tunnel {
+        std::thread::Builder::new()
+            .name("cloud-tunnel".into())
+            .spawn({
+                let (stop, db) = (stop.clone(), db.to_path_buf());
+                move || crate::cloud_tunnel::run(&db, &stop)
+            })
+            .context("starting the OmniMem Cloud tunnel")?;
+    }
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -268,13 +288,16 @@ fn serve_until_shutdown(
             Duration::from_mins(1),
         ));
         let bound = listener.local_addr()?;
-        if let Some(conf) = tunnel_conf {
+        let offered = offered_tunnel.then(|| data_dir(db));
+        let conf = tunnel_conf.or_else(|| offered.as_deref().map(crate::cloud_tunnel::conf_path));
+        if let Some(conf) = conf {
             tokio::spawn(keep_tunnel(
                 TunnelServer {
                     engine: engine.clone(),
                     config: config.clone(),
                     admin: admin.clone(),
                     port: bound.port(),
+                    offered,
                 },
                 conf,
                 Arc::new(omnimem_wireguard::RealRunner),
@@ -307,12 +330,33 @@ struct TunnelServer {
     config: ServerConfig,
     admin: Option<axum::Router>,
     port: u16,
+    /// The data folder, when the config is one OmniMem Cloud offers: it may
+    /// not be there yet, may change and may go, and none of that is a fault.
+    offered: Option<PathBuf>,
+}
+
+/// Why a tunnel that was up stopped being served.
+enum Stopped {
+    /// Something went wrong, and it is tried again after a wait.
+    Problem(String),
+    /// Its config changed or went: start over with what is there now.
+    Changed,
+}
+
+/// What a config file is now, to tell when it has become something else.
+fn fingerprint(conf: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(conf).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// How long after a failure the tunnel is tried again, at first and at most.
 const TUNNEL_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_mins(5));
 /// How often a tunnel that is up is looked at.
-const TUNNEL_CHECK: Duration = Duration::from_secs(15);
+const TUNNEL_CHECK: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(15)
+};
 
 /// Keep the WireGuard tunnel in `conf` up and OmniMem listening on its
 /// address until shutdown, saying how it is doing in `report` for the panel.
@@ -334,6 +378,19 @@ async fn keep_tunnel(
     };
     let mut wait = TUNNEL_RETRY.0;
     while !shutdown.is_cancelled() {
+        let seen = fingerprint(&conf);
+        if server.offered.is_some() && seen.is_none() {
+            // Nothing offered: nothing to say, and nothing wrong.
+            *report
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            wait = TUNNEL_RETRY.0;
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(TUNNEL_CHECK) => {}
+            }
+            continue;
+        }
         let up = {
             let (conf, runner) = (conf.clone(), runner.clone());
             tokio::task::spawn_blocking(move || omnimem_wireguard::Tunnel::start(&conf, runner))
@@ -343,12 +400,20 @@ async fn keep_tunnel(
         let problem = match up {
             Ok(tunnel) => {
                 let ran = std::time::Instant::now();
-                let problem = serve_on_tunnel(&server, tunnel, &say, &shutdown).await;
+                let stopped =
+                    serve_on_tunnel(&server, tunnel, (&conf, seen), &say, &shutdown).await;
                 // One that stayed up a while starts the waits over.
                 if ran.elapsed() > TUNNEL_RETRY.1 {
                     wait = TUNNEL_RETRY.0;
                 }
-                problem
+                match stopped {
+                    Stopped::Problem(problem) => problem,
+                    Stopped::Changed => {
+                        info!("the WireGuard tunnel's config changed");
+                        wait = TUNNEL_RETRY.0;
+                        continue;
+                    }
+                }
             }
             Err(problem) => problem,
         };
@@ -383,21 +448,30 @@ async fn keep_tunnel(
 async fn serve_on_tunnel(
     server: &TunnelServer,
     tunnel: omnimem_wireguard::Tunnel,
+    (conf, seen): (&Path, Option<(u64, std::time::SystemTime)>),
     say: &(dyn Fn(omnimem_wireguard::Report) + Sync),
     shutdown: &CancellationToken,
-) -> String {
+) -> Stopped {
     let addr = SocketAddr::new(tunnel.address(), server.port);
     let iface = tunnel.iface().to_owned();
     let tunnel = Arc::new(tunnel);
     let stop = shutdown.child_token();
-    let problem = match TcpListener::bind(addr).await {
-        Err(e) => format!("could not listen on {addr}: {e}"),
+    let stopped = match TcpListener::bind(addr).await {
+        Err(e) => Stopped::Problem(format!("could not listen on {addr}: {e}")),
         Ok(listener) => {
             let addr = listener.local_addr().unwrap_or(addr);
             info!(interface = %iface, address = %addr, "the WireGuard tunnel is up");
             // The proxy at the far end may ask for this address by number.
             let mut config = server.config.clone();
             config.extra_hosts.push(addr.ip().to_string());
+            // And by the public name OmniMem Cloud gave it.
+            if let Some(now) = server
+                .offered
+                .as_deref()
+                .and_then(crate::cloud_tunnel::applied)
+            {
+                config.public_urls.push(now.public_url);
+            }
             let serving = omnimem_mcp::serve_also(
                 server.engine.clone(),
                 &config,
@@ -409,11 +483,14 @@ async fn serve_on_tunnel(
             let mut checks = tokio::time::interval(TUNNEL_CHECK);
             loop {
                 tokio::select! {
-                    served = &mut serving => break match served {
+                    served = &mut serving => break Stopped::Problem(match served {
                         Ok(()) => "stopped".to_owned(),
                         Err(e) => e.to_string(),
-                    },
+                    }),
                     _ = checks.tick() => {
+                        if fingerprint(conf) != seen {
+                            break Stopped::Changed;
+                        }
                         let asked = tunnel.clone();
                         let status = tokio::task::spawn_blocking(move || asked.status())
                             .await
@@ -426,7 +503,7 @@ async fn serve_on_tunnel(
                                 error: None,
                             }),
                             // The interface has gone: start again.
-                            Err(problem) => break problem,
+                            Err(problem) => break Stopped::Problem(problem),
                         }
                     }
                 }
@@ -437,7 +514,7 @@ async fn serve_on_tunnel(
     // `ip link del`, which blocks; and the status check may hold the other
     // reference for a moment yet.
     let _ = tokio::task::spawn_blocking(move || drop(tunnel)).await;
-    problem
+    stopped
 }
 
 /// Run on both service entry points, including a headless server that never
@@ -767,6 +844,7 @@ mod tests {
             },
             admin: None,
             port: 0,
+            offered: None,
         }
     }
 
@@ -818,6 +896,76 @@ mod tests {
         assert_eq!(seen[0], "ip link add dev omnimem type wireguard");
         assert_eq!(seen.last().unwrap(), "ip link del dev omnimem", "{seen:?}");
         let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_offered_tunnel_comes_up_when_its_config_appears_and_goes_with_it() {
+        let made = tunnel_conf("offered");
+        let data = made.parent().unwrap().to_path_buf();
+        let conf = crate::cloud_tunnel::conf_path(&data);
+        std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
+        let runner = Arc::new(Commands {
+            seen: Default::default(),
+            works: true,
+        });
+        let report = omnimem_settings::TunnelStatusCell::default();
+        let shutdown = CancellationToken::new();
+        let kept = tokio::spawn(keep_tunnel(
+            TunnelServer {
+                offered: Some(data.clone()),
+                ..tunnel_server()
+            },
+            conf.clone(),
+            runner.clone(),
+            report.clone(),
+            shutdown.clone(),
+        ));
+        // Nothing offered: nothing run, and nothing said to be wrong.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(runner.seen.lock().unwrap().is_empty());
+        assert!(report.lock().unwrap().is_none());
+
+        // Offered, with a public name: the tunnel answers by that name.
+        std::fs::write(
+            data.join("cloud/tunnel.json"),
+            r#"{"serial":1,"public_url":"https://brave-otter.tunnel.omnimem.cloud"}"#,
+        )
+        .unwrap();
+        std::fs::rename(&made, &conf).unwrap();
+        let up = reported(&report, |r| r.listening.is_some()).await;
+        let ask = |host: &'static str| {
+            reqwest::Client::new()
+                .post(format!("http://{}/mcp", up.listening.as_ref().unwrap()))
+                .header("Host", host)
+                .send()
+        };
+        // Past the Host guard to the token check; any other name isn't.
+        assert_eq!(
+            ask("brave-otter.tunnel.omnimem.cloud")
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(ask("somebody-else.example").await.unwrap().status(), 421);
+
+        // Withdrawn: the interface goes, and that is not a fault either.
+        std::fs::remove_file(&conf).unwrap();
+        for _ in 0..3000 {
+            if report.lock().unwrap().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(report.lock().unwrap().is_none(), "the tunnel was left up");
+        assert_eq!(
+            runner.seen.lock().unwrap().last().unwrap(),
+            "ip link del dev omnimem"
+        );
+        shutdown.cancel();
+        kept.await.unwrap();
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[cfg(unix)]

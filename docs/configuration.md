@@ -188,6 +188,7 @@ The default model is all-MiniLM-L6-v2 on ONNX Runtime, pinned to the same revisi
 |---|---|---|
 | `UPDATE_CHECK` | `true` | Look at code.squarecows.com for a newer release a little after start and every 12 hours, and say so in the tray, the settings panel's sidebar and `briefing()` (as `update_available`). The request sends nothing but itself. `false` stops every update check. A development build never shows a notice either way |
 | `CLOUD_URL` | `https://api.omnimem.cloud` | The OmniMem Cloud control plane an enrolled instance reports to. Nothing is sent to it until a person runs `omnimem cloud enrol`, and it only matters before that. Set it only to run a control plane of your own; it has to be `https://`. See [OmniMem Cloud](cloud.md) |
+| `CLOUD_TUNNEL` | `true` | An enrolled instance on a Linux server asks OmniMem Cloud whether a tunnel has been switched on for it, joins the one it is offered and leaves it when the offer is withdrawn, with no restart. The instance makes its own WireGuard key, an offer has to be signed by the control plane, and nothing is asked before enrolment. `false` stops it asking and takes down a tunnel it had. Not used when `WIREGUARD_CONFIG_FILE` is set, and never without `MCP_AUTH_TOKEN` or OAuth. See [OmniMem Cloud](cloud.md#a-tunnel-from-the-dashboard) |
 
 ## Settings panel
 
