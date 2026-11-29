@@ -83,8 +83,13 @@ jobs:
     # Only the Mac runner carries this label, and it has to run the job on the
     # host: a container there would be Linux.
     runs-on: macos
-    # The larger test suite plus the signed package build now runs past an hour.
-    timeout-minutes: 90
+    # Nearly all of this is waiting, not work: macOS checks each newly built
+    # program before its first run, and for a test program with ONNX Runtime
+    # linked in that takes about 50 seconds. A hundred of them is 80 minutes
+    # in which the tests themselves run for three. Putting the runner under
+    # Developer Tools in the Mac's Privacy & Security settings skips the
+    # check, and this can come back down once that is done.
+    timeout-minutes: 150
     steps:
       - name: Check the runner
         run: |
