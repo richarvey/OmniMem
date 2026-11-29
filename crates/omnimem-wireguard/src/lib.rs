@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(p.peers.len(), 1);
         assert_eq!(p.peers[0].endpoint, "wg.example.com:51820");
         assert_eq!(p.peers[0].persistent_keepalive, Some(25));
-        assert_eq!(first_address(&p), Some("10.66.66.2".parse().unwrap()));
+        assert_eq!(first_address(&p), Some("10.66.66.2".parse::<IpAddr>().unwrap()));
         // Comments, blank lines and wg-quick-only keys are ignored.
         let with_noise = format!("# a comment\n{VALID}ListenPort = 51821\nMTU = 1420\n");
         assert!(parse(&with_noise).is_ok());
@@ -883,7 +883,7 @@ mod tests {
         let fake = Fake::new(vec![0, 0, 1_800_000_000]);
         let tunnel = Tunnel::start(&conf, Duration::from_secs(10), &fake).unwrap();
         assert_eq!(tunnel.iface(), "omnimem");
-        assert_eq!(tunnel.address(), "10.66.66.2".parse().unwrap());
+        assert_eq!(tunnel.address(), "10.66.66.2".parse::<IpAddr>().unwrap());
         let log = fake.log.lock().unwrap();
         assert_eq!(log[0], format!("wg-quick up {}", conf.display()));
         assert!(
