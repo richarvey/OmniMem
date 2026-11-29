@@ -15,3 +15,9 @@
 188492a84b841e56e16db162d6ca019b7b922a1c:crates/omnimem-transcripts/src/report.rs:generic-api-key:250
 # The identical fixture before the v7.2.x rebase, still in some clones.
 8fea75299ca4a28d12e79c82e219f8b0f6d3aa2f:crates/omnimem-transcripts/src/report.rs:generic-api-key:250
+
+# Coverage tests' made-up strings: a skill-import form body whose value looks
+# like a key to the generic-api-key rule, and a curl -u example that the
+# curl-auth-user rule reads as credentials. Both are synthetic.
+2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-settings/tests/edges/skills.rs:generic-api-key:339
+2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-transcripts/tests/vibe_shapes.rs:curl-auth-user:1065
