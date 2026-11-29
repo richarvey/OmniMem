@@ -664,7 +664,13 @@ fn a_finished_session_is_recorded_once_with_its_credentials_taken_out() {
         assert!(scratch.memories().is_empty());
         return;
     }
-    assert_eq!(stderr(&first), "");
+    // A cache without the pooling config logs one warning; nothing else may
+    // reach stderr.
+    let noise = stderr(&first)
+        .lines()
+        .filter(|line| !line.contains("no 1_Pooling/config.json"))
+        .count();
+    assert_eq!(noise, 0, "stderr: {}", stderr(&first));
 
     let memories = scratch.memories();
     assert_eq!(memories.len(), 1);

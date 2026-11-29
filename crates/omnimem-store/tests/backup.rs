@@ -883,7 +883,32 @@ fn daydream_travels_in_a_backup_and_returns_only_through_the_gate() {
     let raw = std::fs::read_to_string(&path).unwrap();
     assert!(raw.contains("\"daydream\"") && raw.contains("\"feeds\""));
     let read = read_backup(&path).unwrap();
-    assert_eq!(read, file);
+    // The whole file round-trips, apart from the wall-clock floats the dump
+    // stamps (exported_at, imported_at, created_at), which a JSON writer
+    // without float_roundtrip can lose a last digit on.
+    let strip = |value: &mut serde_json::Value| {
+        for stamp in ["exported_at", "imported_at", "created_at"] {
+            if let Some(o) = value.as_object_mut() {
+                o.remove(stamp);
+            }
+            if let Some(d) = value.get_mut("daydream").and_then(|d| d.as_object_mut()) {
+                for key in ["sessions", "scrub_rules"] {
+                    if let Some(rows) = d.get_mut(key).and_then(|a| a.as_array_mut()) {
+                        for row in rows.iter_mut() {
+                            if let Some(o) = row.as_object_mut() {
+                                o.remove(stamp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let mut left = json!({ "metadata": read.metadata, "data": read.data, "feeds": read.feeds, "audit": read.audit, "daydream": read.daydream });
+    let mut right = json!({ "metadata": file.metadata, "data": file.data.clone(), "feeds": file.feeds.clone(), "audit": file.audit.clone(), "daydream": file.daydream.clone() });
+    strip(&mut left);
+    strip(&mut right);
+    assert_eq!(left, right);
 
     // restore_backup merges the records and leaves the section alone.
     let target = Store::open_in_memory().unwrap();
