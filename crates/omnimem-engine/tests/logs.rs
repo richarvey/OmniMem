@@ -1500,3 +1500,111 @@ keywords = ["reported-"]
         "{err}"
     );
 }
+
+#[test]
+fn a_rewrite_that_keeps_the_same_size_is_read_from_the_start_too() {
+    let whole = fixture();
+    let dir = scratch("same-size");
+    let path = dir.join("session.jsonl");
+    std::fs::write(&path, &whole).unwrap();
+    let e = engine();
+    e.import_log_path(&path, &disk()).unwrap();
+    let read_to = e
+        .store()
+        .transcript_source("claude-code", path.to_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .byte_offset;
+    assert!(read_to > 0);
+
+    // The same bytes with the first line moved to the end: still the same
+    // size, but the window before the offset no longer hashes to what it did.
+    let first_line = whole.iter().position(|b| *b == b'\n').unwrap() + 1;
+    let mut rotated = whole[first_line..].to_vec();
+    rotated.extend_from_slice(&whole[..first_line]);
+    assert_eq!(rotated.len(), whole.len());
+    std::fs::write(&path, &rotated).unwrap();
+    // The mtime is set explicitly: a filesystem with whole-second timestamps
+    // could otherwise leave it at or below the recorded read time.
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+
+    let again = e.import_log_path(&path, &disk()).unwrap();
+    assert!(again.errors.is_empty(), "{:?}", again.errors);
+    assert_eq!(
+        again.bytes_read,
+        rotated.len() as u64,
+        "all of it, since the window before the offset no longer matches"
+    );
+    assert_eq!((again.sessions_updated, again.sessions_appended), (1, 0));
+    assert_eq!(e.store().transcript_session_count().unwrap(), 1);
+    assert_eq!(signals(&e).len(), 3, "found again, once");
+    assert_eq!(
+        e.store()
+            .transcript_session_lookup("claude-code", SESSION_ID)
+            .unwrap()
+            .unwrap()
+            .turn_count,
+        11
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agent_report_cannot_replace_a_session_that_was_read_from_a_file() {
+    let dir = scratch("report-vs-file");
+    let path = dir.join("session.jsonl");
+    std::fs::write(&path, fixture()).unwrap();
+    let e = engine();
+    assert_eq!(e.import_log_path(&path, &disk()).unwrap().sessions_new, 1);
+
+    let err = e
+        .submit_session_log(
+            "claude-code",
+            Some(SESSION_ID),
+            None,
+            None,
+            &[serde_json::json!({"role": "user", "text": "something else entirely"})],
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("isn't the agent's to replace"),
+        "{err}"
+    );
+    let row = e
+        .store()
+        .transcript_session_lookup("claude-code", SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!((row.origin, row.turn_count), (Origin::Disk, 11));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_zip_entry_whose_checksum_is_wrong_is_refused() {
+    let mut archive = zip_of(&[("bad.jsonl", b"hello\n")], &[]);
+    // The central directory's checksum for the entry is wrong: the read
+    // fails at the end of the entry, and the whole upload is refused.
+    let header = archive
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02".as_slice())
+        .unwrap();
+    archive[header + 16..header + 20].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    let e = engine();
+    let options = ImportOptions {
+        client: Some(Client::ClaudeCode),
+        settled: true,
+        ..ImportOptions::new(Origin::Upload)
+    };
+    let err = e
+        .import_log_upload("broken.zip", &archive, &options)
+        .unwrap_err();
+    assert!(err.to_string().contains("the zip can't be read"), "{err}");
+    assert!(!err.to_string().contains("hello"), "{err}");
+    assert_eq!(e.store().transcript_session_count().unwrap(), 0);
+}
