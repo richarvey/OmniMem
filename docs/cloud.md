@@ -53,11 +53,11 @@ prints exactly what your instance would send, without sending it.
 
 ## A tunnel from the dashboard
 
-An enrolled instance on a Linux server can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a few minutes the instance has joined OmniMem Cloud's WireGuard server and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the instance leaves.
+An enrolled instance on a Linux server can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance has joined OmniMem Cloud's WireGuard server and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the instance leaves.
 
 It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
 
-- **The instance still only calls out**: to the control plane to ask whether there is a tunnel for it, and to the WireGuard server. Nothing is opened on its own address
+- **The instance still only calls out**: to the control plane to ask whether there is a tunnel for it, once a minute (more often for a few minutes while you are switching one on, never more than every 15 seconds), and to the WireGuard server. Nothing is opened on its own address
 - **The WireGuard key is made on your machine** and only its public half is sent, so the control plane holds nothing that could join the tunnel as your instance
 - **An offer has to be signed by the control plane**, with a key your instance was given when it enrolled, and is sealed so only your instance can read it. An offer that fails either check is ignored and logged
 - **What comes down the tunnel still needs your token.** The tunnel is another way to the same `/mcp`, with the same `MCP_AUTH_TOKEN` or OAuth in front of it. Without either, the instance takes no tunnel at all

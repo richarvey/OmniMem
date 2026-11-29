@@ -34,8 +34,13 @@
 //! POST /v1/instances/{id}/tunnel      signed like every other request
 //!   {"public_key": "<the instance's WireGuard public key, base64>"}
 //! 200 {"offer": {"ephemeral", "nonce", "sealed", "signature"},   base64url
-//!      "ask_again_seconds": 300}
+//!      "ask_again_seconds": 60}
 //! 204 or 404: no tunnel for this instance, and any it had is taken down
+//!
+//! Either answer may say when to ask next: `ask_again_seconds` in a 200's
+//! body, the `x-omnimem-ask-again-seconds` header on a 204. Without one it
+//! is a minute, and the control plane says less (never under 15 seconds)
+//! while someone is at the dashboard switching a tunnel on.
 //!
 //! signature = Ed25519 over
 //!   "omnimem-cloud-tunnel-v1\n{id}\n{hex sha256(ephemeral || nonce || sealed)}"
@@ -69,9 +74,17 @@ pub const CLOUD_TUNNEL: &str = "CLOUD_TUNNEL";
 
 const CONTEXT: &[u8] = b"omnimem-cloud-tunnel-v1";
 /// How often to ask when the control plane doesn't say, and its limits.
-const ASK_EVERY: u64 = 300;
-const SOONEST: u64 = 60;
+const ASK_EVERY: u64 = 60;
+const SOONEST: u64 = 15;
 const LATEST: u64 = 3600;
+/// Where a 204, which has no body, says when to ask next.
+const ASK_AGAIN_HEADER: &str = "x-omnimem-ask-again-seconds";
+
+/// How long to wait before asking again, from what the control plane said
+/// (if anything), kept within limits it can't talk its way out of.
+fn ask_again(said: Option<u64>) -> Duration {
+    Duration::from_secs(said.unwrap_or(ASK_EVERY).clamp(SOONEST, LATEST))
+}
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Whether an enrolled instance asks for a tunnel: yes, unless told not to.
@@ -417,20 +430,22 @@ pub fn ask(data_dir: &Path, enrolment: &Enrolment) -> Result<(Asked, Duration)> 
     let status = response.status();
     if status == reqwest::StatusCode::NO_CONTENT || status == reqwest::StatusCode::NOT_FOUND {
         withdraw(data_dir);
-        return Ok((Asked::None, Duration::from_secs(ASK_EVERY)));
+        let said = response
+            .headers()
+            .get(ASK_AGAIN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| text.trim().parse().ok());
+        return Ok((Asked::None, ask_again(said)));
     }
     if !status.is_success() {
         return Err(refusal(response));
     }
     let said = answer(response).ok_or_else(|| anyhow!("OmniMem Cloud's answer wasn't JSON"))?;
-    let every = said["ask_again_seconds"]
-        .as_u64()
-        .unwrap_or(ASK_EVERY)
-        .clamp(SOONEST, LATEST);
+    let every = ask_again(said["ask_again_seconds"].as_u64());
     let envelope: Envelope = serde_json::from_value(said["offer"].clone())
         .map_err(|_| anyhow!("OmniMem Cloud's answer has no offer in it"))?;
     let offer = open(enrolment, &key, &envelope)?;
-    Ok((apply(data_dir, &offer, &key)?, Duration::from_secs(every)))
+    Ok((apply(data_dir, &offer, &key)?, every))
 }
 
 /// Ask for as long as the services run. Costs a look for a file once a
@@ -703,6 +718,16 @@ mod tests {
         bad(&|o| o.public_url = "http://plain.example".into());
         bad(&|o| o.public_url = "https://a.example/path?x".into());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn it_asks_every_minute_unless_told_otherwise_and_never_too_often() {
+        assert_eq!(ask_again(None), Duration::from_secs(60));
+        assert_eq!(ask_again(Some(15)), Duration::from_secs(15));
+        assert_eq!(ask_again(Some(300)), Duration::from_secs(300));
+        // A control plane can't make an instance hammer it, or go quiet for good.
+        assert_eq!(ask_again(Some(0)), Duration::from_secs(15));
+        assert_eq!(ask_again(Some(u64::MAX)), Duration::from_secs(3600));
     }
 
     #[test]
