@@ -83,7 +83,8 @@ jobs:
     # Only the Mac runner carries this label, and it has to run the job on the
     # host: a container there would be Linux.
     runs-on: macos
-    timeout-minutes: 60
+    # The larger test suite plus the signed package build now runs past an hour.
+    timeout-minutes: 90
     steps:
       - name: Check the runner
         run: |
