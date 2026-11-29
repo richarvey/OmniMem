@@ -84,9 +84,14 @@ grep -Fxq "WIREGUARD_CONFIG_FILE=$t/data/wireguard/omnimem.conf" "$t/settings"
 grep -Fxq 'MCP_PORT=9876' "$t/settings"
 if grep -q MCP_HOST "$t/settings"; then exit 1; fi
 
+# --off takes the tunnel and leaves the permission, which a cloud image
+# has from the start; --forbid takes that too.
 tunnel --off >/dev/null
 if grep -q '^WIREGUARD_CONFIG_FILE=' "$t/settings"; then exit 1; fi
-test ! -e "$t/data/wireguard" -a ! -e "$t/dropin/wireguard.conf" -a ! -e "$t/modules/omnimem-wireguard.conf"
+test ! -e "$t/data/wireguard" -a -e "$t/dropin/wireguard.conf"
+tunnel --forbid >/dev/null
+test ! -e "$t/dropin/wireguard.conf" -a ! -e "$t/modules/omnimem-wireguard.conf"
+grep -Fq 'omnimem.service.d-wireguard.conf' "$cloud/install"
 
 # Not a peer config, and no way to authenticate: both refused, nothing written.
 echo 'MCP_PORT=1' >"$t/not.conf"

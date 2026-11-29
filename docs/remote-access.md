@@ -155,7 +155,7 @@ AllowedIPs = 10.66.66.0/24
 sudo omnimem-tunnel peer.conf
 ```
 
-It copies the config to `/var/lib/omnimem/wireguard/omnimem.conf` (readable by OmniMem alone, since it holds a private key), sets `WIREGUARD_CONFIG_FILE`, gives the service the one permission it needs, restarts it and waits for the server to answer. Or run `sudo omnimem-tunnel --allow` once and paste the config into the panel's **Tunnel** page, which shows the handshake and the traffic afterwards. `sudo omnimem-tunnel --off` takes it all away again.
+It copies the config to `/var/lib/omnimem/wireguard/omnimem.conf` (readable by OmniMem alone, since it holds a private key), sets `WIREGUARD_CONFIG_FILE`, gives the service the one permission it needs, restarts it and waits for the server to answer. Or run `sudo omnimem-tunnel --allow` once and paste the config into the panel's **Tunnel** page, which shows the handshake and the traffic afterwards. `sudo omnimem-tunnel --off` takes the tunnel away again. The cloud image has the permission from the start, so there the Tunnel page works without `--allow`; `sudo omnimem-tunnel --forbid` removes it.
 
 OmniMem goes on listening where it did, and also listens on its tunnel address on the same port: `http://10.66.66.2:8765` here. That listener is plain HTTP, because the tunnel does the encrypting and the proxy the HTTPS, and it has the same token, OAuth, Host and Origin checks as the other. A tunnel with no `MCP_AUTH_TOKEN` and no OAuth refuses to start, like any listener beyond this machine.
 

@@ -5,7 +5,8 @@
 #   sudo omnimem-tunnel peer.conf    join the tunnel in this config
 #   sudo omnimem-tunnel --allow      only let OmniMem make tunnels, for a
 #                                    config pasted into the panel's Tunnel page
-#   sudo omnimem-tunnel --off        take the tunnel and the permission away
+#   sudo omnimem-tunnel --off        take the tunnel away
+#   sudo omnimem-tunnel --forbid     and stop OmniMem making tunnels at all
 #
 # The config is the peer config your server hands out: an [Interface] with a
 # PrivateKey and an Address in the tunnel's network, and a [Peer] with the
@@ -28,13 +29,13 @@ iface=omnimem
 conf="$data_dir/wireguard/$iface.conf"
 
 usage() {
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
 }
 
 [ "$#" = 1 ] || usage
 case "$1" in
-    --allow | --off) action="$1" source="" ;;
+    --allow | --off | --forbid) action="$1" source="" ;;
     -*) usage ;;
     *) action=join source="$1" ;;
 esac
@@ -65,13 +66,19 @@ read_setting() {
     awk -v key="$1" -f "$here/read-setting.awk" "$settings"
 }
 
-if [ "$action" = --off ]; then
+if [ "$action" = --off ] || [ "$action" = --forbid ]; then
     set_settings WIREGUARD_CONFIG_FILE=
     rm -rf "$data_dir/wireguard"
-    rm -f "$dropin_dir/wireguard.conf" "$modules_dir/omnimem-wireguard.conf"
-    as_root systemctl daemon-reload
+    if [ "$action" = --forbid ]; then
+        rm -f "$dropin_dir/wireguard.conf" "$modules_dir/omnimem-wireguard.conf"
+        as_root systemctl daemon-reload
+    fi
     as_root systemctl restart omnimem.service
-    echo "The tunnel is off, and OmniMem can no longer make one."
+    if [ "$action" = --forbid ]; then
+        echo "The tunnel is off, and OmniMem can no longer make one (--allow gives that back)."
+    else
+        echo "The tunnel is off."
+    fi
     exit 0
 fi
 
