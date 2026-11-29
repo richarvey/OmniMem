@@ -169,6 +169,13 @@ fn shown(output: &Output) -> String {
     text(output)
 }
 
+/// What a command printed on stdout alone, without any warning on stderr
+/// (a model cache without 1_Pooling/config.json logs one).
+fn stdout_only(output: &Output) -> String {
+    assert!(output.status.success(), "{}", text(output));
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn parsed(output: &Output) -> Value {
     assert!(output.status.success(), "{}", text(output));
     serde_json::from_slice(&output.stdout).unwrap()
@@ -682,7 +689,7 @@ fn daydream_reads_what_is_new_and_suggests_what_was_seen_often_enough() {
 
     // Told that once is enough, it suggests them from what it has read.
     let lenient = [("HF_HUB_CACHE", cache), ("DAYDREAM_MIN_SESSIONS", "1")];
-    let second = shown(&scratch.run(&["logs", "daydream", "--no-import"], &lenient));
+    let second = stdout_only(&scratch.run(&["logs", "daydream", "--no-import"], &lenient));
     assert!(!second.contains("read "), "nothing was read: {second}");
     let suggested: Vec<(&str, &str)> = second
         .lines()
