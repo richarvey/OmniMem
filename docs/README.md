@@ -9,6 +9,7 @@ These pages describe OmniMem 7, the single Rust binary, first released as 7.0.3.
 - [Quick start](quick-start.md): installing, building from source, moving from 6.x, connecting your agent
 - [Configuration](configuration.md): every setting, where the desktop app and headless installs keep them, and their defaults
 - [Using it from multiple machines](remote-access.md): reverse proxies, the security checklist, OAuth 2.1 for claude.ai, and fixing 421 and 403 errors
+- [OmniMem Cloud](cloud.md): enrolling an instance that runs in your own account, and exactly what it reports
 - [Reverse proxy examples](reverse-proxy.md): Traefik and Caddy configs
 
 ## Using OmniMem

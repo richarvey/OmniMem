@@ -8,6 +8,7 @@
 //! dependencies, so it builds and tests everywhere.
 
 pub mod client_files;
+pub mod cloud;
 pub mod codex;
 pub mod cursor;
 pub mod daydream;

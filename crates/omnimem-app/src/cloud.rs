@@ -1,0 +1,586 @@
+//! OmniMem Cloud: an instance that runs in its owner's own account enrols
+//! with the control plane and tells it, once an hour, that it is healthy.
+//!
+//! Off until a person runs `omnimem cloud enrol <code>`. Enrolling makes an
+//! Ed25519 key that never leaves this machine; the control plane is given
+//! the public half, and every later request is signed with the private one.
+//! There is no shared secret, and nothing the control plane holds lets it
+//! read a memory or act as this instance.
+//!
+//! What is sent is [`Report`], and that struct is the whole of it: a
+//! version, times and counts. It has no field that could carry a memory's
+//! text, the control plane refuses a report with a field it doesn't know,
+//! and `omnimem cloud report --dry-run` prints exactly what would go.
+//!
+//! The protocol is the control plane's `docs/protocol.md`, version 1.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use omnimem_core::Namespace;
+use omnimem_engine::{Engine, EngineConfig};
+use omnimem_store::Store;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tracing::{info, warn};
+
+/// `CLOUD_URL`: the control plane. Only worth setting to run one of your own.
+pub const CLOUD_URL: &str = "CLOUD_URL";
+pub const DEFAULT_URL: &str = "https://api.omnimem.cloud";
+
+/// How long after start the first report goes, and how often the enrolment
+/// file is looked for while there isn't one.
+const SETTLE: Duration = Duration::from_secs(30);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+/// What the control plane may ask for, kept within reason.
+const SOONEST: u64 = 300;
+const LATEST: u64 = 24 * 3600;
+
+/// The control plane's address: https, or http on this machine for a test.
+pub fn cloud_url() -> Result<String> {
+    let url = omnimem_core::env::var(CLOUD_URL)
+        .map(|url| url.trim().trim_end_matches('/').to_owned())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| DEFAULT_URL.to_owned());
+    check_url(&url)?;
+    Ok(url)
+}
+
+fn check_url(url: &str) -> Result<()> {
+    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|prefix| {
+            url.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        });
+    if url.starts_with("https://") || local {
+        Ok(())
+    } else {
+        bail!("{CLOUD_URL} should be an https:// address, not {url:?}")
+    }
+}
+
+/// This instance, as the control plane knows it. Kept in the data folder,
+/// readable by OmniMem's user only: it holds the private key.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Enrolment {
+    pub url: String,
+    pub instance_id: String,
+    pub enrolled_at: u64,
+    /// The Ed25519 key as PKCS#8, base64url.
+    key: String,
+}
+
+impl std::fmt::Debug for Enrolment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Enrolment")
+            .field("url", &self.url)
+            .field("instance_id", &self.instance_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Enrolment {
+    fn key(&self) -> Result<Ed25519KeyPair> {
+        let pkcs8 = URL_SAFE_NO_PAD
+            .decode(&self.key)
+            .map_err(|_| anyhow!("the enrolment file's key is damaged"))?;
+        Ed25519KeyPair::from_pkcs8(&pkcs8)
+            .map_err(|_| anyhow!("the enrolment file's key is damaged"))
+    }
+}
+
+/// `<data folder>/cloud/instance.json`
+pub fn enrolment_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("instance.json")
+}
+
+/// The enrolment, or `None` for an instance that hasn't enrolled.
+pub fn enrolment(data_dir: &Path) -> Result<Option<Enrolment>> {
+    let path = enrolment_path(data_dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .with_context(|| format!("{} is not an enrolment", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// Written beside and renamed into place, mode 600.
+fn keep(data_dir: &Path, enrolment: &Enrolment) -> Result<()> {
+    use std::io::Write;
+    let path = enrolment_path(data_dir);
+    let folder = path.parent().expect("the file has a folder");
+    std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
+    let beside = path.with_extension("new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut file = options
+        .open(&beside)
+        .with_context(|| format!("writing {}", beside.display()))?;
+    file.write_all(&serde_json::to_vec_pretty(enrolment)?)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&beside, &path).with_context(|| format!("writing {}", path.display()))
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn client() -> Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("omnimem/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("setting up the connection to OmniMem Cloud")
+}
+
+/// A response's body as JSON, if it is JSON.
+fn answer(response: reqwest::blocking::Response) -> Option<serde_json::Value> {
+    serde_json::from_str(&response.text().ok()?).ok()
+}
+
+/// What the control plane said went wrong, in its own words when it gave any.
+fn refusal(response: reqwest::blocking::Response) -> anyhow::Error {
+    let status = response.status();
+    let said = answer(response).and_then(|body| body["error"].as_str().map(str::to_owned));
+    match said {
+        Some(said) => anyhow!("OmniMem Cloud said: {said}"),
+        None => anyhow!("OmniMem Cloud answered {status}"),
+    }
+}
+
+/// Enrol this instance with a code its owner made. Makes the key, sends the
+/// public half with the code, and keeps what comes back.
+pub fn enrol(data_dir: &Path, code: &str, label: Option<&str>) -> Result<Enrolment> {
+    if let Some(already) = enrolment(data_dir)? {
+        bail!(
+            "this instance is already enrolled as {} with {}: `omnimem cloud leave` first",
+            already.instance_id,
+            already.url
+        );
+    }
+    let url = cloud_url()?;
+    let pair = Ed25519KeyPair::generate().map_err(|_| anyhow!("could not make a key"))?;
+    let pkcs8 = pair
+        .to_pkcs8()
+        .map_err(|_| anyhow!("could not make a key"))?;
+    let mut body = serde_json::json!({
+        "code": code.trim(),
+        "public_key": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+    });
+    if let Some(label) = label {
+        body["label"] = label.into();
+    }
+    let response = client()?
+        .post(format!("{url}/v1/enrol"))
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&body)?)
+        .send()
+        .with_context(|| format!("could not reach {url}"))?;
+    if !response.status().is_success() {
+        return Err(refusal(response));
+    }
+    let said = answer(response).ok_or_else(|| anyhow!("OmniMem Cloud's answer wasn't JSON"))?;
+    let instance_id = said["instance_id"]
+        .as_str()
+        .filter(|id| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no instance id"))?
+        .to_owned();
+    let enrolment = Enrolment {
+        url,
+        instance_id,
+        enrolled_at: now(),
+        key: URL_SAFE_NO_PAD.encode(pkcs8.as_ref()),
+    };
+    keep(data_dir, &enrolment)?;
+    Ok(enrolment)
+}
+
+/// The two headers a signed request carries: the time, and a signature over
+/// the protocol version, method, path, time and the body's SHA-256.
+fn signed(
+    enrolment: &Enrolment,
+    method: &str,
+    path: &str,
+    timestamp: u64,
+    body: &[u8],
+) -> Result<[(&'static str, String); 2]> {
+    let digest: String = Sha256::digest(body)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let message = format!("omnimem-cloud-v1\n{method}\n{path}\n{timestamp}\n{digest}");
+    let signature = enrolment.key()?.sign(message.as_bytes());
+    Ok([
+        ("x-omnimem-timestamp", timestamp.to_string()),
+        (
+            "x-omnimem-signature",
+            URL_SAFE_NO_PAD.encode(signature.as_ref()),
+        ),
+    ])
+}
+
+fn send_signed(
+    enrolment: &Enrolment,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::blocking::Response> {
+    let client = client()?;
+    // The control plane wants each request newer than the last, to the
+    // second. One that lands in the same second as another is sent again.
+    for attempt in 0..2 {
+        let mut request = client
+            .request(method.clone(), format!("{}{path}", enrolment.url))
+            .body(body.clone());
+        for (name, value) in signed(enrolment, method.as_str(), path, now(), &body)? {
+            request = request.header(name, value);
+        }
+        let response = request
+            .send()
+            .with_context(|| format!("could not reach {}", enrolment.url))?;
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED || attempt == 1 {
+            return Ok(response);
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    unreachable!("the loop returns on its second pass")
+}
+
+/// Leave: the control plane forgets this instance's report and stops taking
+/// its key, then the key is deleted here. If the control plane can't be
+/// reached the key is kept, so leaving can be tried again.
+pub fn leave(data_dir: &Path) -> Result<Enrolment> {
+    let enrolment = enrolment(data_dir)?.ok_or_else(|| anyhow!("this instance isn't enrolled"))?;
+    let path = format!("/v1/instances/{}", enrolment.instance_id);
+    let response = send_signed(&enrolment, reqwest::Method::DELETE, &path, Vec::new())?;
+    if !response.status().is_success() {
+        return Err(refusal(response));
+    }
+    std::fs::remove_file(enrolment_path(data_dir))?;
+    Ok(enrolment)
+}
+
+/// Everything OmniMem Cloud is told about this instance. Numbers, a version
+/// and a flag: there is deliberately no string a memory could end up in, and
+/// no map with keys of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub version: &'static str,
+    pub started_at: u64,
+    pub memories: MemoryCounts,
+    pub store_bytes: u64,
+    pub queue_depth: u64,
+    pub last_backup_at: Option<u64>,
+    pub certificate_expires_at: Option<u64>,
+    pub update_available: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MemoryCounts {
+    pub episodic: u64,
+    pub project: u64,
+    pub knowledge: u64,
+    pub preference: u64,
+    pub skill: u64,
+}
+
+fn seconds(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// The newest backup file's time.
+fn last_backup(dir: &Path) -> Option<u64> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .filter_map(seconds)
+        .max()
+}
+
+/// What this instance would report now. `started_at` is when its services
+/// started.
+pub fn report(store: &Store, backup_dir: &Path, db: &Path, started_at: u64) -> Result<Report> {
+    let counted = store.count_all_records()?;
+    let count = |namespace| counted.get(&namespace).copied().unwrap_or(0) as u64;
+    // The database and its write-ahead log.
+    let store_bytes = [
+        db.to_path_buf(),
+        PathBuf::from(format!("{}-wal", db.display())),
+    ]
+    .iter()
+    .filter_map(|path| std::fs::metadata(path).ok())
+    .map(|meta| meta.len())
+    .sum();
+    let mut tls = omnimem_mcp::TlsSetup::from_env();
+    tls.keep_in(crate::data_dir(db).join("acme"));
+    Ok(Report {
+        version: env!("CARGO_PKG_VERSION"),
+        started_at,
+        memories: MemoryCounts {
+            episodic: count(Namespace::Episodic),
+            project: count(Namespace::Project),
+            knowledge: count(Namespace::Knowledge),
+            preference: count(Namespace::Preference),
+            skill: count(Namespace::Skill),
+        },
+        store_bytes,
+        queue_depth: store.enrichment_pending()? as u64,
+        last_backup_at: last_backup(backup_dir),
+        certificate_expires_at: omnimem_mcp::certificate_expires_at(&tls),
+        update_available: omnimem_engine::release::newer_release(store, env!("CARGO_PKG_VERSION"))
+            .is_some(),
+    })
+}
+
+/// [`report`] from a terminal, for `omnimem cloud report`: the store opened
+/// without its vectors, and this moment standing in for the services' start.
+pub fn report_preview(db: &Path) -> Result<Report> {
+    let store = Store::open_lazy(db).with_context(|| format!("opening {}", db.display()))?;
+    let backups = EngineConfig::from_env(crate::data_dir(db).join("backups")).backup_dir;
+    report(&store, &backups, db, now())
+}
+
+/// Send one report. Answers with how long the control plane asks to wait
+/// before the next.
+pub fn send_report(enrolment: &Enrolment, report: &Report) -> Result<Duration> {
+    let path = format!("/v1/instances/{}/report", enrolment.instance_id);
+    let response = send_signed(
+        enrolment,
+        reqwest::Method::POST,
+        &path,
+        serde_json::to_vec(report)?,
+    )?;
+    if !response.status().is_success() {
+        return Err(refusal(response));
+    }
+    let every = answer(response)
+        .and_then(|said| said["report_every_seconds"].as_u64())
+        .unwrap_or(3600);
+    Ok(Duration::from_secs(every.clamp(SOONEST, LATEST)))
+}
+
+/// Report for as long as the services run. An instance that isn't enrolled
+/// costs a look for a file once a minute, so `omnimem cloud enrol` takes
+/// effect without a restart, and nothing is sent anywhere until then.
+pub fn run_reports(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
+    let started_at = now();
+    let data_dir = crate::data_dir(db);
+    let mut said_why = false;
+    if !crate::update::wait(stop, SETTLE) {
+        return;
+    }
+    loop {
+        let next = match enrolment(&data_dir) {
+            Ok(None) => LOOK_EVERY,
+            Ok(Some(enrolment)) => {
+                let sent = report(engine.store(), &engine.config().backup_dir, db, started_at)
+                    .and_then(|r| send_report(&enrolment, &r));
+                match sent {
+                    Ok(every) => {
+                        if !said_why {
+                            info!(instance = %enrolment.instance_id, "reporting to OmniMem Cloud");
+                        }
+                        said_why = true;
+                        every
+                    }
+                    Err(problem) => {
+                        warn!("could not report to OmniMem Cloud: {problem:#}");
+                        said_why = false;
+                        Duration::from_secs(SOONEST)
+                    }
+                }
+            }
+            Err(problem) => {
+                warn!("OmniMem Cloud: {problem:#}");
+                Duration::from_secs(LATEST)
+            }
+        };
+        if !crate::update::wait(stop, next) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+
+    #[test]
+    fn the_control_plane_is_reached_over_https_or_on_this_machine() {
+        for good in [
+            DEFAULT_URL,
+            "https://cloud.example.com",
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+        ] {
+            check_url(good).unwrap();
+        }
+        for bad in [
+            "http://cloud.example.com",
+            "http://127.0.0.1.example.com",
+            "http://localhost.example.com:80",
+            "ftp://127.0.0.1",
+            "api.omnimem.cloud",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn enrolled() -> Enrolment {
+        let pair = Ed25519KeyPair::generate().unwrap();
+        Enrolment {
+            url: "http://127.0.0.1:1".into(),
+            instance_id: "inst_test".into(),
+            enrolled_at: 1,
+            key: URL_SAFE_NO_PAD.encode(pair.to_pkcs8().unwrap().as_ref()),
+        }
+    }
+
+    #[test]
+    fn a_request_is_signed_over_its_method_path_time_and_body() {
+        let enrolment = enrolled();
+        let body = br#"{"queue_depth":0}"#;
+        let [(_, at), (_, signature)] = signed(
+            &enrolment,
+            "POST",
+            "/v1/instances/inst_test/report",
+            1_795_000_000,
+            body,
+        )
+        .unwrap();
+        assert_eq!(at, "1795000000");
+        let public = enrolment.key().unwrap().public_key().as_ref().to_vec();
+        let verify = |message: &str| {
+            UnparsedPublicKey::new(&ED25519, &public)
+                .verify(
+                    message.as_bytes(),
+                    &URL_SAFE_NO_PAD.decode(&signature).unwrap(),
+                )
+                .is_ok()
+        };
+        // The line the control plane rebuilds, with the body's SHA-256.
+        let hash: String = Sha256::digest(body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let message =
+            |path: &str, time: u64| format!("omnimem-cloud-v1\nPOST\n{path}\n{time}\n{hash}");
+        assert!(verify(&message(
+            "/v1/instances/inst_test/report",
+            1_795_000_000
+        )));
+        assert!(!verify(&message(
+            "/v1/instances/inst_other/report",
+            1_795_000_000
+        )));
+        assert!(!verify(&message(
+            "/v1/instances/inst_test/report",
+            1_795_000_001
+        )));
+    }
+
+    #[test]
+    fn the_enrolment_is_kept_for_this_user_only_and_never_printed() {
+        let dir = std::env::temp_dir().join(format!("omnimem-cloud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(enrolment(&dir).unwrap().is_none());
+        let made = enrolled();
+        keep(&dir, &made).unwrap();
+        let read = enrolment(&dir).unwrap().unwrap();
+        assert_eq!(read.instance_id, "inst_test");
+        assert!(read.key().is_ok());
+        assert!(
+            !format!("{read:?}").contains(&made.key),
+            "Debug must not show the key"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(enrolment_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // Enrolling twice is refused before anything is sent anywhere.
+        let again = enrol(&dir, "AAAA-BBBB-CCCC", None).unwrap_err();
+        assert!(again.to_string().contains("already enrolled"), "{again}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The control plane refuses a report with a field it doesn't know, so
+    /// this list and its `src/report.ts` change together or not at all.
+    #[test]
+    fn a_report_is_these_fields_and_no_others() {
+        let report = Report {
+            version: "7.2.0",
+            started_at: 1,
+            memories: MemoryCounts::default(),
+            store_bytes: 2,
+            queue_depth: 3,
+            last_backup_at: None,
+            certificate_expires_at: Some(4),
+            update_available: false,
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        let keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "version",
+                "started_at",
+                "memories",
+                "store_bytes",
+                "queue_depth",
+                "last_backup_at",
+                "certificate_expires_at",
+                "update_available"
+            ]
+        );
+        let namespaces: Vec<&str> = json["memories"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            namespaces,
+            ["episodic", "project", "knowledge", "preference", "skill"]
+        );
+        // The only string in it is the version.
+        let strings = json
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, value)| value.is_string())
+            .count();
+        assert_eq!(strings, 1);
+    }
+}

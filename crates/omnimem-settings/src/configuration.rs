@@ -786,6 +786,16 @@ const GROUPS: &[(&str, &[Setting])] = &[
         )],
     ),
     (
+        "OmniMem Cloud",
+        &[setting(
+            "CLOUD_URL",
+            "Control plane",
+            Kind::Text,
+            "https://api.omnimem.cloud",
+            "Where an enrolled instance reports that it is healthy: a version, times and counts, never a memory. Nothing is sent until someone runs omnimem cloud enrol on this machine. Only worth changing to run a control plane of your own.",
+        )],
+    ),
+    (
         "Dashboard and telemetry",
         &[
             setting(

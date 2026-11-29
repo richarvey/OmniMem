@@ -237,6 +237,15 @@ fn serve_until_shutdown(
         })
         .context("starting the update check")?;
 
+    // OmniMem Cloud: nothing is sent until a person enrols this instance.
+    std::thread::Builder::new()
+        .name("cloud-report".into())
+        .spawn({
+            let (engine, stop, db) = (engine.clone(), stop.clone(), db.to_path_buf());
+            move || crate::cloud::run_reports(&engine, &db, &stop)
+        })
+        .context("starting the OmniMem Cloud reporter")?;
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

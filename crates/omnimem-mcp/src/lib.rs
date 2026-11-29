@@ -16,6 +16,7 @@ mod http;
 mod oauth;
 mod tls;
 
+pub use acme::certificate_expires_at;
 pub use approval::{APPROVAL_TIMEOUT, Answer, ask_human, can_ask};
 pub use handler::OmniMemServer;
 pub use http::{
