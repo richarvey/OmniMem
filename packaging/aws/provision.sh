@@ -14,7 +14,7 @@ apt-get -q update
 apt-get -q -y upgrade
 # curl asks the metadata service; unattended-upgrades keeps taking Debian's
 # security updates after launch.
-apt-get -q -y install --no-install-recommends curl unattended-upgrades "$here/omnimem.deb"
+apt-get -q -y install --no-install-recommends curl unattended-upgrades wireguard-tools "$here/omnimem.deb"
 
 # The package starts the service. Stop it, then fetch the embedding model
 # (about 90 MB) so an instance needs no way out to the internet to start.

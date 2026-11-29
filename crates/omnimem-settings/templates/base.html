@@ -58,6 +58,7 @@
         <li><a href="{{ admin }}/logs" class="nav-link{% if current_page == 'logs' %} active{% endif %}"{% if current_page == 'logs' %} aria-current="page"{% endif %}><span class="nav-label">Session logs</span></a></li>
         <li><a href="{{ admin }}/backups" class="nav-link{% if current_page == 'backups' %} active{% endif %}"{% if current_page == 'backups' %} aria-current="page"{% endif %}><span class="nav-label">Backups</span></a></li>
         <li><a href="{{ admin }}/configuration" class="nav-link{% if current_page == 'configuration' %} active{% endif %}"{% if current_page == 'configuration' %} aria-current="page"{% endif %}><span class="nav-label">Configuration</span></a></li>
+        <li><a href="{{ admin }}/tunnel" class="nav-link{% if current_page == 'tunnel' %} active{% endif %}"{% if current_page == 'tunnel' %} aria-current="page"{% endif %}><span class="nav-label">Tunnel</span></a></li>
           </ul>
           <span hx-get="{{ admin }}/nav-counts" hx-trigger="load" hx-swap="none" hidden></span>
           <div class="sidebar-foot">

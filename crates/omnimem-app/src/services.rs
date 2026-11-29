@@ -176,7 +176,63 @@ fn serve_until_shutdown(
     // A certificate OmniMem fetches itself (MCP_ACME_DOMAIN) and its
     // account live beside the database.
     config.tls.keep_in(data_dir(db).join("acme"));
+    // An outbound WireGuard tunnel (WIREGUARD_CONFIG_FILE) comes up before
+    // anything binds or is checked: a tunnel that cannot come up is an
+    // error, not a warning. With the tunnel up and no MCP_HOST of the
+    // operator's own, OmniMem listens on the tunnel's address, so the proxy
+    // in front can reach it down the tunnel and the LAN does not get a
+    // listener; validate() sees that address and asks for a token as usual.
+    let tunnel = match omnimem_wireguard::config_file_from_env() {
+        Some(path) => {
+            let tunnel = omnimem_wireguard::Tunnel::start(
+                &path,
+                omnimem_wireguard::handshake_timeout_from_env(),
+                &omnimem_wireguard::RealRunner,
+            )
+            .map_err(|e| {
+                anyhow!(
+                    "the WireGuard tunnel from {} could not come up: {e}",
+                    path.display()
+                )
+            })?;
+            if omnimem_core::env::var("MCP_HOST").is_none()
+                && (config.host == "127.0.0.1" || config.host == "::1")
+            {
+                info!(
+                    "WIREGUARD_CONFIG_FILE set and no MCP_HOST: listening on the tunnel address {}",
+                    tunnel.address()
+                );
+                config.host = tunnel.address().to_string();
+            }
+            info!(
+                "the WireGuard tunnel is up on {} ({}), reachable at {}",
+                tunnel.iface(),
+                path.display(),
+                tunnel.address()
+            );
+            Some(tunnel)
+        }
+        None => None,
+    };
     config.validate()?;
+    // The panel shows the tunnel's status while the services run.
+    if let (Some(t), Some(panel)) = (&tunnel, &panel) {
+        panel.set_data_dir(data_dir(db));
+        let status = panel.tunnel_status();
+        let iface = t.iface().to_owned();
+        let shutdown = shutdown.clone();
+        std::thread::Builder::new()
+            .name("wireguard-status".into())
+            .spawn(move || {
+                while !shutdown.is_cancelled() {
+                    if let Ok(s) = omnimem_wireguard::status(&iface, &omnimem_wireguard::RealRunner)
+                    {
+                        *status.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+                    }
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            })?;
+    }
     let engine = Arc::new(open_engine(db)?);
     let admin = match panel {
         Some(panel) if admin_panel_enabled() => {
@@ -482,6 +538,43 @@ mod tests {
             PathBuf::from("/var/lib/omnimem")
         );
         assert_eq!(data_dir(Path::new("omnimem.db")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn a_tunnel_that_cannot_come_up_fails_before_anything_opens() {
+        let _env = crate::test_env_lock();
+        // SAFETY: this test holds the lock for the whole run, and puts the
+        // variable back as it found it.
+        let saved = std::env::var_os("WIREGUARD_CONFIG_FILE");
+        unsafe {
+            std::env::set_var("WIREGUARD_CONFIG_FILE", "/no/such/omnimem.conf");
+        }
+        let states = std::sync::Mutex::new(Vec::new());
+        let result = run_services(
+            Path::new("/nonexistent/omnimem.db"),
+            CancellationToken::new(),
+            false,
+            None,
+            Some(&|s| states.lock().unwrap().push(s)),
+            &|_| {},
+        );
+        // SAFETY: this test held the lock throughout.
+        unsafe {
+            match &saved {
+                Some(value) => std::env::set_var("WIREGUARD_CONFIG_FILE", value),
+                None => std::env::remove_var("WIREGUARD_CONFIG_FILE"),
+            }
+        }
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(err.contains("WireGuard tunnel"), "{err}");
+        assert!(err.contains("/no/such/omnimem.conf"), "{err}");
+        let states = states.into_inner().unwrap();
+        assert_eq!(states.len(), 2, "{states:?}");
+        assert_eq!(states[0], ServiceState::Starting);
+        assert!(
+            matches!(&states[1], ServiceState::Failed(f) if f.contains("WireGuard")),
+            "{states:?}"
+        );
     }
 
     #[test]

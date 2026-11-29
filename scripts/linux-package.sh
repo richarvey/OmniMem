@@ -60,6 +60,7 @@ Architecture: $arch
 Maintainer: Ric Harvey <ric@squarecows.com>
 Pre-Depends: passwd, util-linux, coreutils
 Depends: libc6 (>= 2.38), libgcc-s1, ca-certificates
+Recommends: wireguard-tools
 Section: net
 Priority: optional
 Homepage: https://omnimem.org
@@ -86,6 +87,7 @@ AutoReqProv: no
 Requires: glibc >= 2.38
 # TLS (the model download, Claude, feeds) checks against the system's CAs.
 Requires: ca-certificates
+Recommends: wireguard-tools
 # su/runuser for installation and the cloud helpers; useradd in preinstall.
 Requires(pre): util-linux, shadow-utils, coreutils
 Requires: util-linux

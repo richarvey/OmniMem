@@ -3203,6 +3203,7 @@ version = "7.2.0-dev"
 dependencies = [
  "anyhow",
  "directories",
+ "omnimem-core",
  "omnimem-embed",
  "omnimem-engine",
  "omnimem-llm",
@@ -3211,6 +3212,7 @@ dependencies = [
  "omnimem-settings",
  "omnimem-store",
  "omnimem-transcripts",
+ "omnimem-wireguard",
  "reqwest",
  "serde_json",
  "tokio",
@@ -3399,6 +3401,8 @@ dependencies = [
  "omnimem-scrub",
  "omnimem-store",
  "omnimem-transcripts",
+ "omnimem-wireguard",
+ "serde",
  "serde_json",
  "serde_yaml_ng",
  "sha2",
@@ -3439,6 +3443,13 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.1+spec-1.1.0",
  "zstd",
+]
+
+[[package]]
+name = "omnimem-wireguard"
+version = "7.2.0-dev"
+dependencies = [
+ "omnimem-core",
 ]
 
 [[package]]

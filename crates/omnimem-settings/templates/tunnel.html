@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}WireGuard tunnel — OmniMem{% endblock %}
+{% block content %}
+
+<section class="panel dash-wide" aria-labelledby="tunnel-h">
+  <h2 id="tunnel-h" class="section-heading">WireGuard tunnel</h2>
+  <p class="note-bar">
+    An outbound tunnel from a wg-quick config, so a proxy in front of your WireGuard server
+    (Traefik, say) can forward <span class="mono">*.tunnel.omnimem.cloud</span> on 443 down the
+    tunnel to this OmniMem. See <a href="https://omnimem.org/docs/remote-access.html#wireguard-tunnel-to-your-own-server">the guide</a>.
+  </p>
+
+  {% if configured %}
+  <p>Configured from <span class="mono">{{ configured }}</span> (applies at the next start).</p>
+  {% else %}
+  <p>No tunnel is configured.</p>
+  {% endif %}
+
+  {% if status %}
+  <table class="kv-table">
+    <tr><th>Interface</th><td class="mono">{{ status.interface }}</td></tr>
+    <tr><th>Listen port</th><td class="mono">{{ status.listen_port or "—" }}</td></tr>
+    {% for p in status.peers %}
+    <tr><th>Peer</th><td class="mono">{{ p.endpoint }} ({{ p.allowed_ips }})</td></tr>
+    <tr><th>Last handshake</th><td>{% if p.handshake_age is not none %}{{ p.handshake_age }}s ago{% else %}never{% endif %}</td></tr>
+    <tr><th>Traffic</th><td class="mono">{{ p.rx }} B in, {{ p.tx }} B out</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if can_save %}
+  <form method="POST" action="{{ admin }}/tunnel" class="config-form">
+    <div class="form-group">
+      <label for="tunnel-config">wg-quick config <span class="mono">[Interface] / [Peer]</span></label>
+      <textarea id="tunnel-config" name="config" class="form-input mono" rows="10"
+                placeholder="[Interface]&#10;PrivateKey = …&#10;Address = 10.66.66.2/32&#10;&#10;[Peer]&#10;PublicKey = …&#10;Endpoint = wg.example.com:51820&#10;AllowedIPs = 0.0.0.0/0"></textarea>
+      <small class="field-help">Saved to <span class="mono">{{ data_dir }}/wireguard/&lt;interface&gt;.conf</span>, mode 0600: it holds a private key. The interface name comes from the file, or set it here: <input type="text" name="iface" class="form-input field-narrow" placeholder="omnimem"></small>
+    </div>
+    <div class="save-bar">
+      <span class="text-dim">The tunnel comes up at the next start; a proxy in front forwards to its address.</span>
+      <button type="submit" class="btn btn-primary">Save tunnel config</button>
+    </div>
+  </form>
+  {% if configured %}
+  <form method="POST" action="{{ admin }}/tunnel/remove">
+    <button type="submit" class="btn">Remove the tunnel</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p class="note-bar">Paste a config here once the app has a data folder and a settings file; on a server, use <span class="mono">omnimem-tunnel</span> instead.</p>
+  {% endif %}
+</section>
+
+{% endblock %}

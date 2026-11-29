@@ -32,4 +32,6 @@ awk '
                 print order[i] "=" want[order[i]]
     }
 ' "$@" "$file" >"$new"
-mv -T "$new" "$file"
+# Rename over the old file, atomically, without GNU's -T.
+[ ! -d "$file" ] || { echo "$file is a directory" >&2; exit 1; }
+mv "$new" "$file"

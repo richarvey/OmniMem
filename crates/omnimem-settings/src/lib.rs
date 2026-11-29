@@ -60,6 +60,7 @@ mod search;
 mod skills;
 mod telemetry;
 mod trust;
+mod tunnel;
 mod version;
 
 mod embedded {
@@ -117,6 +118,9 @@ pub(crate) struct Caches {
     nav_counts: Option<(Instant, Value)>,
 }
 
+/// The running WireGuard tunnel's last `wg show` reading.
+pub type TunnelStatusCell = Arc<Mutex<Option<omnimem_wireguard::Status>>>;
+
 pub(crate) struct Shared {
     engine: RwLock<Option<Arc<Engine>>>,
     failure: RwLock<Option<String>>,
@@ -124,6 +128,11 @@ pub(crate) struct Shared {
     static_overhead: RwLock<StaticOverhead>,
     settings_path: RwLock<Option<PathBuf>>,
     secret_store: RwLock<Option<Arc<dyn SecretStore>>>,
+    /// The data folder (beside the database), where the panel writes the
+    /// WireGuard tunnel's config file.
+    data_dir: RwLock<Option<PathBuf>>,
+    /// The running tunnel's last `wg show` reading, shared with the app.
+    tunnel_status: RwLock<TunnelStatusCell>,
     /// A note from the app for every page (no tray icon, say).
     notice: Arc<RwLock<Option<String>>>,
     templates: Environment<'static>,
@@ -163,6 +172,21 @@ impl PanelState {
 
     pub(crate) fn secret_store(&self) -> Option<Arc<dyn SecretStore>> {
         self.0.secret_store.read().ok().and_then(|s| s.clone())
+    }
+
+    /// The data folder beside the database, when the app has said where it is.
+    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
+        self.0.data_dir.read().ok().and_then(|p| p.clone())
+    }
+
+    /// The running tunnel's status cell, shared with the app that updates it.
+    pub(crate) fn tunnel_status(&self) -> TunnelStatusCell {
+        self.0
+            .tunnel_status
+            .read()
+            .ok()
+            .map(|c| c.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn templates(&self) -> &Environment<'static> {
@@ -208,12 +232,16 @@ impl Panel {
             static_overhead: RwLock::new(StaticOverhead::default()),
             settings_path: RwLock::new(None),
             secret_store: RwLock::new(None),
+            data_dir: RwLock::new(None),
+            tunnel_status: RwLock::new(Arc::new(Mutex::new(None))),
             notice: notice.clone(),
             templates: render::environment(notice),
             caches: Mutex::new(Caches::default()),
         }));
         let router = Router::new()
             .route("/", get(dashboard::handler))
+            .route("/tunnel", get(tunnel::page).post(tunnel::save))
+            .route("/tunnel/remove", post(tunnel::remove))
             .route("/version-check", get(version::check))
             .route("/memories", get(memories::handler))
             .route("/memory/{key}", get(detail::handler))
@@ -395,6 +423,33 @@ impl Panel {
         if let Ok(mut slot) = self.state.0.settings_path.write() {
             *slot = Some(path);
         }
+    }
+
+    /// The data folder beside the database, where the tunnel page writes
+    /// the WireGuard config file.
+    pub fn set_data_dir(&self, dir: PathBuf) {
+        if let Ok(mut slot) = self.state.0.data_dir.write() {
+            *slot = Some(dir);
+        }
+    }
+
+    /// The cell the app fills with the running tunnel's status; the tunnel
+    /// page reads it.
+    pub fn set_tunnel_status(&self, cell: TunnelStatusCell) {
+        if let Ok(mut slot) = self.state.0.tunnel_status.write() {
+            *slot = cell;
+        }
+    }
+
+    /// The running tunnel's status cell, shared with the app.
+    pub fn tunnel_status(&self) -> TunnelStatusCell {
+        self.state
+            .0
+            .tunnel_status
+            .read()
+            .ok()
+            .map(|c| c.clone())
+            .unwrap_or_default()
     }
 
     /// Where the configuration page keeps secrets.

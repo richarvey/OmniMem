@@ -453,6 +453,14 @@ pub(crate) async fn page_handler(state: PanelState, refresh: bool) -> Response {
             duplicates_age => duplicates.2,
             stats_age => (!ttl.is_zero()).then(|| computed_at.elapsed().as_secs()),
             health => json!({"store": true, "model": true}),
+            tunnel_configured => omnimem_wireguard::config_file_from_env().map(|p| p.display().to_string()),
+            tunnel_status => state.tunnel_status().lock().ok().and_then(|c| c.clone()).map(|s| json!({
+                "interface": s.interface,
+                "peers": s.peers.iter().map(|p| json!({
+                    "endpoint": p.endpoint,
+                    "handshake_age": p.handshake_age,
+                })).collect::<Vec<_>>(),
+            })),
             enrichment_pending => enrichment_pending,
         },
     )

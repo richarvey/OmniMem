@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 directories.workspace = true
+omnimem-core.workspace = true
 omnimem-embed.workspace = true
 omnimem-engine.workspace = true
 omnimem-llm.workspace = true
@@ -20,6 +21,7 @@ omnimem-rss.workspace = true
 omnimem-settings.workspace = true
 omnimem-store.workspace = true
 omnimem-transcripts.workspace = true
+omnimem-wireguard.workspace = true
 # blocking: the update check runs on a thread of its own, like the RSS scheduler.
 reqwest.workspace = true
 serde_json.workspace = true

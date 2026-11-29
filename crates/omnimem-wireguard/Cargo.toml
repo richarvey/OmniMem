@@ -1,0 +1,13 @@
+[package]
+name = "omnimem-wireguard"
+description = "Bringing up an outbound WireGuard tunnel from a wg-quick config file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+omnimem-core.workspace = true

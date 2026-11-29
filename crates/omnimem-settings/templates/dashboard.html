@@ -23,6 +23,17 @@
 
 {# What waits on a person comes first: everything a review page would list, and nothing else. #}
 {% set waiting = attention.unconfirmed + attention.contradictions + attention.wording + attention.proposals + attention.suggestions + duplicates_found %}
+<section class="panel" aria-labelledby="tunnel-h">
+  <h2 id="tunnel-h" class="section-heading">WireGuard tunnel</h2>
+  {% if tunnel_configured %}
+    <p>Tunnel configured from <span class="mono">{{ tunnel_configured }}</span>.
+      {% if tunnel_status %}Up on <span class="mono">{{ tunnel_status.interface }}</span>{% if tunnel_status.peers %}, last handshake {% if tunnel_status.peers[0].handshake_age is not none %}{{ tunnel_status.peers[0].handshake_age }}s ago{% else %}never{% endif %}{% endif %}{% else %}not up in this process{% endif %}.
+      <a href="{{ admin }}/tunnel">Details</a></p>
+  {% else %}
+    <p>No tunnel configured. <a href="{{ admin }}/tunnel">Add a WireGuard config</a> to be reachable through your own proxy.</p>
+  {% endif %}
+</section>
+
 <section class="attention" aria-labelledby="attention-h">
   <h2 id="attention-h" class="section-heading">Requires your attention</h2>
   {% if waiting > 0 %}

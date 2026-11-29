@@ -216,6 +216,25 @@ const GROUPS: &[(&str, &[Setting])] = &[
         ],
     ),
     (
+        "WireGuard tunnel",
+        &[
+            setting(
+                "WIREGUARD_CONFIG_FILE",
+                "Tunnel config file",
+                Kind::Text,
+                "",
+                "A wg-quick config file (mode 0600, it holds a private key). At start OmniMem brings the tunnel up and waits for a handshake; with no MCP_HOST of your own it then listens on the tunnel's address, so the proxy in front can forward to it. The panel's Tunnel page writes this for you.",
+            ),
+            setting(
+                "WIREGUARD_HANDSHAKE_TIMEOUT",
+                "Handshake timeout (s)",
+                Kind::Integer,
+                "30",
+                "How long start waits for the first WireGuard handshake before refusing to come up.",
+            ),
+        ],
+    ),
+    (
         "OAuth",
         &[
             setting(

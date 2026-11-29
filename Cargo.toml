@@ -17,6 +17,7 @@ default-members = [
     "crates/omnimem-settings",
     "crates/omnimem-store",
     "crates/omnimem-transcripts",
+    "crates/omnimem-wireguard",
 ]
 
 [workspace.package]
@@ -41,6 +42,7 @@ omnimem-scrub = { path = "crates/omnimem-scrub", default-features = false }
 omnimem-scrub-wasm = { path = "crates/omnimem-scrub-wasm" }
 omnimem-settings = { path = "crates/omnimem-settings" }
 omnimem-transcripts = { path = "crates/omnimem-transcripts" }
+omnimem-wireguard = { path = "crates/omnimem-wireguard" }
 
 # Storage: SQLite compiled in, so the binary needs no system library.
 rusqlite = { version = "0.41", features = ["bundled"] }

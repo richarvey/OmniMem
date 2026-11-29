@@ -1,0 +1,134 @@
+#!/bin/sh
+# A WireGuard tunnel for a cloud instance, so the proxy on the WireGuard
+# server (Traefik, say) can forward *.tunnel.omnimem.cloud on 443 down the
+# tunnel to OmniMem:
+#
+#   sudo omnimem-tunnel /path/to/peer.conf [--port 6875]
+#   sudo omnimem-tunnel --off
+#
+# It installs the peer config as /var/lib/omnimem/wireguard/<iface>.conf
+# (0600, it holds a private key), sets WIREGUARD_CONFIG_FILE and MCP_PORT in
+# the settings file, drops in the systemd capability WireGuard needs
+# (CAP_NET_ADMIN and nothing else), restarts OmniMem, and waits for the
+# first handshake. With no MCP_HOST of your own, OmniMem then listens on the
+# tunnel's address, which is what the proxy forwards to.
+#
+# --off takes the tunnel back out: the setting is unset, the config file and
+# the drop-in are removed, and OmniMem restarts on its plain port.
+set -eu
+
+settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
+data_dir="${OMNIMEM_DATA_DIR:-/var/lib/omnimem}"
+dropin_dir="${OMNIMEM_DROPIN_DIR:-/etc/systemd/system/omnimem.service.d}"
+here="$(dirname "$(realpath "$0")")"
+plain_port=8765
+default_port=6875
+
+usage() {
+    sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+    exit 2
+}
+
+off="" conf="" port="" prev=""
+for word in "$@"; do
+    if [ "$prev" = --port ]; then port="$word"; prev=""; continue; fi
+    case "$word" in
+        --port) prev=--port ;;
+        --off) off=1 ;;
+        -h | --help) usage ;;
+        -*) usage ;;
+        *) [ -z "$conf" ] && conf="$word" || usage ;;
+    esac
+done
+if [ -n "$off" ]; then
+    [ -z "$conf$port" ] || usage
+else
+    [ -n "$conf" ] || usage
+    case "$port" in ""|*[!0-9]*) [ -z "$port" ] || usage ;; esac
+    [ -n "$port" ] || port="$default_port"
+fi
+# The offline checks run this unprivileged with OMNIMEM_TUNNEL_TEST=1.
+if [ -z "${OMNIMEM_TUNNEL_TEST:-}" ]; then
+    [ "$(id -u)" = 0 ] || { echo "Run as root: sudo omnimem-tunnel …" >&2; exit 1; }
+fi
+
+# Rewrite the settings file with each NAME=value given, in place of the
+# line that sets or comments out NAME, or at the end. An empty value
+# comments the setting out.
+set_settings() {
+    if [ "$(id -u)" = 0 ]; then
+        runuser -u omnimem -- /bin/sh "$here/write-settings" "$settings" "$@"
+    else
+        /bin/sh "$here/write-settings" "$settings" "$@"
+    fi
+}
+
+restart() {
+    [ -n "${OMNIMEM_NO_RESTART:-}" ] || systemctl restart omnimem.service
+}
+
+systemd() {
+    [ -n "${OMNIMEM_NO_RESTART:-}" ] || systemctl "$@"
+}
+
+iface_of() {
+    # The interface name is the file's stem, as wg-quick takes it.
+    stem="$(basename "$1" .conf)"
+    printf %s "$stem" | grep -Eqx '[A-Za-z][A-Za-z0-9_]{0,14}' || {
+        echo "$(basename "$1") is not a config whose stem is an interface name (1-15 letters, digits, underscores, starting with a letter)" >&2
+        exit 1
+    }
+    printf %s "$stem"
+}
+
+if [ -n "$off" ]; then
+    set_settings WIREGUARD_CONFIG_FILE= "MCP_PORT=$plain_port" MCP_HOST=127.0.0.1
+    rm -f "$dropin_dir/wireguard.conf"
+    rm -rf "$data_dir/wireguard"
+    systemd daemon-reload
+    restart
+    echo "The tunnel is off: OmniMem is back on 127.0.0.1:$plain_port, reachable by the SSH tunnel in omnimem-info."
+    exit 0
+fi
+
+[ -f "$conf" ] || { echo "no such file: $conf" >&2; exit 1; }
+iface="$(iface_of "$conf")"
+address="$(sed -n 's/^[[:space:]]*Address[[:space:]]*=[[:space:]]*//p' "$conf" | head -n 1 | cut -d, -f1)"
+[ -n "$address" ] || { echo "$conf has no [Interface] Address line" >&2; exit 1; }
+addr_bare="${address%%/*}"
+
+mkdir -p "$data_dir/wireguard"
+if [ -n "${OMNIMEM_TUNNEL_TEST:-}" ]; then
+    install -m 0600 "$conf" "$data_dir/wireguard/$iface.conf"
+else
+    install -m 0600 -o omnimem -g omnimem "$conf" "$data_dir/wireguard/$iface.conf"
+fi
+set_settings "WIREGUARD_CONFIG_FILE=$data_dir/wireguard/$iface.conf" "MCP_PORT=$port" MCP_HOST=
+mkdir -p "$dropin_dir"
+install -m 0644 "$here/omnimem.service.d-wireguard.conf" "$dropin_dir/wireguard.conf"
+systemd daemon-reload
+restart
+# The offline checks still want the handshake wait and the summary.
+[ -n "${OMNIMEM_NO_RESTART:-}" ] && [ -z "${OMNIMEM_TUNNEL_TEST:-}" ] && exit 0
+
+# Wait for the first handshake, as the service brings the tunnel up.
+tries=0
+while [ "$tries" -lt 45 ]; do
+    if wg show "$iface" latest-handshakes 2>/dev/null | cut -f2 | grep -qv '^0$'; then
+        echo "The tunnel is up: $iface at $addr_bare, listening on port $port."
+        echo "Point your proxy at http://$addr_bare:$port, for example in Traefik:"
+        echo "  servers: [{ url: \"http://$addr_bare:$port\" }]"
+        echo "with a router for HostRegexp(\`{sub:[a-z0-9-]+}.tunnel.omnimem.cloud\`) on 443."
+        echo "Then set MCP_PUBLIC_URL and MCP_ALLOWED_HOSTS to the name you chose, e.g. https://app.tunnel.omnimem.cloud."
+        echo "For the token and how to connect: sudo omnimem-info"
+        exit 0
+    fi
+    tries=$((tries + 1))
+    sleep 2
+done
+cat >&2 <<EOT
+No handshake yet. Check that the server's peer entry has this instance's public
+key and that its firewall lets UDP 51820 in, then look at the log:
+  sudo journalctl -u omnimem -n 30
+EOT
+exit 1
