@@ -27,6 +27,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = "https://omnimem.org"
+# Where the site sends people for the source, the releases and the docs: the
+# GitHub mirror, which is where they look. Development is on Forgejo, and the
+# footer in index.html has the one link there.
+GITHUB = "https://github.com/richarvey/OmniMem"
 FORGEJO = "https://code.squarecows.com/ric/omnimem"
 REF = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
 
@@ -278,9 +282,21 @@ def tidy(markup):
 
 # ---------------------------------------------------------------- guides
 
+def on_github(path):
+    """A file or folder of the repository's main branch, on GitHub."""
+    last = path.split("#")[0].rstrip("/").rsplit("/", 1)[-1]
+    return f'{GITHUB}/{"blob" if "." in last else "tree"}/main/{path}'
+
+
 def rewrite_links(markup, names):
     def fix(m):
         href = m.group(1)
+        # A guide that links to the repository by its Forgejo address.
+        if href == FORGEJO or href.startswith(FORGEJO + "/"):
+            rest = href[len(FORGEJO):]
+            if rest.startswith("/src/branch/main/"):
+                return f'href="{on_github(rest.removeprefix("/src/branch/main/"))}"'
+            return f'href="{GITHUB}{rest}"'
         if re.match(r"[a-z]+:|#|/", href):
             return m.group(0)
         target, _, frag = href.partition("#")
@@ -289,7 +305,7 @@ def rewrite_links(markup, names):
             return f'href="/guides/{frag}"'
         if target in names:
             return f'href="/guides/{slug_for(target)}/{frag}"'
-        # Anything else in the repo (docs, scripts) stays on Forgejo.
+        # Anything else in the repo (docs, scripts) is read on GitHub.
         resolved = Path("guides", target)
         parts = []
         for part in resolved.parts:
@@ -297,7 +313,7 @@ def rewrite_links(markup, names):
                 parts.pop()
             else:
                 parts.append(part)
-        return f'href="{FORGEJO}/src/branch/main/{"/".join(parts)}{frag}"'
+        return f'href="{on_github("/".join(parts) + frag)}"'
     return re.sub(r'href="([^"]*)"', fix, markup)
 
 
@@ -366,7 +382,7 @@ def build_guides():
         meta = (
             f'<p class="omm-meta">{byline(updated)}'
             f'<a href="/guides/">All guides</a>'
-            f'<a href="{FORGEJO}/src/branch/main/guides/{name}">This guide on Forgejo</a></p>'
+            f'<a href="{on_github("guides/" + name)}">This guide on GitHub</a></p>'
         )
         ld = article_ld(path, title, desc, published, updated)
         html_out = page(

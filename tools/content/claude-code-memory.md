@@ -32,7 +32,7 @@ OmniMem is an open-source MCP memory server that runs on your own hardware, as a
 
 - **Semantic recall.** Memories are embedded locally (all-MiniLM-L6-v2, no GPU, no API calls) and searched by meaning, so "markdown editor preferences" finds the note that never used those words. Decisions, project context, preferences and ingested articles are searched together and ranked into one answer.
 - **A graveyard of dead ends.** When an approach is abandoned, OmniMem records what it was, why it failed and how much effort it took. Propose it again and recall leads with the warning.
-- **Hooks that don't rely on the agent asking.** On [a benchmark](https://code.squarecows.com/ric/omnimem/src/branch/main/docs/claude-code-hook.md#why-these-exist) with the answer sitting in the store, Claude Code made no memory calls at all in twenty runs: it simply didn't think to ask. So OmniMem also answers Claude Code hooks. It briefs each session with what the project already knows, refuses a tool call that repeats a recorded dead end, and records what the session did when it ends. The details are in the [hooks documentation](https://code.squarecows.com/ric/omnimem/src/branch/main/docs/claude-code-hook.md).
+- **Hooks that don't rely on the agent asking.** On [a benchmark](https://github.com/richarvey/OmniMem/blob/main/docs/claude-code-hook.md#why-these-exist) with the answer sitting in the store, Claude Code made no memory calls at all in twenty runs: it simply didn't think to ask. So OmniMem also answers Claude Code hooks. It briefs each session with what the project already knows, refuses a tool call that repeats a recorded dead end, and records what the session did when it ends. The details are in the [hooks documentation](https://github.com/richarvey/OmniMem/blob/main/docs/claude-code-hook.md).
 - **One memory for every agent and machine.** Run it on a server and every machine points at the same store. Claude Desktop, claude.ai, Cursor, Codex, Copilot and anything else that speaks MCP share it too.
 - **It keeps itself in order.** Memories move from active to deprioritised to archived, near-duplicates are caught on write, and contradictions are flagged so you can say which version is true.
 
@@ -51,7 +51,7 @@ OmniMem is an open-source MCP memory server that runs on your own hardware, as a
    omnimem install-hooks
    ```
 
-   With the Mac app, the `omnimem` binary lives inside the app bundle rather than on your PATH, so run `/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks` instead. The [hooks documentation](https://code.squarecows.com/ric/omnimem/src/branch/main/docs/claude-code-hook.md) covers adding the entries by hand.
+   With the Mac app, the `omnimem` binary lives inside the app bundle rather than on your PATH, so run `/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks` instead. The [hooks documentation](https://github.com/richarvey/OmniMem/blob/main/docs/claude-code-hook.md) covers adding the entries by hand.
 
 The [Claude Code guide](/guides/claude-code/) covers access tokens, project-level config and troubleshooting, and the other [setup guides](/guides/) cover servers, a Raspberry Pi and the cloud.
 
@@ -59,4 +59,4 @@ The [Claude Code guide](/guides/claude-code/) covers access tokens, project-leve
 
 OmniMem doesn't replace `CLAUDE.md`, and you shouldn't delete yours. A short file of standing rules, loaded every time, is exactly what it's good at. Let `CLAUDE.md` say how the project works, and let OmniMem hold what you've learnt while working on it: the decisions, the bugs, the dead ends and the context that's too big to load whole.
 
-OmniMem is MIT licensed and free. The source is on [Forgejo](https://code.squarecows.com/ric/omnimem), with a [mirror on GitHub](https://github.com/richarvey/OmniMem).
+OmniMem is MIT licensed and free. The source is on [GitHub](https://github.com/richarvey/OmniMem), and the day-to-day development happens on [Forgejo](https://code.squarecows.com/ric/omnimem).
