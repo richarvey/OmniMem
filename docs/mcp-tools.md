@@ -1,6 +1,6 @@
 # MCP Tool Reference
 
-All 50 tools, grouped by what they're for. The names, parameters and defaults of the 48 that came from 6.x are what 6.x sent, plus a few optional parameters, so an agent that knew OmniMem 6 knows OmniMem 7. Two are new: `end_validity` (7.0.12) and `submit_session_log` (7.2). The descriptions are shorter: the `Args:` blocks repeated the schema the client already has, and the longer guidance moved to `docs/agent-guide.md`.
+All 50 tools, grouped by what they're for. The names, parameters and defaults of the 48 that came from 6.x are what 6.x sent, plus a few optional parameters, so an agent that knew OmniMem 6 knows OmniMem 7. Two are new: `end_validity` (7.0.12) and `submit_session_log` (7.2). Each tool's description says what it is for, when to use it and not its neighbour, what comes back and what it changes; each parameter carries its own description in the schema; and each tool is marked read-only, repeatable or destructive (MCP's tool annotations), so a client knows which calls it can make without asking. The longer guidance is in `docs/agent-guide.md`.
 
 You don't have to teach your agent any of this. The server sends its operating instructions in the MCP `instructions` field on connect, and each tool carries its own description, so agents pick most of it up by themselves. This page is for you.
 
