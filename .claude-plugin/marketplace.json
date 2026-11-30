@@ -1,0 +1,15 @@
+{
+  "name": "omnimem",
+  "description": "OmniMem: self-hosted semantic memory for AI agents",
+  "owner": {
+    "name": "Ric Harvey",
+    "url": "https://squarecows.com"
+  },
+  "plugins": [
+    {
+      "name": "omnimem",
+      "source": "./packaging/claude-plugin",
+      "description": "Connects Claude Code to an OmniMem you run yourself: memory that lasts across sessions, warnings before a known dead end, and skills compiled from what worked."
+    }
+  ]
+}

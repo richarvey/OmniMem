@@ -6,6 +6,10 @@
 # matters lives in the /data volume (see guides/docker.md).
 FROM debian:13-slim
 
+# The MCP Registry takes this image as OmniMem's only when it says so itself:
+# the label must be the name in server.json, letter for letter.
+LABEL io.modelcontextprotocol.server.name="io.github.richarvey/omnimem"
+
 # The 6.x images ran as uid 1000 too, so a bind-mounted folder that worked
 # with them still does. Made before the package, whose postinst then finds
 # the user already there.

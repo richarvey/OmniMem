@@ -1,0 +1,24 @@
+{
+  "name": "omnimem",
+  "version": "1.0.0",
+  "description": "Connects Claude Code to an OmniMem you run yourself: memory that lasts across sessions, warnings before a known dead end, and skills compiled from what worked.",
+  "author": {
+    "name": "Ric Harvey",
+    "url": "https://squarecows.com"
+  },
+  "homepage": "https://omnimem.org",
+  "repository": "https://github.com/richarvey/OmniMem",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "mcp",
+    "self-hosted",
+    "semantic-search"
+  ],
+  "mcpServers": {
+    "omnimem": {
+      "type": "http",
+      "url": "${OMNIMEM_MCP_URL:-http://127.0.0.1:8765/mcp}"
+    }
+  }
+}

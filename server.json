@@ -1,0 +1,62 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.richarvey/omnimem",
+  "title": "OmniMem",
+  "description": "Self-hosted memory for AI agents: semantic recall, dead-end warnings and compiled skills.",
+  "version": "7.1.7",
+  "websiteUrl": "https://omnimem.org",
+  "repository": {
+    "url": "https://github.com/richarvey/OmniMem",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "docker.io/richarvey/omnimem:7.1.7",
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "-p",
+          "description": "Publish the MCP port, to this machine only",
+          "value": "127.0.0.1:8765:8765",
+          "isRequired": true
+        },
+        {
+          "type": "named",
+          "name": "-v",
+          "description": "Keep the database, feeds, backups and the embedding model in a volume",
+          "value": "omnimem-data:/data",
+          "isRequired": true
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "MCP_AUTH_TOKEN",
+          "description": "The bearer token clients send. The container listens beyond localhost, so OmniMem won't start without one: openssl rand -hex 32 makes a good one",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "description": "Optional, for the Claude Haiku features: fact extraction, query expansion, deeper contradiction checks and RSS summaries. Without it nothing leaves the machine",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ],
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:8765/mcp",
+        "headers": [
+          {
+            "name": "Authorization",
+            "description": "Bearer, then the same token as MCP_AUTH_TOKEN",
+            "value": "Bearer {MCP_AUTH_TOKEN}",
+            "isRequired": true,
+            "isSecret": true
+          }
+        ]
+      }
+    }
+  ]
+}
