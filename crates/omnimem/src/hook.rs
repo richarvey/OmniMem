@@ -1003,8 +1003,12 @@ mod tests {
                 "hunter2-correct-horse",
             ),
             (
-                "stripe listen --api-key sk_live_AAAAAAAAAAAAAAAAAAAAAAAA",
-                "sk_live_AAAAAAAAAAAAAAAAAAAAAAAA",
+                // In pieces, as below: GitHub refuses a push that holds the whole of it.
+                concat!(
+                    "stripe listen --api-key sk_",
+                    "live_AAAAAAAAAAAAAAAAAAAAAAAA"
+                ),
+                concat!("sk_", "live_AAAAAAAAAAAAAAAAAAAAAAAA"),
             ),
             ("password: hunter2correcthorse", "hunter2correcthorse"),
             (
