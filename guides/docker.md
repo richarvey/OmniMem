@@ -89,6 +89,16 @@ claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp \
 
 The [connection guides](README.md) cover the other agents.
 
+## A client that starts the container itself
+
+Some clients and catalogues don't connect to a URL: they run an MCP server as a process and talk to it over standard input and output. From 7.2 the image does that with `stdio` in place of the default `serve`:
+
+```bash
+docker run -i --rm -v omnimem-data:/data richarvey/omnimem:7.2.0 stdio
+```
+
+Keep the `-i` and the volume. No port is published and no token is needed, since nothing listens. See [OmniMem over stdio](../docs/stdio.md) for what a stdio process runs and what it leaves to a server.
+
 ## RSS feeds
 
 Put your reading list in `feeds.yml` on the volume (at `/data/feeds.yml`, beside the database). OmniMem checks it when it starts, every `RSS_SCHEDULE_HOURS` (6 by default), and whenever the file changes:

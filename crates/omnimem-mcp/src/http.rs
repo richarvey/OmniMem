@@ -52,6 +52,9 @@ pub enum ServerError {
     },
     #[error("server error: {0}")]
     Io(#[from] std::io::Error),
+    /// A session on stdin and stdout that didn't start, or ended badly.
+    #[error("the session on stdin and stdout failed: {0}")]
+    Session(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

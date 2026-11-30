@@ -87,6 +87,25 @@ If you've set an access token (`MCP_AUTH_TOKEN`, or **Access token** on the Omni
 }
 ```
 
+## Without the bridge, from 7.2
+
+OmniMem 7.2 can talk to Claude Desktop directly: `omnimem stdio` is an MCP server on standard input and output, which is what Claude Desktop starts. No Node.js and no `mcp-remote`:
+
+```json
+{
+  "mcpServers": {
+    "omnimem": {
+      "command": "/Applications/OmniMem.app/Contents/MacOS/omnimem",
+      "args": ["stdio"]
+    }
+  }
+}
+```
+
+That path is the macOS app's; on Windows and Linux give the full path to `omnimem` there. It uses the same store as the desktop app and can run beside it. [OmniMem over stdio](../docs/stdio.md) has what it runs and what it leaves to the app.
+
+The tray's **Add to Claude Desktop** still writes the `mcp-remote` entry described below, which also works for an OmniMem on another machine. Stdio only reaches a store on this one.
+
 ## Coming from 6.x
 
 6.x served SSE at `/sse` and needed `--allow-http`. Neither applies any more: change the URL to `/mcp` and drop the flag.

@@ -155,6 +155,11 @@ enum Command {
     /// Run the MCP server (streamable HTTP at /mcp). Configured by the 6.x
     /// environment variables: MCP_HOST, MCP_PORT, MCP_AUTH_TOKEN and friends.
     Serve,
+    /// Run the MCP server for one client, on stdin and stdout, for a client
+    /// that starts OmniMem itself. It serves the same tools from the same
+    /// store as `serve`, and can run beside it or the desktop app. Nothing
+    /// listens: there is no settings panel, and feeds aren't fetched.
+    Stdio,
     /// Check that the configured local server answers /healthz over HTTP or HTTPS.
     Healthcheck,
     /// Import a backup (dump_to_file JSON, 6.x's or 7's), then re-embed every
@@ -425,6 +430,9 @@ fn main() -> Result<()> {
                 | Command::AdminLink
                 | Command::Hook { .. }
                 | Command::InstallHooks { .. }
+                // The client that started it shows what it says on stderr,
+                // often as an error: say only what is one.
+                | Command::Stdio
         )
     ) {
         "warn"
@@ -494,6 +502,7 @@ fn main() -> Result<()> {
     let _audit = omnimem_store::enter(omnimem_store::Actor::Cli, "");
     match command {
         Command::Serve => serve(&db.path, &settings),
+        Command::Stdio => omnimem_app::run_stdio(&db.path, CancellationToken::new()),
         Command::AdminLink => {
             db.must_exist(Some("start the server once first"))?;
             admin_link(&db.path)

@@ -5,6 +5,8 @@
 //! JSON. Transport is streamable HTTP at `/mcp`; 6.x's deprecated SSE
 //! transport is not carried over. `/mcp` is protected by a shared bearer
 //! token, OAuth 2.1 (the authorisation server lives in `oauth`), or both.
+//! From 7.2 the same server also answers one client on stdin and stdout
+//! (`stdio`), for clients that start OmniMem themselves.
 
 mod acme;
 mod approval;
@@ -14,6 +16,7 @@ mod descriptions;
 mod handler;
 mod http;
 mod oauth;
+mod stdio;
 mod tls;
 
 pub use acme::certificate_expires_at;
@@ -23,6 +26,7 @@ pub use http::{
     ServerConfig, ServerError, bind_address, router, router_with, serve, serve_also, serve_with,
 };
 pub use oauth::{OAuthConfig, OAuthSetup};
+pub use stdio::{serve_stdio, serve_streams};
 pub use tls::{AcmeSetup, LETS_ENCRYPT, LETS_ENCRYPT_STAGING, TlsFiles, TlsSetup};
 
 /// Sent to every client on connect: the agent's operating instructions.

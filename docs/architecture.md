@@ -132,6 +132,6 @@ A deprioritised memory whose reinstate hints match the query comes back as a rei
 
 What stays the same: the 48 tool names 6.x had (7.0.12 adds a 49th, `end_validity`), parameters and defaults, the JSON they return, the vectors, skill bodies, the backup file format, skill bundles, `feeds.yml`, and every environment variable apart from the Valkey and web UI ones. Three things changed on purpose: the tool descriptions were trimmed (the `Args:` blocks duplicated the schema; the full guidance moved to `docs/agent-guide.md`), recall scoring differs in recency, the abandoned weight and auto-suppression, all covered above, and project-namespace results carry their `tags`, which 6.x's project index never returned.
 
-What's gone: Valkey, the Compose stack, the web UI and `/metrics` over HTTP, the SSE transport (streamable HTTP only) and the PyTorch backend.
+What's gone: Valkey, the Compose stack, the web UI and `/metrics` over HTTP, the SSE transport (streamable HTTP, and from 7.2 [stdio](stdio.md) for a client that starts OmniMem itself) and the PyTorch backend.
 
 To move across, run `dump_to_file` on 6.x and import the file with `omnimem import <file>` or the desktop app's Backups page. The full port plan, with the evidence for each phase, is in [rust-port-plan.md](rust-port-plan.md).

@@ -222,13 +222,7 @@ fn serve_until_shutdown(
     ready(&engine);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let worker = {
-        let (engine, stop) = (engine.clone(), stop.clone());
-        std::thread::Builder::new()
-            .name("enrichment-worker".into())
-            .spawn(move || engine.run_enrichment_worker(&stop))
-            .context("starting the enrichment worker")?
-    };
+    let worker = start_enrichment_worker(&engine, db, &stop)?;
     // The RSS scheduler isn't joined on shutdown: a cycle can be waiting on a
     // feed or the API, and every write it makes is its own transaction.
     let rss = Ingester::new(
@@ -336,6 +330,88 @@ fn serve_until_shutdown(
     if worker.join().is_err() {
         error!("the enrichment worker panicked");
     }
+    served
+}
+
+/// How often a process that isn't the folder's enrichment worker looks to
+/// see whether the one that was has gone.
+const WORKER_TURN: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
+
+/// The enrichment worker on a thread of its own, running only while this
+/// process is the one worker for the data folder (`instance::worker_lock`).
+/// While another OmniMem's worker has the place this one waits, and takes
+/// over when that process ends, so the queue is always somebody's.
+fn start_enrichment_worker(
+    engine: &Arc<Engine>,
+    db: &Path,
+    stop: &Arc<AtomicBool>,
+) -> Result<std::thread::JoinHandle<()>> {
+    let (engine, stop, dir) = (engine.clone(), stop.clone(), data_dir(db));
+    std::thread::Builder::new()
+        .name("enrichment-worker".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                match crate::instance::worker_lock(&dir) {
+                    Ok(Some(_held)) => return engine.run_enrichment_worker(&stop),
+                    Ok(None) => {}
+                    // A folder that can't be locked (some network
+                    // filesystems) is no reason to leave the queue to
+                    // nobody: run as every version before this did.
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not take the enrichment worker's lock");
+                        return engine.run_enrichment_worker(&stop);
+                    }
+                }
+                let mut waited = Duration::ZERO;
+                while waited < WORKER_TURN && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    waited += Duration::from_millis(50);
+                }
+            }
+        })
+        .context("starting the enrichment worker")
+}
+
+/// Serve one client on this process's stdin and stdout until it closes them,
+/// `shutdown` is cancelled, or Ctrl-C or SIGTERM (`omnimem stdio`).
+///
+/// The tools and the enrichment worker, and nothing that listens or runs to
+/// a timetable: no HTTP server, no settings panel, no tunnel, no feeds, no
+/// update check and nothing for OmniMem Cloud. A client starts one of these
+/// each, beside each other and beside a server or the desktop app on the
+/// same folder, so whatever must happen once a folder is left to the one
+/// long-running OmniMem; the worker is the exception because a memory
+/// written here would otherwise wait for a server that may never run, and
+/// [`start_enrichment_worker`] keeps it to one.
+pub fn run_stdio(db: &Path, shutdown: CancellationToken) -> Result<()> {
+    let engine = Arc::new(open_engine(db)?);
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker = start_enrichment_worker(&engine, db, &stop)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
+    let served = runtime.block_on(async {
+        let signalled = shutdown.clone();
+        tokio::spawn(async move {
+            wait_for_shutdown_signal().await;
+            signalled.cancel();
+        });
+        omnimem_mcp::serve_stdio(engine, shutdown)
+            .await
+            .map_err(anyhow::Error::from)
+    });
+    stop.store(true, Ordering::Relaxed);
+    if worker.join().is_err() {
+        error!("the enrichment worker panicked");
+    }
+    // Stopped by a signal, a read of stdin is still waiting on its own
+    // thread for a line that isn't coming: don't wait for it.
+    runtime.shutdown_background();
     served
 }
 
@@ -656,6 +732,51 @@ mod tests {
         }
         stop.cancel();
         task.await.unwrap();
+    }
+
+    #[test]
+    fn the_enrichment_worker_waits_its_turn_and_takes_over() {
+        let dir = std::env::temp_dir().join(format!("omnimem-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Arc::new(Engine::new(
+            Arc::new(Store::open_in_memory().unwrap()),
+            Arc::new(NoModel),
+            EngineConfig::default(),
+        ));
+        // A job the worker drops as soon as it is the worker: not an object.
+        engine
+            .store()
+            .enqueue_enrichment(&serde_json::Value::Null)
+            .unwrap();
+        let pending = || engine.store().enrichment_pending().unwrap();
+
+        // Another OmniMem's worker has this folder.
+        let other = crate::instance::worker_lock(&dir).unwrap().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = start_enrichment_worker(&engine, &dir.join("omnimem.db"), &stop).unwrap();
+        std::thread::sleep(WORKER_TURN * 4);
+        assert_eq!(
+            pending(),
+            1,
+            "the queue is the other worker's while it runs"
+        );
+
+        // It ends, and this one takes its place without being told.
+        drop(other);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while pending() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(pending(), 0, "the queue was left to nobody");
+        assert!(
+            crate::instance::worker_lock(&dir).unwrap().is_none(),
+            "and it holds the place while it works"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert!(crate::instance::worker_lock(&dir).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

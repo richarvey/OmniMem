@@ -56,7 +56,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 
 # MCP server
 omnimem-mcp = { path = "crates/omnimem-mcp" }
-rmcp = { version = "3.9", features = ["transport-streamable-http-server", "elicitation"] }
+rmcp = { version = "3.9", features = ["transport-streamable-http-server", "transport-io", "elicitation"] }
 axum = "0.8"
 # HTTPS straight from the binary (MCP_TLS_CERT, MCP_TLS_KEY). The same rustls
 # and aws-lc-rs reqwest already brings, so no second TLS stack or OpenSSL.
