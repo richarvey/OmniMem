@@ -54,17 +54,44 @@ printf 'root:x:0:0::/root:/bin/sh\nomnimem:x:%s:%s::/cache/home:/bin/sh\n' "$(id
 printf 'root:x:0:\nomnimem:x:%s:\n' "$(id -g)" > "$cache/group"
 docker build --quiet --tag "$image" "$repo/ci/desktop" >/dev/null
 
-docker run --rm \
-    --user "$(id -u):$(id -g)" \
-    --env HOME=/cache/home \
-    --env CARGO_HOME=/cache/cargo \
-    --env CARGO_TARGET_DIR=/cache/target \
-    --env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
-    --volume "$repo:/work" \
-    --volume "$cache:/cache" \
-    --volume "$HOME/.cargo/registry:/cache/cargo/registry" \
-    --volume "$cache/passwd:/etc/passwd:ro" \
-    --volume "$cache/group:/etc/group:ro" \
-    --workdir /work \
-    "$image" \
-    bash -euo pipefail -c "$checks"
+run() {
+    docker run --rm \
+        --user "$(id -u):$(id -g)" \
+        --env HOME=/cache/home \
+        --env CARGO_HOME=/cache/cargo \
+        --env CARGO_TARGET_DIR=/cache/target \
+        --env CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
+        --volume "$repo:/work" \
+        --volume "$cache:/cache" \
+        --volume "$HOME/.cargo/registry:/cache/cargo/registry" \
+        --volume "$cache/passwd:/etc/passwd:ro" \
+        --volume "$cache/group:/etc/group:ro" \
+        --workdir /work \
+        "$image" \
+        bash -euo pipefail -c "$checks"
+}
+
+# The libraries the linker said it couldn't read, as paths on this machine. A
+# library that is there but unreadable was damaged in the cache, which no
+# commit can cause or cure, and cargo goes on trusting it for as long as the
+# file exists; once it is gone, cargo builds it again. Only complaints about
+# the file itself count: an undefined or duplicate symbol names its library on
+# a later line, and is the code's fault.
+unreadable() {
+    grep -oE '(rust-lld: error: |ld: )/cache/target/[A-Za-z0-9_./-]+\.rlib[(:].*(unknown relocation|file format not recognized|malformed archive|file truncated|not an ELF file|is corrupt)' "$1" \
+        | grep -oE '/cache/target/[A-Za-z0-9_./-]+\.rlib' | grep -v '\.\.' | sort -u \
+        | sed "s|^/cache/|$cache/|" || true
+}
+
+log="$cache/last-run.log"
+if run 2>&1 | tee "$log"; then
+    exit 0
+fi
+damaged="$(unreadable "$log")"
+if [ -z "$damaged" ]; then
+    exit 1
+fi
+echo "The build cache holds libraries the linker can't read, so they are rebuilt and the checks run once more:" >&2
+echo "$damaged" | sed 's|^|  |' >&2
+echo "$damaged" | xargs -d '\n' rm -f --
+run
