@@ -154,6 +154,8 @@ minijinja = { version = "3.1", features = ["preserve_order", "serde"] }
 minijinja-contrib = { version = "3.1", features = ["pycompat"] }
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Cloud backups are compressed before they are sealed. zip already brings it.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
 # Session logs: Codex compresses a rollout once it is a week old.
 zstd = { version = "0.13", default-features = false }

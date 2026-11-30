@@ -802,6 +802,20 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "true",
                 "An enrolled instance on a Linux server joins the WireGuard tunnel OmniMem Cloud offers it when one is switched on in the dashboard, and leaves it when it is switched off. The instance makes its own key and only ever calls out. Off stops it asking. A tunnel config of your own always comes first.",
             ),
+            setting(
+                "CLOUD_BACKUP",
+                "Backups to OmniMem Cloud",
+                Kind::Flag,
+                "true",
+                "An enrolled instance whose owner pays for backups sends one a day, at the time set in the dashboard, sealed with a key that is made on this machine and never sent. OmniMem Cloud keeps two months of them and can read none. Off stops it asking, so nothing is backed up there.",
+            ),
+            setting(
+                "CLOUD_RESTORE",
+                "Restore from the dashboard",
+                Kind::Flag,
+                "true",
+                "Lets the OmniMem Cloud dashboard ask this instance to restore one of its account's backups. Only a backup sealed with this instance's own key opens, and what is here is backed up first. Off refuses it, leaving omnimem cloud backup restore on this machine as the only way.",
+            ),
         ],
     ),
     (

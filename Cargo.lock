@@ -3206,6 +3206,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "directories",
+ "flate2",
  "omnimem-core",
  "omnimem-embed",
  "omnimem-engine",

@@ -344,15 +344,17 @@ fn enrol_as(
     Ok(enrolment)
 }
 
-/// The two headers a signed request carries: the time, and a signature over
-/// the protocol version, method, path, time and the body's SHA-256.
+/// The headers a signed request carries: the time, a signature over the
+/// protocol version, method, path, time and the body's SHA-256, and that
+/// SHA-256 itself, so a large body can be checked as it is stored without
+/// being read twice.
 fn signed(
     enrolment: &Enrolment,
     method: &str,
     path: &str,
     timestamp: u64,
     body: &[u8],
-) -> Result<[(&'static str, String); 2]> {
+) -> Result<[(&'static str, String); 3]> {
     let digest: String = Sha256::digest(body)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -365,8 +367,15 @@ fn signed(
             "x-omnimem-signature",
             URL_SAFE_NO_PAD.encode(signature.as_ref()),
         ),
+        ("x-omnimem-content-sha256", digest),
     ])
 }
+
+/// The time of the last signed request this process sent. Requests go one
+/// at a time and each with a later time than the last, since the control
+/// plane takes them only in order: the reporter, the tunnel and backups
+/// would otherwise overtake each other and be refused.
+static LAST_SIGNED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 pub(crate) fn send_signed(
     enrolment: &Enrolment,
@@ -375,24 +384,34 @@ pub(crate) fn send_signed(
     body: Vec<u8>,
 ) -> Result<reqwest::blocking::Response> {
     let client = client()?;
+    let mut last = LAST_SIGNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The control plane wants each request newer than the last, to the
-    // second. One that lands in the same second as another is sent again.
-    for attempt in 0..2 {
+    // second. Another process of this instance (a command run beside the
+    // service, which has just sent several) may already be a few seconds
+    // ahead of this one's clock, so a request that is refused is sent again
+    // a little further on each time: 1, 2, 4, 8 and 16 seconds, which stays
+    // well inside the five minutes a clock may be out by.
+    const TRIES: u32 = 6;
+    for attempt in 0..TRIES {
+        let ahead = if attempt == 0 { 0 } else { 1 << (attempt - 1) };
+        let timestamp = (now() + ahead).max(*last + 1);
+        *last = timestamp;
         let mut request = client
             .request(method.clone(), format!("{}{path}", enrolment.url))
             .body(body.clone());
-        for (name, value) in signed(enrolment, method.as_str(), path, now(), &body)? {
+        for (name, value) in signed(enrolment, method.as_str(), path, timestamp, &body)? {
             request = request.header(name, value);
         }
         let response = request
             .send()
             .with_context(|| format!("could not reach {}", enrolment.url))?;
-        if response.status() != reqwest::StatusCode::UNAUTHORIZED || attempt == 1 {
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED || attempt + 1 == TRIES {
             return Ok(response);
         }
-        std::thread::sleep(Duration::from_millis(1100));
     }
-    unreachable!("the loop returns on its second pass")
+    unreachable!("the loop returns on its last pass")
 }
 
 /// Leave: the control plane forgets this instance's report and stops taking
@@ -596,7 +615,7 @@ mod tests {
     fn a_request_is_signed_over_its_method_path_time_and_body() {
         let enrolment = enrolled();
         let body = br#"{"queue_depth":0}"#;
-        let [(_, at), (_, signature)] = signed(
+        let [(_, at), (_, signature), (_, digest)] = signed(
             &enrolment,
             "POST",
             "/v1/instances/inst_test/report",
@@ -604,6 +623,13 @@ mod tests {
             body,
         )
         .unwrap();
+        assert_eq!(
+            digest,
+            Sha256::digest(body)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
         assert_eq!(at, "1795000000");
         let public = enrolment.key().unwrap().public_key().as_ref().to_vec();
         let verify = |message: &str| {

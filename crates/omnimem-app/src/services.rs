@@ -256,6 +256,15 @@ fn serve_until_shutdown(
             move || crate::cloud::run_reports(&engine, &db, &stop)
         })
         .context("starting the OmniMem Cloud reporter")?;
+    if crate::cloud_backup::enabled() {
+        std::thread::Builder::new()
+            .name("cloud-backup".into())
+            .spawn({
+                let (engine, stop, db) = (engine.clone(), stop.clone(), db.to_path_buf());
+                move || crate::cloud_backup::run(&engine, &db, &stop)
+            })
+            .context("starting OmniMem Cloud backups")?;
+    }
     if offered_tunnel {
         std::thread::Builder::new()
             .name("cloud-tunnel".into())

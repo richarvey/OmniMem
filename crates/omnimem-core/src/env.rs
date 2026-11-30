@@ -24,6 +24,12 @@ pub fn install_overlay(values: BTreeMap<String, String>) -> bool {
     OVERLAY.set(values).is_ok()
 }
 
+/// Everything the overlay holds: the settings file's values and, in the
+/// desktop app, the keychain's. Empty before one is installed.
+pub fn overlay_values() -> BTreeMap<String, String> {
+    OVERLAY.get().cloned().unwrap_or_default()
+}
+
 /// A setting: the environment variable when it is set, otherwise the
 /// overlay's value. Like `std::env::var(..).ok()`, a value that isn't valid
 /// UTF-8 reads as unset.

@@ -70,6 +70,84 @@ enum CloudAction {
     Report,
     /// Leave OmniMem Cloud: it forgets this instance, and the key is deleted.
     Leave,
+    /// Backups kept by OmniMem Cloud, sealed here with a key it never sees.
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupAction {
+    /// Make this instance's backup key and print its recovery code, which is
+    /// yours to keep: without it nobody can open a backup, us included.
+    Setup {
+        /// Take the key from a recovery code you kept, to restore or carry
+        /// on the backups of an instance that was lost.
+        #[arg(long)]
+        code: Option<String>,
+    },
+    /// Print the recovery code again.
+    Code,
+    /// Back up now, without waiting for the time set in the dashboard.
+    Now,
+    /// The backups OmniMem Cloud holds for your account.
+    List,
+    /// Fetch a backup, open it and restore it. What is here is backed up
+    /// first. Without an id, the newest backup this instance's key opens.
+    Restore {
+        backup: Option<String>,
+        /// Restore a backup file you downloaded, instead of fetching one.
+        /// Needs no enrolment, only the backup key (`setup --code`).
+        #[arg(long, conflicts_with = "backup")]
+        file: Option<PathBuf>,
+        /// Also put back the settings the backup carries, secrets among
+        /// them, into this machine's settings file. They take effect when
+        /// OmniMem is next started.
+        #[arg(long)]
+        settings: bool,
+    },
+    /// Save a backup to a file, still sealed, to keep or to carry to another
+    /// machine. Without an id, the newest one.
+    Download {
+        backup: Option<String>,
+        /// Where to write it. Defaults to omnimem-backup-<id>.ombak here.
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+    },
+    /// Open a backup file into a folder: backup.json, which `omnimem import`
+    /// reads, and settings.env. Both are plain, so mind where they go.
+    Open {
+        file: PathBuf,
+        /// The folder to write into.
+        #[arg(long, short, default_value = ".")]
+        out: PathBuf,
+        /// The recovery code, if this machine has no backup key.
+        #[arg(long)]
+        code: Option<String>,
+    },
+    /// Delete one backup from OmniMem Cloud, for good.
+    Delete { backup: String },
+    /// Delete this instance's backup key. Its backups then open only with
+    /// the recovery code.
+    ForgetKey,
+}
+
+// By hand, since `Setup` can hold a recovery code: only which action it is.
+impl std::fmt::Debug for BackupAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Setup { .. } => "Setup",
+            Self::Code => "Code",
+            Self::Now => "Now",
+            Self::List => "List",
+            Self::Restore { .. } => "Restore",
+            Self::Download { .. } => "Download",
+            Self::Open { .. } => "Open",
+            Self::Delete { .. } => "Delete",
+            Self::ForgetKey => "ForgetKey",
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -505,7 +583,7 @@ fn main() -> Result<()> {
         Command::Embed { text } => embed(&text),
         Command::Cloud { action } => {
             db.must_exist(Some("start OmniMem once first"))?;
-            cloud(&db.path, action)
+            cloud(&db.path, action, &settings)
         }
         Command::InstallHooks { .. } | Command::Healthcheck => unreachable!("handled above"),
         Command::Rss { dry_run } => {
@@ -759,7 +837,7 @@ fn address_from(
     format!("{scheme}://127.0.0.1:{port}")
 }
 
-fn cloud(db: &Path, action: CloudAction) -> Result<()> {
+fn cloud(db: &Path, action: CloudAction, settings: &SettingsFile) -> Result<()> {
     use omnimem_app::cloud;
     let data = data_dir(db);
     match action {
@@ -819,6 +897,268 @@ fn cloud(db: &Path, action: CloudAction) -> Result<()> {
             println!(
                 "Left {}. It has forgotten {}, and the key is deleted.",
                 left.url, left.instance_id
+            );
+            if omnimem_app::cloud_backup::key(&data)?.is_some() {
+                println!(
+                    "Backups it already holds stay for the rest of their two months, and open with your recovery code."
+                );
+            }
+        }
+        CloudAction::Backup { action } => cloud_backup(&data, action, settings)?,
+    }
+    Ok(())
+}
+
+/// A time as a person reads it, in UTC, which is what the dashboard sets.
+fn utc(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
+        .map_or_else(
+            || seconds.to_string(),
+            |t| t.format("%Y-%m-%d %H:%M UTC").to_string(),
+        )
+}
+
+fn print_code(key: &omnimem_app::cloud_backup::BackupKey) {
+    println!();
+    println!("    {}", key.code());
+    println!();
+    println!("This is the recovery code for this instance's backups. Keep it somewhere");
+    println!("that isn't this machine: a password manager, or paper.");
+    println!();
+    println!("Every backup is sealed with it before it leaves here, and OmniMem Cloud");
+    println!("never sees it. If this machine is lost and you don't have the code, the");
+    println!("backups can't be opened by you, by us or by anyone. There is no reset.");
+}
+
+/// A new file only its owner can read: what an opened backup is written to.
+fn private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .and_then(|mut file| file.write_all(contents))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// Put a backup's settings into this machine's settings file. Says which
+/// were set, by name: a value is never printed.
+fn apply_settings(
+    settings: &std::collections::BTreeMap<String, String>,
+    file: &SettingsFile,
+    data: &Path,
+) -> Result<()> {
+    let path = match file {
+        SettingsFile::Loaded(path) | SettingsFile::Unreadable(path, _) => path.clone(),
+        SettingsFile::None => data.join("omnimem.env"),
+    };
+    let mut changed = Vec::new();
+    for (name, value) in settings {
+        if omnimem_settings::set_file_setting(&path, name, value).map_err(|e| anyhow!(e))? {
+            changed.push(name.as_str());
+        }
+    }
+    if changed.is_empty() {
+        println!(
+            "The backup's {} settings are already what {} has.",
+            settings.len(),
+            path.display()
+        );
+    } else {
+        println!("Set in {}: {}.", path.display(), changed.join(", "));
+        println!("They take effect when OmniMem is next started.");
+    }
+    println!(
+        "Left alone, since they describe the machine and not the service: where the database is, the address and port, and certificate files."
+    );
+    Ok(())
+}
+
+fn cloud_backup(data: &Path, action: BackupAction, settings_file: &SettingsFile) -> Result<()> {
+    use omnimem_app::{cloud, cloud_backup as backup};
+    let need_key = || {
+        backup::key(data)?.ok_or_else(|| {
+            anyhow!("this instance has no backup key: `omnimem cloud backup setup --code` takes one from your recovery code")
+        })
+    };
+    let enrolled = || {
+        cloud::enrolment(data)?.ok_or_else(|| {
+            anyhow!("this instance isn't enrolled with OmniMem Cloud: `omnimem cloud enrol` first")
+        })
+    };
+    match action {
+        BackupAction::Setup { code } => {
+            let had = backup::key(data)?.is_some();
+            let key = backup::setup(data, code.as_deref())?;
+            match (had, code.is_some()) {
+                (true, _) => println!("This instance already has its backup key."),
+                (false, true) => println!("Took the backup key from your recovery code."),
+                (false, false) => println!("Made this instance's backup key."),
+            }
+            print_code(&key);
+            println!();
+            println!("A running OmniMem tells OmniMem Cloud the key is ready within a few");
+            println!("minutes, and the first backup follows once backups are paid for.");
+        }
+        BackupAction::Code => match backup::key(data)? {
+            Some(key) => print_code(&key),
+            None => {
+                bail!("this instance has no backup key yet: `omnimem cloud backup setup` makes one")
+            }
+        },
+        BackupAction::ForgetKey => {
+            if backup::forget_key(data)? {
+                println!(
+                    "Deleted this instance's backup key. Its backups open only with the recovery code now."
+                );
+            } else {
+                println!("This instance has no backup key.");
+            }
+        }
+        BackupAction::List => {
+            let enrolment = enrolled()?;
+            let mine = backup::key(data)?.map(|key| key.id());
+            let stored = backup::list(&enrolment)?;
+            if stored.is_empty() {
+                println!("OmniMem Cloud holds no backups for your account.");
+            }
+            for one in stored {
+                let from = if one.instance_id == enrolment.instance_id {
+                    "this instance".to_owned()
+                } else {
+                    one.label.clone().unwrap_or_else(|| one.instance_id.clone())
+                };
+                let opens = match &mine {
+                    Some(id) if *id == one.key_id => "",
+                    Some(_) => "  (sealed with another recovery code)",
+                    None => "  (no backup key here yet)",
+                };
+                println!(
+                    "{}  {}  {:>8.1} MB  {} records  from {from}, kept until {}{opens}",
+                    one.id,
+                    utc(one.created_at),
+                    one.size as f64 / (1024.0 * 1024.0),
+                    one.memories.map_or_else(|| "?".into(), |n| n.to_string()),
+                    utc(one.expires_at),
+                );
+            }
+        }
+        BackupAction::Delete { backup: id } => {
+            backup::delete(&enrolled()?, &id)?;
+            println!("Deleted {id} from OmniMem Cloud. It can't be brought back.");
+        }
+        BackupAction::Now => {
+            enrolled()?;
+            let outcome = backup::request(data, "backup", None, None, |line| println!("{line}"))?;
+            if !outcome.ok {
+                bail!("{}", outcome.message);
+            }
+            println!("{}", outcome.message);
+        }
+        BackupAction::Restore {
+            backup: id,
+            file,
+            settings,
+        } => {
+            let key = need_key()?;
+            // Opened here first when its settings are wanted, so a file or
+            // a code that is wrong is found before anything is restored.
+            let (outcome, carried) = if let Some(file) = file {
+                let file = std::fs::canonicalize(&file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let carried = if settings {
+                    Some(backup::contents(&key, &std::fs::read(&file)?)?.settings)
+                } else {
+                    None
+                };
+                println!("Restoring {}.", file.display());
+                let outcome = backup::request(data, "restore", None, Some(&file), |line| {
+                    println!("{line}")
+                })?;
+                (outcome, carried)
+            } else {
+                let enrolment = enrolled()?;
+                let id = match id {
+                    Some(id) => id,
+                    None => backup::list(&enrolment)?
+                        .into_iter()
+                        .find(|one| one.key_id == key.id())
+                        .map(|one| one.id)
+                        .ok_or_else(|| {
+                            anyhow!("OmniMem Cloud holds no backup this instance's key opens")
+                        })?,
+                };
+                let carried = if settings {
+                    Some(backup::contents(&key, &backup::fetch(&enrolment, &id)?.1)?.settings)
+                } else {
+                    None
+                };
+                println!("Restoring {id}.");
+                let outcome =
+                    backup::request(data, "restore", Some(&id), None, |line| println!("{line}"))?;
+                (outcome, carried)
+            };
+            if !outcome.ok {
+                bail!("{}", outcome.message);
+            }
+            println!("{}", outcome.message);
+            if let Some(carried) = carried {
+                apply_settings(&carried, settings_file, data)?;
+            }
+        }
+        BackupAction::Download { backup: id, out } => {
+            let enrolment = enrolled()?;
+            let id = match id {
+                Some(id) => id,
+                None => backup::list(&enrolment)?
+                    .into_iter()
+                    .next()
+                    .map(|one| one.id)
+                    .ok_or_else(|| anyhow!("OmniMem Cloud holds no backups for your account"))?,
+            };
+            let (stored, sealed) = backup::fetch(&enrolment, &id)?;
+            let out = out.unwrap_or_else(|| PathBuf::from(format!("omnimem-backup-{id}.ombak")));
+            std::fs::write(&out, &sealed).with_context(|| format!("writing {}", out.display()))?;
+            println!(
+                "Saved {id}, made {}, to {} ({:.1} MB).",
+                utc(stored.created_at),
+                out.display(),
+                sealed.len() as f64 / (1024.0 * 1024.0)
+            );
+            println!("It is still sealed: it opens with your recovery code and nothing else.");
+            println!("On another machine: omnimem cloud backup setup --code …, then");
+            println!(
+                "omnimem cloud backup restore --file {} --settings",
+                out.display()
+            );
+        }
+        BackupAction::Open { file, out, code } => {
+            let key = match code {
+                Some(code) => backup::BackupKey::from_code(&code)?,
+                None => need_key()?,
+            };
+            let sealed =
+                std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let opened = backup::contents(&key, &sealed)?;
+            std::fs::create_dir_all(&out)?;
+            let (store, env) = (out.join("backup.json"), out.join("settings.env"));
+            private_file(&store, &opened.backup)?;
+            private_file(
+                &env,
+                omnimem_core::env::render_settings(&opened.settings).as_bytes(),
+            )?;
+            println!("Wrote {} and {}.", store.display(), env.display());
+            println!(
+                "Both are plain now: every memory, and {} settings with their secrets. Only you can read them, and they are yours to delete.",
+                opened.settings.len()
             );
         }
     }

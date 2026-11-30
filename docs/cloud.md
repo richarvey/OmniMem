@@ -83,6 +83,65 @@ A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and th
 
 > The control plane can't offer a tunnel yet: this is the instance's half.
 
+## Backups
+
+For $3 a month an instance, OmniMem Cloud keeps a backup a day for two months. It can't read any of them: each one is sealed on your machine before it leaves, with a key that is made there and never sent. That is the whole point, and it has one consequence you can't get round: **the recovery code is yours to keep, and there is no reset.** Lose the machine and the code together and the backups are noise, to you, to us and to anyone else.
+
+Switch backups on for the instance in the dashboard, then on the instance:
+
+```bash
+omnimem cloud backup setup
+```
+
+It makes the key and prints the recovery code, 14 groups of four characters. Put it in a password manager or on paper, somewhere that isn't this machine. `omnimem cloud backup code` prints it again for as long as the machine is alive. A running OmniMem tells the control plane the key is ready within a minute, takes the first backup straight away and then one a day at the time you set in the dashboard.
+
+```bash
+omnimem cloud backup now       # one now, without waiting for the time
+omnimem cloud backup list      # what is held for your account, and until when
+omnimem cloud backup restore   # the newest one, or name one: restore bkp_…
+omnimem cloud backup download  # save one to a file, still sealed
+omnimem cloud backup delete bkp_…
+```
+
+A backup holds three things:
+
+- **every memory**, as `omnimem export` writes them
+- **your reading list** of RSS feeds
+- **your settings**, as the settings file has them (and, in the desktop app, the keychain), secrets included: your MCP token, your Anthropic key, the panel's password. That is safe to send only because it is sealed before it leaves
+
+Left out are the few settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the address and port it listens on (`MCP_HOST`, `MCP_PORT`), and files on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `WIREGUARD_CONFIG_FILE`, `SCRUB_RULES_FILE`, `BACKUP_DIR`). The audit log is not in a backup either.
+
+**Restoring** fetches the backup, opens it with the key and merges it into the store, the same merge as restoring a backup file. What is there is backed up first, into the ordinary backups folder as `before_cloud_restore_….json`, so a restore can be undone. A restore puts back memories and the reading list. Settings are only put back when you say so, with `--settings`, on the machine itself: they go into its settings file, the command names each one it set (never its value), and they take effect when OmniMem is next started. You can also ask for a restore from the dashboard, and the instance does it the next time it asks, within a minute or so; that never touches settings. `CLOUD_RESTORE=false` refuses those, leaving the command on the machine as the only way.
+
+**To set up a new machine from a lost one's backup**, install OmniMem somewhere new, start it, enrol it to the same account, and give it the code:
+
+```bash
+omnimem cloud enrol 7KQM-2XWP-9HRT
+omnimem cloud backup setup --code 7Q2M-…
+omnimem cloud backup restore --settings
+```
+
+It picks the newest of the account's backups the code opens, restores its memories and reading list, and puts its settings back, so the new machine answers with the old one's token and the rest of its configuration after a restart. From then on its own backups are sealed with the same code.
+
+**Or from a file, with no enrolment at all.** A backup can be downloaded from the dashboard, or with `omnimem cloud backup download` on any instance of the account, as one `.ombak` file. It is still sealed, so it is safe to keep anywhere and useless without the code. On the new machine:
+
+```bash
+omnimem cloud backup setup --code 7Q2M-…
+omnimem cloud backup restore --file omnimem-backup-20261130-0230.ombak --settings
+```
+
+`omnimem cloud backup open <file> --out <folder>` opens one into `backup.json`, which `omnimem import` reads, and `settings.env`. Both are plain text with your secrets in them, readable only by you, and yours to delete when you are done.
+
+What we hold and what we don't:
+
+- **We hold sealed bytes, and facts about them**: when a backup was made, how big it is, how many records the instance said it holds, which OmniMem version made it, and a short id for the key that sealed it. The id is a hash that says two backups share a key; it says nothing about the key
+- **We never hold the key or the code.** Nothing here sends either, and the control plane has no field for them
+- **A backup can't be swapped for another or cut short without it showing.** It is sealed in numbered chunks under a key of its own, and one that was changed doesn't open
+- **Only your account reaches your backups.** Any instance enrolled to your account can list and fetch them, which is how a replacement gets them back; without the code they are no use to it either
+- **Two months means two months.** A backup is deleted for good 62 days after it was made, and one you delete is gone at once. Stop paying, or leave, and no new ones are taken, while those already held stay until their own two months are up
+
+A backup is built in memory before it is sent, so the instance needs free memory of a few times the backup's size for a moment each day. One larger than 1 GB sealed is refused, and a backup that is more than 100 MB as plain JSON can't be restored by a running OmniMem yet: `omnimem import` on the file is the way for a store that size.
+
 ## Checking and leaving
 
 ```bash
