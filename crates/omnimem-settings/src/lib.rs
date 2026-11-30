@@ -40,6 +40,7 @@ mod assets;
 mod audit_log;
 mod backups;
 mod choices;
+mod cloud_backups;
 mod configuration;
 mod create;
 mod dashboard;
@@ -85,6 +86,7 @@ pub use access::{
     AccessConfig, PRINTED_CODE_LIFETIME, TRAY_CODE_LIFETIME, admin_panel_enabled,
     mint_sign_in_code, sign_in_url,
 };
+pub use cloud_backups::{CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored};
 pub use configuration::{SecretStore, SettingsFileSecrets, secret_settings, set_file_setting};
 
 /// Where the panel is served on the HTTP server, `$baseURL/admin`. Routes
@@ -133,6 +135,8 @@ pub(crate) struct Shared {
     data_dir: RwLock<Option<PathBuf>>,
     /// The running tunnel's last `wg show` reading, shared with the app.
     tunnel_status: RwLock<TunnelStatusCell>,
+    /// The app's way to OmniMem Cloud's backups, when it has one.
+    cloud_backups: RwLock<Option<Arc<dyn CloudBackups>>>,
     /// A note from the app for every page (no tray icon, say).
     notice: Arc<RwLock<Option<String>>>,
     templates: Environment<'static>,
@@ -172,6 +176,10 @@ impl PanelState {
 
     pub(crate) fn secret_store(&self) -> Option<Arc<dyn SecretStore>> {
         self.0.secret_store.read().ok().and_then(|s| s.clone())
+    }
+
+    pub(crate) fn cloud_backups(&self) -> Option<Arc<dyn CloudBackups>> {
+        self.0.cloud_backups.read().ok().and_then(|c| c.clone())
     }
 
     /// The data folder beside the database, when the app has said where it is.
@@ -234,6 +242,7 @@ impl Panel {
             secret_store: RwLock::new(None),
             data_dir: RwLock::new(None),
             tunnel_status: RwLock::new(Arc::new(Mutex::new(None))),
+            cloud_backups: RwLock::new(None),
             notice: notice.clone(),
             templates: render::environment(notice),
             caches: Mutex::new(Caches::default()),
@@ -383,6 +392,12 @@ impl Panel {
             .route("/backups/{filename}/download", get(backups::download))
             .route("/backups/{filename}/restore", post(backups::restore))
             .route("/backups/{filename}/delete", post(backups::delete))
+            .route("/backups/cloud/key", post(cloud_backups::make_key))
+            .route("/backups/cloud/code", post(cloud_backups::recovery_code))
+            .route("/backups/cloud/now", post(cloud_backups::now))
+            .route("/backups/cloud/{id}/restore", post(cloud_backups::restore))
+            .route("/backups/cloud/{id}/download", get(cloud_backups::download))
+            .route("/backups/cloud/{id}/delete", post(cloud_backups::delete))
             .route(
                 "/configuration",
                 get(configuration::form).post(configuration::save),
@@ -450,6 +465,13 @@ impl Panel {
             .ok()
             .map(|c| c.clone())
             .unwrap_or_default()
+    }
+
+    /// The app's way to OmniMem Cloud's backups, for the Backups page.
+    pub fn set_cloud_backups(&self, cloud: Arc<dyn CloudBackups>) {
+        if let Ok(mut slot) = self.state.0.cloud_backups.write() {
+            *slot = Some(cloud);
+        }
     }
 
     /// Where the configuration page keeps secrets.

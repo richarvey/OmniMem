@@ -87,13 +87,15 @@ A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and th
 
 For $3 a month an instance, OmniMem Cloud keeps a backup a day for two months. It can't read any of them: each one is sealed on your machine before it leaves, with a key that is made there and never sent. That is the whole point, and it has one consequence you can't get round: **the recovery code is yours to keep, and there is no reset.** Lose the machine and the code together and the backups are noise, to you, to us and to anyone else.
 
-Switch backups on for the instance in the dashboard, then on the instance:
+Switch backups on for the instance in the dashboard, then make its key. In the instance's settings panel that is **Backups**, under OmniMem Cloud, **Make the backup key**; or on the machine:
 
 ```bash
 omnimem cloud backup setup
 ```
 
-It makes the key and prints the recovery code, 14 groups of four characters. Put it in a password manager or on paper, somewhere that isn't this machine. `omnimem cloud backup code` prints it again for as long as the machine is alive. A running OmniMem tells the control plane the key is ready within a minute, takes the first backup straight away and then one a day at the time you set in the dashboard.
+Either way it makes the key and shows the recovery code, 14 groups of four characters. Put it in a password manager or on paper, somewhere that isn't this machine. `omnimem cloud backup code` prints it again for as long as the machine is alive. A running OmniMem tells the control plane the key is ready within a minute, takes the first backup straight away and then one a day at the time you set in the dashboard.
+
+The panel's Backups page then lists what OmniMem Cloud holds for your account, each to restore (with its settings, if you tick the box), download or delete, with **Back up now** and **Show the recovery code** above the list. The same from the command line:
 
 ```bash
 omnimem cloud backup now       # one now, without waiting for the time
@@ -140,7 +142,7 @@ What we hold and what we don't:
 - **Only your account reaches your backups.** Any instance enrolled to your account can list and fetch them, which is how a replacement gets them back; without the code they are no use to it either
 - **Two months means two months.** A backup is deleted for good 62 days after it was made, and one you delete is gone at once. Stop paying, or leave, and no new ones are taken, while those already held stay until their own two months are up
 
-A backup is built in memory before it is sent, so the instance needs free memory of a few times the backup's size for a moment each day. One larger than 1 GB sealed is refused, and a backup that is more than 100 MB as plain JSON can't be restored by a running OmniMem yet: `omnimem import` on the file is the way for a store that size.
+A backup is built in memory before it is sent, so the instance needs free memory of a few times the backup's size for a moment each day. That is small: a store of 8,500 memories is under 10 MB before it is compressed. A backup larger than 100 MB sealed is refused, and one that is more than 100 MB as plain JSON can't be restored by a running OmniMem yet: `omnimem import` on the opened file is the way for a store that size.
 
 ## Checking and leaving
 

@@ -508,7 +508,7 @@ pub fn ask(enrolment: &Enrolment, key: Option<&BackupKey>) -> Result<Plan> {
         // Whatever it says, a part is between 1 and 64 MiB.
         part_bytes: (said["part_bytes"].as_u64().unwrap_or(16 << 20)).clamp(1 << 20, 64 << 20)
             as usize,
-        max_bytes: said["max_bytes"].as_u64().unwrap_or(1 << 30),
+        max_bytes: said["max_bytes"].as_u64().unwrap_or(100 << 20),
         again: ask_again(said["ask_again_seconds"].as_u64()),
     })
 }
@@ -937,6 +937,109 @@ fn turn(engine: &Engine, data_dir: &Path, enrolment: &Enrolment) -> Result<(Stri
         ));
     }
     Ok((String::new(), plan.again))
+}
+
+/// The settings panel's way to all of this: its Backups page, run inside
+/// the same process as the services, with the same engine.
+pub struct ForPanel {
+    engine: Arc<Engine>,
+    data_dir: PathBuf,
+}
+
+impl ForPanel {
+    pub fn new(engine: Arc<Engine>, data_dir: PathBuf) -> Self {
+        Self { engine, data_dir }
+    }
+
+    fn enrolled(&self) -> Result<Enrolment, String> {
+        enrolment(&self.data_dir)
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or_else(|| "This OmniMem isn't enrolled with OmniMem Cloud.".to_owned())
+    }
+
+    fn key(&self) -> Result<BackupKey, String> {
+        need_key(&self.data_dir).map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// An error as the page shows it.
+fn words<T>(done: Result<T>) -> Result<T, String> {
+    done.map_err(|problem| format!("{problem:#}"))
+}
+
+impl omnimem_settings::CloudBackups for ForPanel {
+    fn status(&self) -> Result<omnimem_settings::CloudBackupsStatus, String> {
+        Ok(omnimem_settings::CloudBackupsStatus {
+            enrolled: words(enrolment(&self.data_dir))?.is_some(),
+            key_ready: words(key(&self.data_dir))?.is_some(),
+        })
+    }
+
+    fn make_key(&self, code: Option<&str>) -> Result<String, String> {
+        words(setup(&self.data_dir, code)).map(|key| key.code())
+    }
+
+    fn recovery_code(&self) -> Result<String, String> {
+        self.key().map(|key| key.code())
+    }
+
+    fn list(&self) -> Result<Vec<omnimem_settings::CloudBackupRow>, String> {
+        let enrolment = self.enrolled()?;
+        let mine = self.key()?.id();
+        Ok(words(list(&enrolment))?
+            .into_iter()
+            .map(|one| omnimem_settings::CloudBackupRow {
+                created_at: one.created_at,
+                expires_at: one.expires_at,
+                bytes: one.size,
+                records: one.memories,
+                from: (one.instance_id != enrolment.instance_id)
+                    .then(|| one.label.unwrap_or(one.instance_id)),
+                opens: one.key_id == mine,
+                id: one.id,
+            })
+            .collect())
+    }
+
+    fn back_up(&self) -> Result<String, String> {
+        let enrolment = self.enrolled()?;
+        let key = self.key()?;
+        let plan = words(ask(&enrolment, Some(&key)))?;
+        if !plan.paid {
+            return Err(
+                "Backups aren't paid for on this instance: switch them on in the OmniMem Cloud dashboard."
+                    .to_owned(),
+            );
+        }
+        let sent = words(back_up(&self.engine, &enrolment, &key, &plan))?;
+        Ok(format!(
+            "Backed up {} records to OmniMem Cloud, {} sealed.",
+            sent.memories,
+            megabytes(sent.bytes)
+        ))
+    }
+
+    fn restore(&self, id: &str) -> Result<omnimem_settings::CloudRestored, String> {
+        let enrolment = self.enrolled()?;
+        let key = self.key()?;
+        let (stored, sealed) = words(fetch(&enrolment, id))?;
+        if stored.key_id != key.id() {
+            return Err("That backup was sealed with another recovery code.".to_owned());
+        }
+        // Opened for its settings first, so nothing is restored from a
+        // backup that doesn't open.
+        let settings = words(contents(&key, &sealed))?.settings;
+        let records = words(restore_sealed(&self.engine, &key, &sealed))?;
+        Ok(omnimem_settings::CloudRestored { records, settings })
+    }
+
+    fn download(&self, id: &str) -> Result<Vec<u8>, String> {
+        words(fetch(&self.enrolled()?, id)).map(|(_, sealed)| sealed)
+    }
+
+    fn delete(&self, id: &str) -> Result<(), String> {
+        words(delete(&self.enrolled()?, id))
+    }
 }
 
 /// Keep backups going for as long as the services run. Costs a look for a

@@ -4,6 +4,7 @@
 //! the ordinary paths are.
 
 mod backups;
+mod cloud_backups;
 mod configuration;
 mod dashboard;
 mod feeds;

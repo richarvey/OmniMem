@@ -205,6 +205,12 @@ fn serve_until_shutdown(
     let admin = match panel {
         Some(panel) if admin_panel_enabled() => {
             panel.set_engine(engine.clone());
+            if crate::cloud_backup::enabled() {
+                panel.set_cloud_backups(Arc::new(crate::cloud_backup::ForPanel::new(
+                    engine.clone(),
+                    data_dir(db),
+                )));
+            }
             Some(panel.admin_router(engine.store().clone(), AccessConfig::from_env()))
         }
         Some(_) => {
