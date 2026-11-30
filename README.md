@@ -2,7 +2,13 @@
   <a href="https://omnimem.org"><img src="docs/images/omnimem-logo.png" alt="OmniMem" width="420"></a>
 </p>
 
-<p align="center"><a href="https://code.squarecows.com/ric/omnimem/actions?workflow=checks.yml"><img src="https://code.squarecows.com/ric/omnimem/raw/branch/badges/coverage-v7.svg" alt="Test coverage"></a></p>
+<p align="center">
+  <a href="https://github.com/richarvey/OmniMem/stargazers"><img src="https://img.shields.io/github/stars/richarvey/OmniMem?style=flat" alt="GitHub stars"></a>
+  <a href="https://github.com/richarvey/OmniMem/releases/latest"><img src="https://img.shields.io/github/v/release/richarvey/OmniMem" alt="Latest release"></a>
+  <a href="https://hub.docker.com/r/richarvey/omnimem"><img src="https://img.shields.io/docker/pulls/richarvey/omnimem" alt="Docker pulls"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-green" alt="MIT licence"></a>
+  <a href="https://code.squarecows.com/ric/omnimem/actions?workflow=checks.yml"><img src="https://code.squarecows.com/ric/omnimem/raw/branch/badges/coverage-v7.svg" alt="Test coverage"></a>
+</p>
 
 <p align="center"><sub><a href="https://omnimem.org">omnimem.org</a> · Developed on <a href="https://code.squarecows.com/ric/omnimem">Squarecows</a>, mirrored to <a href="https://github.com/richarvey/OmniMem">GitHub</a> · <a href="https://github.com/richarvey/OmniMem/issues">Issues on GitHub</a></sub></p>
 
@@ -26,7 +32,7 @@ claude> answer the settings form with a 303 redirect
 That warning came from memory, not luck. A mistake you've already paid for doesn't get to charge you twice.
 
 > [!NOTE]
-> 7.0.3 is the first release of OmniMem 7: one app in place of the four containers 6.x ran. The installers for every platform are on the [releases page](https://code.squarecows.com/ric/omnimem/releases/latest). Running 6.x? See [Coming from 6.x](#coming-from-6x): the 6.x Docker stack stays on the `v6.7.x` branch, and its one-line installer still works.
+> OmniMem 7 is one app in place of the four containers 6.x ran. The installers for every platform are on the [releases page](https://github.com/richarvey/OmniMem/releases/latest). Upgrading from an earlier 7? See [Upgrading](docs/upgrading.md). Running 6.x? See [Coming from 6.x](#coming-from-6x): the 6.x Docker stack stays on the `v6.7.x` branch, and its one-line installer still works.
 
 ---
 
@@ -34,8 +40,16 @@ That warning came from memory, not luck. A mistake you've already paid for doesn
 
 OmniMem 7 is a single binary. The MCP server, the memory engine, the embedding model, RSS ingestion and the database all live in one process, with your memories in one SQLite file. No containers to wrangle, no database server to babysit.
 
-- **On your desktop** it sits in the tray (or the menu bar on a Mac). The icon tells you it's running, copies the MCP address for you, and opens a settings panel where you can browse memories, review skills, edit your feeds, take backups and change settings.
-- **On a server** it's `omnimem serve`: a systemd service from the `.deb` or `.rpm`, or a container, configured with environment variables (one `.env` file for the service), with nothing graphical anywhere near it.
+- **On your desktop** it sits in the tray (or the menu bar on a Mac). The icon tells you it's running, copies the MCP address for you, and opens the settings panel in your browser, where you can browse memories, review skills, edit your feeds, take backups and change settings.
+- **On a server** it's `omnimem serve`: a systemd service from the `.deb` or `.rpm`, or a container, configured with environment variables (one `.env` file for the service), with the same settings panel at `/admin` once you've signed in.
+
+<p align="center">
+  <img src="packaging/flatpak/screenshots/dashboard.png" alt="The settings panel's dashboard: counts of memories by kind, recent activity and what needs a look" width="820">
+</p>
+<p align="center">
+  <img src="packaging/flatpak/screenshots/search.png" alt="Searching memories in the settings panel, with each hit's score" width="406">
+  <img src="packaging/flatpak/screenshots/graveyard.png" alt="The graveyard: abandoned approaches, why each failed and what worked instead" width="406">
+</p>
 
 The embedding model (all-MiniLM-L6-v2 on ONNX Runtime) runs locally. Nothing leaves the machine unless you add an Anthropic API key for the optional Claude Haiku features: fact extraction, query expansion, deeper contradiction checks and RSS summaries.
 
@@ -43,7 +57,7 @@ The embedding model (all-MiniLM-L6-v2 on ONNX Runtime) runs locally. Nothing lea
 
 ## Install
 
-Everything is on the [releases page](https://code.squarecows.com/ric/omnimem/releases), each file with a `.sha256` beside it.
+Everything is on the [releases page](https://github.com/richarvey/OmniMem/releases), each file with a `.sha256` beside it.
 
 | Where | Download | What you get |
 |---|---|---|
@@ -59,6 +73,13 @@ Then point your agent at `http://127.0.0.1:8765/mcp`. In the desktop app the tra
 
 ```bash
 claude mcp add --transport http --scope user omnimem http://127.0.0.1:8765/mcp
+```
+
+Or as a Claude Code plugin, which adds the same server:
+
+```
+/plugin marketplace add richarvey/OmniMem
+/plugin install omnimem@omnimem
 ```
 
 The server hands its own usage guide to every agent that connects, so there's no instructions file to copy around. The [quick start](docs/quick-start.md) covers the rest.
@@ -122,7 +143,7 @@ flowchart LR
 
     subgraph omnimem["omnimem (one process)"]
         mcp["MCP server<br/>streamable HTTP · token · OAuth 2.1"]
-        panel["Settings panel<br/>desktop app only, never on the network"]
+        panel["Settings panel<br/>/admin · its own sign-in"]
         rss["RSS scheduler"]
         enrich["Enrichment worker"]
         engine["Memory engine<br/>recall · lifecycle · skills"]
@@ -146,35 +167,12 @@ Over the network it answers `/mcp`, the OAuth routes, `/healthz` and the setting
 
 ## Self-hosted, open source, yours
 
-No SaaS. No vendor lock-in. No context shipped off to someone else's servers.
+It runs on your own kit. No vendor lock-in, and no context shipped off to someone else's servers.
 
 - **One file** holds your memories. Back it up the way you back up any file, or use `dump_to_file()` for a portable JSON export.
 - **Local embeddings**: no API calls to turn text into vectors, and no GPU needed.
 - **Linux on x86_64 and arm64**, so it's as happy on a Raspberry Pi or a Graviton box as on your laptop, plus Windows on x64 and Macs on Apple silicon.
 - **MIT licensed**: fork it, extend it, run it wherever you like.
-
----
-
-## Upgrading to 7.0.9
-
-There's no schema change in 7.0.9, so you can go back to 7.0.8 without a backup. One default moves: `RECALL_WEAK_SCORE` is now 0.40, up from 0.35, so a few more hits come back marked `weak_match`. Nothing is dropped or reordered by it. Set `RECALL_WEAK_SCORE=0.35` if you want the old band back.
-
-## Upgrading to 7.0.8
-
-7.0.8 adds [trust](docs/features.md#trust). The first start moves the database to schema version 5, and 7.0.7 can't open it afterwards, so take a backup first if you might go back.
-
-After the upgrade, every fact and preference OmniMem has extracted from your notes is a `candidate`: still recalled, ranked at 0.9 until you confirm it, and left out of the briefing and skill compiles. Your own notes, agents' memories and RSS articles are all `accepted` and don't move. On a real store with thousands of candidates, 58 of 60 top-five results stayed exactly where they were.
-
-You can leave them as they are, confirm them on the settings panel's **Unconfirmed** page (one at a time, or everything extracted from one note), or confirm them all from a terminal:
-
-```bash
-omnimem trust list --limit 100000 --json | python3 -c 'import sys,json; print("\n".join(sorted({json.loads(l)["enriched_from"] for l in sys.stdin if json.loads(l).get("enriched_from")})))' > sources.txt
-while read -r s <&3; do omnimem trust confirm-source "$s" --reason "confirmed in bulk"; done 3< sources.txt
-```
-
-Since 7.0.12 each `confirm-source` asks you to type the last six characters of the source's key, so this is for a handful of sources; for hundreds, the Unconfirmed page's Confirm all is quicker.
-
-On a server install, run each `omnimem` as the service's user with its database: `sudo -u omnimem omnimem --db /var/lib/omnimem/omnimem.db trust ...`. To have new extractions believed from the start instead, set `TRUST_ENRICHMENT=accepted` on the Configuration page or in `omnimem.env`. It only affects what's extracted from then on.
 
 ---
 
@@ -201,7 +199,8 @@ The tools, the vectors and your compiled skills behave as they did, so nothing n
 | [MCP tool reference](docs/mcp-tools.md) | All 49 tools |
 | [RSS and knowledge](docs/rss-knowledge.md) | Passive knowledge ingestion and promotion |
 | [Multiple machines](docs/remote-access.md) | Reverse proxies, OAuth 2.1 for claude.ai, troubleshooting |
-| [Settings panel](docs/settings-panel.md) | The desktop app's window, page by page |
+| [Settings panel](docs/settings-panel.md) | The panel at `/admin`, page by page |
+| [Upgrading](docs/upgrading.md) | What changes between 7 releases, and when to back up first |
 | [Architecture](docs/architecture.md) | The process, the recall pipeline, design decisions |
 | [Atlas evidence](docs/atlas-evidence.md) | Each [Agent Memory Atlas](https://neoneye.github.io/agent-memory-atlas/systems/omnimem/) mark, the code that earns it and the test that fails without it |
 | [Memory type specs](docs/memory-types.md) | The storage model, field by field |
@@ -222,7 +221,7 @@ It's a Cargo workspace (Rust 1.91 or newer): `cargo test` runs the suite without
 
 ## Licence
 
-MIT. Free to use, fork and modify. No enterprise tier, no hosted version, no strings.
+MIT. Free to use, fork and modify, with no strings.
 
 ---
 

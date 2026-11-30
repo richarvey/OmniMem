@@ -21,7 +21,8 @@ These pages describe OmniMem 7, the single Rust binary, first released as 7.0.3.
 - [MCP tool reference](mcp-tools.md): all 49 tools with their parameters
 - [Claude Code hooks](claude-code-hook.md): briefing a session at its start, stopping a known dead end before it runs, and recording what a session did
 - [The agent guide](agent-guide.md): the long-form guidance an agent gets, which the tool descriptions point at
-- [The settings panel](settings-panel.md): the desktop app's window, page by page
+- [The settings panel](settings-panel.md): the panel at `/admin`, page by page
+- [Upgrading](upgrading.md): what changes between 7 releases, and when to back up first
 
 ## Internals
 
