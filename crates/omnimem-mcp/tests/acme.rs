@@ -641,7 +641,10 @@ async fn a_certificate_is_fetched_after_a_refusal_then_kept_and_served() {
     authority.seen(|seen| seen.refusals_left = 1);
     let server = start(&authority, setup(&authority, &root, &folder)).await;
 
-    tokio::time::timeout(Duration::from_secs(60), async {
+    // A second on Linux. On the Mac runner it is 47 on a quiet day and has
+    // gone past 77 on a busy one, for a reason nobody has found yet, so the
+    // limit is only there to stop a hang.
+    tokio::time::timeout(Duration::from_mins(5), async {
         while !healthy(&server, &authority.root_pem).await {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
