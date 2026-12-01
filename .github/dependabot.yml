@@ -1,0 +1,42 @@
+# Dependabot on the GitHub mirror. GitHub reads this file from `main` only;
+# the copy on a version branch does nothing until that branch becomes main.
+#
+# The repository is developed on Forgejo and GitHub is a push mirror, so a
+# pull request Dependabot opens is never merged on GitHub: its branch is
+# fetched, merged on Forgejo where CI runs, and the mirror carries the merge
+# back, which closes the pull request as merged.
+#
+# Every merge is a full build on four platforms, so updates come once a week
+# and in one pull request a branch, not one a crate. Security updates are
+# separate from this file (they are switched on in the repository's settings)
+# and still arrive as they are published.
+version: 2
+updates:
+  # The released line.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The line in development.
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: v7.2.x
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: build
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
