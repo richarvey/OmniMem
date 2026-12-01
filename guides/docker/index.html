@@ -147,7 +147,7 @@
 <h1 id="running-omnimem-in-docker">Running OmniMem in Docker</h1>
 <p>OmniMem 7 is one binary, so the Docker setup is one container. No Valkey, no web UI container, no RSS worker, no Compose file with four services and a health check dance. One image, one volume, one port.</p>
 <p>The image is <code>richarvey/omnimem</code>, built for amd64 and arm64, and it runs <code>omnimem serve</code>: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at <code>/admin</code> on the same port. To sign in, run <code>docker exec &lt;container&gt; omnimem admin-link</code> and open the link it prints within five minutes, or set <code>OAUTH_ADMIN_USER</code> and <code>OAUTH_ADMIN_PASSWORD</code>. The panel only opens over HTTPS or from the same machine, and a published container port arrives from Docker's bridge, so for <code>http://localhost:8765/admin</code> straight to the container set <code>ADMIN_ALLOW_HTTP=true</code> and publish the port to localhost only (<code>-p 127.0.0.1:8765:8765</code>). The Configuration page can't change the image's settings file, so settings stay in the environment. <code>ADMIN_PANEL=false</code> turns the panel off.</p>
-<p>Inside, it's the same <code>.deb</code> the Linux server packages ship, installed on Debian 13. Every v7 tag publishes <code>richarvey/omnimem:&lt;version&gt;</code>; <code>latest</code> is the newest release and never moves for a <code>-dev</code> tag, so pin a version (<code>7.1.7</code>) when you want upgrades to be your decision. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.</p>
+<p>Inside, it's the same <code>.deb</code> the Linux server packages ship, installed on Debian 13. Every v7 tag publishes <code>richarvey/omnimem:&lt;version&gt;</code>; <code>latest</code> is the newest release and never moves for a <code>-dev</code> tag, so pin a version (<code>7.1.8</code>) when you want upgrades to be your decision. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.</p>
 <h2 id="quick-start">Quick start</h2>
 <pre class="bash"><code>docker run -d --name omnimem \
   --restart unless-stopped \
@@ -157,7 +157,7 @@
   -e HF_HOME=/data/hf-cache \
   -e MCP_HOST=0.0.0.0 \
   -e MCP_AUTH_TOKEN=&quot;$(openssl rand -hex 32)&quot; \
-  richarvey/omnimem:7.1.7</code></pre>
+  richarvey/omnimem:7.1.8</code></pre>
 <p>A few things are going on there:</p>
 <ul>
 <li><strong><code>/data</code></strong> holds everything that matters: the SQLite database, <code>feeds.yml</code>, and the <code>backups</code> folder, which all live beside the database.</li>
@@ -176,7 +176,7 @@
 <p>If you'd rather keep it in a file:</p>
 <pre class="yaml"><code>services:
   omnimem:
-    image: richarvey/omnimem:7.1.7
+    image: richarvey/omnimem:7.1.8
     restart: unless-stopped
     ports:
       - &quot;127.0.0.1:8765:8765&quot;
@@ -217,7 +217,7 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 <p>OmniMem only serves <code>/mcp</code>, the OAuth routes and <code>/healthz</code>, so the whole thing proxies to port 8765. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/remote-access.md">remote access</a> and <a href="/guides/claude-ai/">claude.ai</a>.</p>
 <h2 id="pinning-versions">Pinning versions</h2>
 <p>Pin a release tag rather than <code>latest</code>:</p>
-<pre class="yaml"><code>image: richarvey/omnimem:7.1.7</code></pre>
+<pre class="yaml"><code>image: richarvey/omnimem:7.1.8</code></pre>
 <p>Releases are listed on the <a href="https://github.com/richarvey/OmniMem/releases">Forgejo releases page</a>.</p>
 <h2 id="building-the-image-yourself">Building the image yourself</h2>
 <p>From a checkout, with Docker:</p>
