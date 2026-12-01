@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Setting Up OmniMem on macOS | OmniMem</title>
-  <meta name="description" content="Set up OmniMem on a Mac: install the menu bar app from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
+  <meta name="description" content="Set up OmniMem on a Mac: install the menu bar app with Homebrew or from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
   <meta name="author" content="Ric Harvey, SquareCows Ltd">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="theme-color" content="#0b0c0e">
@@ -13,14 +13,14 @@
   <meta property="og:site_name" content="OmniMem">
   <meta property="og:url" content="https://omnimem.org/guides/macos/">
   <meta property="og:title" content="Setting Up OmniMem on macOS | OmniMem">
-  <meta property="og:description" content="Set up OmniMem on a Mac: install the menu bar app from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
+  <meta property="og:description" content="Set up OmniMem on a Mac: install the menu bar app with Homebrew or from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
   <meta property="og:image" content="https://omnimem.org/omnimem-social.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:locale" content="en_GB">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Setting Up OmniMem on macOS | OmniMem">
-  <meta name="twitter:description" content="Set up OmniMem on a Mac: install the menu bar app from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
+  <meta name="twitter:description" content="Set up OmniMem on a Mac: install the menu bar app with Homebrew or from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.">
   <meta name="twitter:image" content="https://omnimem.org/omnimem-social.png">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
@@ -59,7 +59,7 @@
       "@type": "TechArticle",
       "@id": "https://omnimem.org/guides/macos/#article",
       "headline": "Setting Up OmniMem on macOS",
-      "description": "Set up OmniMem on a Mac: install the menu bar app from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.",
+      "description": "Set up OmniMem on a Mac: install the menu bar app with Homebrew or from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.",
       "url": "https://omnimem.org/guides/macos/",
       "mainEntityOfPage": {
         "@type": "WebPage",
@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-07-17",
-      "dateModified": "2026-11-12",
+      "dateModified": "2026-12-01",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -156,12 +156,16 @@
 </ul>
 <hr />
 <h2 id="step-1-install-the-app">Step 1: Install the app</h2>
+<p>The quick way is <a href="https://brew.sh">Homebrew</a>:</p>
+<pre class="bash"><code>brew install --cask richarvey/tap/omnimem</code></pre>
+<p>That puts <strong>OmniMem</strong> in Applications and the <code>omnimem</code> command on your PATH, and <code>brew upgrade --cask omnimem</code> fetches a newer release when there is one. Then open OmniMem from Applications.</p>
+<p>Or by hand:</p>
 <ol type="1">
 <li>Download <code>OmniMem-&lt;version&gt;-arm64.dmg</code> from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a></li>
 <li>Open it and drag <strong>OmniMem</strong> into <strong>Applications</strong></li>
 <li>Open OmniMem from Applications</li>
 </ol>
-<p>The app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.</p>
+<p>Either way the app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.</p>
 <p>There's no Dock icon. OmniMem lives in the menu bar as <code>&lt;o&gt;</code>, green brackets around a ring with a green dot in it, and that's deliberate: it's a background service you glance at, not a window you manage.</p>
 <hr />
 <h2 id="step-2-first-start">Step 2: First start</h2>
@@ -237,7 +241,7 @@
 <p><strong>The first start sits at "starting"</strong>: it's downloading the embedding model. Give it a minute on a slow connection.</p>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-12">12 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-macos.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-01">1 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-macos.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

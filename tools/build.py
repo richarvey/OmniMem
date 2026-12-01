@@ -51,7 +51,7 @@ DESCRIPTIONS = {
     "open-design": "Connect Open Design to OmniMem over OAuth 2.1 as a public client: switch on OAuth, add HTTPS, add the server in Open Design and sign in.",
     "docker": "Run OmniMem in Docker: one container, one volume, one port. Quick start, Compose, RSS feeds, reverse proxy or OAuth, pinning, updates and backups.",
     "windows": "Install OmniMem on Windows 10 or 11 from the MSI: it isn't signed yet, so how to check it and get past SmartScreen, then settings and Claude Code.",
-    "macos": "Set up OmniMem on a Mac: install the menu bar app from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.",
+    "macos": "Set up OmniMem on a Mac: install the menu bar app with Homebrew or from the DMG, first start, settings, connecting Claude Code, RSS feeds, backups and headless use.",
     "raspberry-pi": "Run OmniMem on a Raspberry Pi: the arm64 .deb and its systemd service, configuration, connecting your agent, RSS feeds and keeping it running.",
     "aws-linux": "Set up OmniMem on an AWS EC2 instance, or any Linux server: install the .deb or .rpm, configure it, add HTTPS with Caddy and connect your agent.",
     "gcp-linux": "Set up OmniMem on a Google Cloud Compute Engine VM: firewall, the .deb, configuration, HTTPS with Caddy, connecting your agent and RSS feeds.",
