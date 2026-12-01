@@ -149,7 +149,7 @@ a.omm-int-tile:hover::after,a.omm-int-tile:focus-visible::after{opacity:1}
 .omm-b-cap{font-family:Ubuntu,sans-serif;font-size:clamp(14px,1.2vw,16px);font-weight:600;color:rgb(231,233,236);margin:12px 0 5px}
 /* The hero, sunk into a lit well the way a product shot sits on its pedestal. */
 .omm-b-hero{padding:clamp(14px,1.3vw,18px)}
-.omm-res-video{margin:34px 0 0}
+.omm-res-video{margin:34px 0 0;max-width:820px}
 .omm-res-video video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:rgb(11,12,14);border:1px solid rgb(38,42,49);border-radius:12px;box-shadow:0 18px 44px -22px rgba(0,0,0,.6)}
 .omm-res-video figcaption{font-family:"Ubuntu Mono",monospace;font-size:12px;line-height:1.5;color:rgb(134,140,150);margin:12px 4px 0}
 .omm-b-well{flex:1;display:flex;align-items:center;justify-content:center;padding:clamp(12px,1.1vw,16px);border-radius:clamp(10px,1.1vw,14px);background:radial-gradient(90% 74% at 50% 0%,rgba(255,255,255,.07),rgba(255,255,255,.012));box-shadow:inset 0 1px 0 rgba(255,255,255,.05),inset 0 -26px 46px rgba(0,0,0,.42)}
@@ -477,7 +477,7 @@ section[data-screen-label]{padding-top:52px!important;padding-bottom:52px!import
   .omm-shots h3{font-family:Ubuntu,sans-serif;font-weight:700;font-size:24px;line-height:1.2;letter-spacing:-.015em;margin:0 0 12px;color:rgb(242,244,246)}
   .omm-shots>p{font-size:16.5px;line-height:1.7;color:rgb(150,156,165);margin:0 0 26px;max-width:820px}
   .omm-shots code{font-family:"Ubuntu Mono",monospace;font-size:.92em;color:rgb(201,205,211)}
-  .omm-shots-frame{background:rgb(18,20,24);border:1px solid rgb(38,42,49);border-radius:12px;overflow:hidden;box-shadow:0 18px 44px -22px rgba(0,0,0,.6)}
+  .omm-shots-frame{max-width:820px;background:rgb(18,20,24);border:1px solid rgb(38,42,49);border-radius:12px;overflow:hidden;box-shadow:0 18px 44px -22px rgba(0,0,0,.6)}
   .omm-shots-frame .omm-cmd-tabs{overflow-x:auto}
   .omm-shots-frame .omm-cmd-tab{white-space:nowrap}
   .omm-shot{margin:0}
@@ -915,23 +915,23 @@ section[data-screen-label]{padding-top:52px!important;padding-bottom:52px!import
         <button type="button" class="omm-cmd-tab" role="tab" id="omm-shot-tab-detail" aria-controls="omm-shot-detail" aria-selected="false" tabindex="-1">One memory</button>
       </div>
       <figure class="omm-shot" id="omm-shot-dashboard" role="tabpanel" aria-labelledby="omm-shot-tab-dashboard">
-        <img src="/images/panel-dashboard-1280.webp" srcset="/images/panel-dashboard-1280.webp 1280w, /images/panel-dashboard.webp 2560w" sizes="(max-width: 1200px) 100vw, 1144px" alt="The settings panel's dashboard: memories added over time by kind, and what needs a look" width="2560" height="1440" loading="lazy" decoding="async">
+        <img src="/images/panel-dashboard-1280.webp" srcset="/images/panel-dashboard-1280.webp 1280w, /images/panel-dashboard.webp 2560w" sizes="(max-width: 880px) 100vw, 820px" alt="The settings panel's dashboard: memories added over time by kind, and what needs a look" width="2560" height="1440" loading="lazy" decoding="async">
         <figcaption>What has come in, by kind, and anything waiting on you.</figcaption>
       </figure>
       <figure class="omm-shot" id="omm-shot-memories" role="tabpanel" aria-labelledby="omm-shot-tab-memories" hidden>
-        <img src="/images/panel-memories-1280.webp" srcset="/images/panel-memories-1280.webp 1280w, /images/panel-memories.webp 2560w" sizes="(max-width: 1200px) 100vw, 1144px" alt="The memories list, filtered by namespace, state and project" width="2560" height="1440" loading="lazy" decoding="async">
+        <img src="/images/panel-memories-1280.webp" srcset="/images/panel-memories-1280.webp 1280w, /images/panel-memories.webp 2560w" sizes="(max-width: 880px) 100vw, 820px" alt="The memories list, filtered by namespace, state and project" width="2560" height="1440" loading="lazy" decoding="async">
         <figcaption>Every memory, filtered by kind, state and project.</figcaption>
       </figure>
       <figure class="omm-shot" id="omm-shot-search" role="tabpanel" aria-labelledby="omm-shot-tab-search" hidden>
-        <img src="/images/panel-search-1280.webp" srcset="/images/panel-search-1280.webp 1280w, /images/panel-search.webp 2560w" sizes="(max-width: 1200px) 100vw, 1144px" alt="Searching memories in the settings panel, with each hit's score" width="2560" height="1440" loading="lazy" decoding="async">
+        <img src="/images/panel-search-1280.webp" srcset="/images/panel-search-1280.webp 1280w, /images/panel-search.webp 2560w" sizes="(max-width: 880px) 100vw, 820px" alt="Searching memories in the settings panel, with each hit's score" width="2560" height="1440" loading="lazy" decoding="async">
         <figcaption>The same search your agent runs, with the score behind each hit.</figcaption>
       </figure>
       <figure class="omm-shot" id="omm-shot-graveyard" role="tabpanel" aria-labelledby="omm-shot-tab-graveyard" hidden>
-        <img src="/images/panel-graveyard-1280.webp" srcset="/images/panel-graveyard-1280.webp 1280w, /images/panel-graveyard.webp 2560w" sizes="(max-width: 1200px) 100vw, 1144px" alt="The graveyard: a list of abandoned approaches, why each failed and the effort it took" width="2560" height="1440" loading="lazy" decoding="async">
+        <img src="/images/panel-graveyard-1280.webp" srcset="/images/panel-graveyard-1280.webp 1280w, /images/panel-graveyard.webp 2560w" sizes="(max-width: 880px) 100vw, 820px" alt="The graveyard: a list of abandoned approaches, why each failed and the effort it took" width="2560" height="1440" loading="lazy" decoding="async">
         <figcaption>Each dead end, why it failed and how much effort it cost.</figcaption>
       </figure>
       <figure class="omm-shot" id="omm-shot-detail" role="tabpanel" aria-labelledby="omm-shot-tab-detail" hidden>
-        <img src="/images/panel-detail-1280.webp" srcset="/images/panel-detail-1280.webp 1280w, /images/panel-detail.webp 2560w" sizes="(max-width: 1200px) 100vw, 1144px" alt="One memory in full: its lesson, breakthrough, abandoned approaches, trust and provenance" width="2560" height="1440" loading="lazy" decoding="async">
+        <img src="/images/panel-detail-1280.webp" srcset="/images/panel-detail-1280.webp 1280w, /images/panel-detail.webp 2560w" sizes="(max-width: 880px) 100vw, 820px" alt="One memory in full: its lesson, breakthrough, abandoned approaches, trust and provenance" width="2560" height="1440" loading="lazy" decoding="async">
         <figcaption>One memory in full: the lesson, what was abandoned, and how far it is trusted.</figcaption>
       </figure>
       </div>
