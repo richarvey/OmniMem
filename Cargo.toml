@@ -133,7 +133,7 @@ tao = "0.37"
 # Without muda-libxdo: libxdo only fakes key presses for the predefined Copy,
 # Paste and Select All menu items, which the tray menu doesn't use, and it
 # isn't in the GNOME runtime the Flatpak builds on.
-tray-icon = { version = "0.25", default-features = false, features = ["libappindicator"] }
+tray-icon = { version = "0.26", default-features = false, features = ["libappindicator"] }
 arboard = "3.6"
 auto-launch = "0.6"
 open = "5.4"
