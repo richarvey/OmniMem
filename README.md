@@ -32,6 +32,12 @@ claude> answer the settings form with a 303 redirect
 
 That warning came from memory, not luck. A mistake you've already paid for doesn't get to charge you twice.
 
+<p align="center">
+  <a href="https://omnimem.org/#results"><img src="docs/images/omnimem-dead-end-side-by-side.gif" alt="Claude Code doing the same task twice, side by side. On its own it follows the TODO onto a crate that fails its tests and starts again: 89 seconds and 721k tokens. With OmniMem the edit is stopped with what was tried before and what worked: 54 seconds and 482k tokens." width="820"></a>
+</p>
+
+One task, run twice: a recorded pair from the [dead-end benchmark](scripts/benchmarking/README.md), replayed at 3×. Both finish the job, and only one of them spends 32 seconds finding out the hard way.
+
 > [!NOTE]
 > OmniMem 7 is one app in place of the four containers 6.x ran. The installers for every platform are on the [releases page](https://github.com/richarvey/OmniMem/releases/latest). Upgrading from an earlier 7? See [Upgrading](docs/upgrading.md). Running 6.x? See [Coming from 6.x](#coming-from-6x): the 6.x Docker stack stays on the `v6.7.x` branch, and its one-line installer still works.
 
