@@ -13,3 +13,17 @@
 # A unit test's made-up string, in a variable called `secret`, that a report
 # must not quote back. Never a credential; the variable has since been renamed.
 188492a84b841e56e16db162d6ca019b7b922a1c:crates/omnimem-transcripts/src/report.rs:generic-api-key:250
+# The identical fixture before the v7.2.x rebase, still in some clones.
+8fea75299ca4a28d12e79c82e219f8b0f6d3aa2f:crates/omnimem-transcripts/src/report.rs:generic-api-key:250
+
+# Coverage tests' made-up strings: a skill-import form body whose value looks
+# like a key to the generic-api-key rule, and a curl -u example that the
+# curl-auth-user rule reads as credentials. Both are synthetic.
+2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-settings/tests/edges/skills.rs:generic-api-key:339
+2f4e80d87e0d348984123bb176b3a0490c21b02f:crates/omnimem-transcripts/tests/vibe_shapes.rs:curl-auth-user:1065
+
+# The WireGuard tests' made-up keys (base64 of "0123456789abcdef" twice, and
+# of that backwards), where the scan reads past the key into the next field.
+78c8978d411e51c994e17e8f60939dcf21af7571:scripts/cloud-package-check.sh:generic-api-key:54
+78c8978d411e51c994e17e8f60939dcf21af7571:crates/omnimem-wireguard/src/lib.rs:generic-api-key:668
+d3939436f0a788108faa7bfcadad9d5427ac505e:crates/omnimem-app/src/services.rs:generic-api-key:738
