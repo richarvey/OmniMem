@@ -103,6 +103,12 @@
   </supports>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="7.1.8" date="2026-12-01">
+      <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.1.8</url>
+      <description>
+        <p>Every tool now tells an AI agent what each of its parameters is for and when to use it, and marks whether it only reads, so a client knows which calls it can make without asking you.</p>
+      </description>
+    </release>
     <release version="7.1.7" date="2026-11-22">
       <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.1.7</url>
       <description>

@@ -10,7 +10,7 @@ use omnimem_engine::{
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
     Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-    ServerCapabilities, ServerConfig, Tool,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::schemars::JsonSchema;
 use rmcp::service::{Peer, RequestContext};
@@ -23,11 +23,11 @@ use crate::approval::{self, APPROVAL_TIMEOUT, Answer};
 use crate::args::{
     Archive, Bless, Briefing, BulkProject, CheckContradictions, CompileProject, CompileSkill,
     Deprioritise, DeprioritiseProject, DomainArg, DumpToFile, EndValidity, FindDuplicates,
-    FindSkills, Forget, GetSkill, Key, KeyOrQuery, ListProjects, LogAbandoned, MemoryAudit, NoArgs,
-    OptionalProject, ProjectName, PromoteKnowledge, Query, Recall, RecallDetail, RecallIndex,
-    RecentKnowledge, RecordExperience, Reindex, Remember, RememberDocument, RestoreFromFile, Retag,
-    RetireArg, SetLicence, SetProjectContext, SetProvenance, SuppressTopic, Topic,
-    UpdateProjectState,
+    FindSkills, Forget, GetSkill, Key, KeyOrQuery, ListProjects, LogAbandoned, MemoryAudit,
+    MentionQuery, NoArgs, OptionalProject, ProjectName, PromoteKnowledge, Query, Recall,
+    RecallDetail, RecallIndex, RecentKnowledge, RecordExperience, Reindex, Remember,
+    RememberDocument, RestoreFromFile, Retag, RetireArg, SetLicence, SetProjectContext,
+    SetProvenance, SuppressTopic, Topic, UpdateProjectState,
 };
 use crate::descriptions as d;
 
@@ -43,138 +43,349 @@ fn schema<T: JsonSchema>() -> Arc<JsonObject> {
             if !object.contains_key("properties") {
                 object.insert("properties".into(), Value::Object(JsonObject::new()));
             }
+            let mut object = Value::Object(object);
+            unwrap_descriptions(&mut object);
+            drop_null_defaults(&mut object);
+            let Value::Object(object) = object else {
+                unreachable!("an object stays one")
+            };
             Arc::new(object)
         }
         _ => Arc::new(JsonObject::new()),
     }
 }
 
+/// A parameter's description is its doc comment in `args.rs`, which is
+/// wrapped to fit the source. A client has no use for those line breaks.
+fn unwrap_descriptions(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            for (name, value) in object.iter_mut() {
+                match value {
+                    Value::String(text) if name == "description" => {
+                        *text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    }
+                    other => unwrap_descriptions(other),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(unwrap_descriptions),
+        _ => {}
+    }
+}
+
+/// schemars writes `"default": null` on every optional parameter, which says
+/// nothing its absence doesn't and is sent some hundred times a session.
+fn drop_null_defaults(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            if object.get("default") == Some(&Value::Null) {
+                object.remove("default");
+            }
+            object.values_mut().for_each(drop_null_defaults);
+        }
+        Value::Array(items) => items.iter_mut().for_each(drop_null_defaults),
+        _ => {}
+    }
+}
+
+/// What a tool does to the store, which a client is told as MCP's tool
+/// annotations: whether it can skip asking before a call, and how loudly to
+/// ask. They are hints, and they are OmniMem's word about its own tools, so
+/// a tool that is wrongly called harmless here is a lie told to every client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// Changes no memory. A recall counts as one: what it records about
+    /// itself (its log, a recall count) is bookkeeping, not a change anyone
+    /// asked for or could regret.
+    Read,
+    /// Writes something new each time it is called.
+    Add,
+    /// Writes, and calling it again with the same arguments leaves things
+    /// as the first call did. Reversible changes (deprioritise, archive,
+    /// suppress) and ones that replace a value (retag, a project's context)
+    /// are here, not under `Delete`: no memory is lost.
+    Repeatable,
+    /// Deletes for good.
+    Delete,
+}
+
+fn tool(
+    name: &'static str,
+    description: &'static str,
+    schema: Arc<JsonObject>,
+    effect: Effect,
+) -> Tool {
+    // Only what differs from what MCP assumes of a tool that says nothing
+    // (it writes, it may destroy, it isn't safe to repeat), since every
+    // session pays for each hint. Nothing is said about the open world
+    // either: three tools can send text to Anthropic when a key is set, and
+    // for the rest the claim isn't worth its length on fifty tools.
+    let hints = ToolAnnotations::new();
+    let hints = match effect {
+        Effect::Read => hints.read_only(true),
+        Effect::Add => hints.destructive(false),
+        Effect::Repeatable => hints.destructive(false).idempotent(true),
+        Effect::Delete => hints.destructive(true).idempotent(true),
+    };
+    Tool::new(name, description, schema).annotate(hints)
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
-        Tool::new("version", d::VERSION, schema::<NoArgs>()),
-        Tool::new("remember", d::REMEMBER, schema::<Remember>()),
-        Tool::new(
+        tool("version", d::VERSION, schema::<NoArgs>(), Effect::Read),
+        tool("remember", d::REMEMBER, schema::<Remember>(), Effect::Add),
+        tool(
             "remember_document",
             d::REMEMBER_DOCUMENT,
             schema::<RememberDocument>(),
+            Effect::Add,
         ),
-        Tool::new("recall", d::RECALL, schema::<Recall>()),
-        Tool::new("recall_index", d::RECALL_INDEX, schema::<RecallIndex>()),
-        Tool::new("recall_detail", d::RECALL_DETAIL, schema::<RecallDetail>()),
-        Tool::new("deprioritise", d::DEPRIORITISE, schema::<Deprioritise>()),
-        Tool::new("archive", d::ARCHIVE, schema::<Archive>()),
-        Tool::new("reinstate", d::REINSTATE, schema::<KeyOrQuery>()),
-        Tool::new("retag", d::RETAG, schema::<Retag>()),
-        Tool::new("forget", d::FORGET, schema::<Forget>()),
-        Tool::new(
+        tool("recall", d::RECALL, schema::<Recall>(), Effect::Read),
+        tool(
+            "recall_index",
+            d::RECALL_INDEX,
+            schema::<RecallIndex>(),
+            Effect::Read,
+        ),
+        tool(
+            "recall_detail",
+            d::RECALL_DETAIL,
+            schema::<RecallDetail>(),
+            Effect::Read,
+        ),
+        tool(
+            "deprioritise",
+            d::DEPRIORITISE,
+            schema::<Deprioritise>(),
+            Effect::Repeatable,
+        ),
+        tool(
+            "archive",
+            d::ARCHIVE,
+            schema::<Archive>(),
+            Effect::Repeatable,
+        ),
+        tool(
+            "reinstate",
+            d::REINSTATE,
+            schema::<KeyOrQuery>(),
+            Effect::Repeatable,
+        ),
+        tool("retag", d::RETAG, schema::<Retag>(), Effect::Repeatable),
+        tool("forget", d::FORGET, schema::<Forget>(), Effect::Delete),
+        tool(
             "suppress_topic",
             d::SUPPRESS_TOPIC,
             schema::<SuppressTopic>(),
+            Effect::Repeatable,
         ),
-        Tool::new("unsuppress_topic", d::UNSUPPRESS_TOPIC, schema::<Topic>()),
-        Tool::new(
+        tool(
+            "unsuppress_topic",
+            d::UNSUPPRESS_TOPIC,
+            schema::<Topic>(),
+            Effect::Repeatable,
+        ),
+        tool(
             "list_suppressions",
             d::LIST_SUPPRESSIONS,
             schema::<NoArgs>(),
+            Effect::Read,
         ),
-        Tool::new(
+        tool(
             "find_duplicates",
             d::FIND_DUPLICATES,
             schema::<FindDuplicates>(),
+            Effect::Read,
         ),
-        Tool::new("health", d::HEALTH, schema::<NoArgs>()),
-        Tool::new("queue_status", d::QUEUE_STATUS, schema::<NoArgs>()),
-        Tool::new("dump_to_file", d::DUMP_TO_FILE, schema::<DumpToFile>()),
-        Tool::new(
+        tool("health", d::HEALTH, schema::<NoArgs>(), Effect::Read),
+        tool(
+            "queue_status",
+            d::QUEUE_STATUS,
+            schema::<NoArgs>(),
+            Effect::Read,
+        ),
+        tool(
+            "dump_to_file",
+            d::DUMP_TO_FILE,
+            schema::<DumpToFile>(),
+            Effect::Add,
+        ),
+        tool(
             "restore_from_file",
             d::RESTORE_FROM_FILE,
             schema::<RestoreFromFile>(),
+            Effect::Repeatable,
         ),
-        Tool::new("list_backups", d::LIST_BACKUPS, schema::<NoArgs>()),
-        Tool::new(
+        tool(
+            "list_backups",
+            d::LIST_BACKUPS,
+            schema::<NoArgs>(),
+            Effect::Read,
+        ),
+        tool(
             "record_experience",
             d::RECORD_EXPERIENCE,
             schema::<RecordExperience>(),
+            Effect::Repeatable,
         ),
-        Tool::new("log_abandoned", d::LOG_ABANDONED, schema::<LogAbandoned>()),
-        Tool::new("get_experience", d::GET_EXPERIENCE, schema::<Key>()),
-        Tool::new(
+        tool(
+            "log_abandoned",
+            d::LOG_ABANDONED,
+            schema::<LogAbandoned>(),
+            Effect::Add,
+        ),
+        tool(
+            "get_experience",
+            d::GET_EXPERIENCE,
+            schema::<Key>(),
+            Effect::Read,
+        ),
+        tool(
             "experience_summary",
             d::EXPERIENCE_SUMMARY,
             schema::<OptionalProject>(),
+            Effect::Read,
         ),
-        Tool::new("warn_if_abandoned", d::WARN_IF_ABANDONED, schema::<Query>()),
-        Tool::new(
+        tool(
+            "warn_if_abandoned",
+            d::WARN_IF_ABANDONED,
+            schema::<Query>(),
+            Effect::Read,
+        ),
+        tool(
             "set_project_context",
             d::SET_PROJECT_CONTEXT,
             schema::<SetProjectContext>(),
+            Effect::Repeatable,
         ),
-        Tool::new(
+        tool(
             "get_project_context",
             d::GET_PROJECT_CONTEXT,
             schema::<ProjectName>(),
+            Effect::Read,
         ),
-        Tool::new("list_projects", d::LIST_PROJECTS, schema::<ListProjects>()),
-        Tool::new(
+        tool(
+            "list_projects",
+            d::LIST_PROJECTS,
+            schema::<ListProjects>(),
+            Effect::Read,
+        ),
+        tool(
             "compile_project_domains",
             d::COMPILE_PROJECT_DOMAINS,
             schema::<CompileProject>(),
+            Effect::Repeatable,
         ),
-        Tool::new(
+        tool(
             "update_project_state",
             d::UPDATE_PROJECT_STATE,
             schema::<UpdateProjectState>(),
+            Effect::Repeatable,
         ),
-        Tool::new("delete_project", d::DELETE_PROJECT, schema::<BulkProject>()),
-        Tool::new(
+        tool(
+            "delete_project",
+            d::DELETE_PROJECT,
+            schema::<BulkProject>(),
+            Effect::Delete,
+        ),
+        tool(
             "deprioritise_project",
             d::DEPRIORITISE_PROJECT,
             schema::<DeprioritiseProject>(),
+            Effect::Repeatable,
         ),
-        Tool::new(
+        tool(
             "reinstate_project",
             d::REINSTATE_PROJECT,
             schema::<BulkProject>(),
+            Effect::Repeatable,
         ),
-        Tool::new(
+        tool(
             "compile_project_context",
             d::COMPILE_PROJECT_CONTEXT,
             schema::<CompileProject>(),
+            Effect::Repeatable,
         ),
-        Tool::new("memory_audit", d::MEMORY_AUDIT, schema::<MemoryAudit>()),
-        Tool::new(
+        tool(
+            "memory_audit",
+            d::MEMORY_AUDIT,
+            schema::<MemoryAudit>(),
+            Effect::Read,
+        ),
+        tool(
             "why_did_you_mention",
             d::WHY_DID_YOU_MENTION,
-            schema::<Query>(),
+            schema::<MentionQuery>(),
+            Effect::Read,
         ),
-        Tool::new("explain_memory", d::EXPLAIN_MEMORY, schema::<Key>()),
-        Tool::new("end_validity", d::END_VALIDITY, schema::<EndValidity>()),
-        Tool::new("reindex", d::REINDEX, schema::<Reindex>()),
-        Tool::new("set_licence", d::SET_LICENCE, schema::<SetLicence>()),
-        Tool::new(
+        tool(
+            "explain_memory",
+            d::EXPLAIN_MEMORY,
+            schema::<Key>(),
+            Effect::Read,
+        ),
+        tool(
+            "end_validity",
+            d::END_VALIDITY,
+            schema::<EndValidity>(),
+            Effect::Repeatable,
+        ),
+        tool(
+            "reindex",
+            d::REINDEX,
+            schema::<Reindex>(),
+            Effect::Repeatable,
+        ),
+        tool(
+            "set_licence",
+            d::SET_LICENCE,
+            schema::<SetLicence>(),
+            Effect::Repeatable,
+        ),
+        tool(
             "set_provenance",
             d::SET_PROVENANCE,
             schema::<SetProvenance>(),
+            Effect::Repeatable,
         ),
-        Tool::new(
+        tool(
             "check_contradictions",
             d::CHECK_CONTRADICTIONS,
             schema::<CheckContradictions>(),
+            Effect::Repeatable,
         ),
-        Tool::new("briefing", d::BRIEFING, schema::<Briefing>()),
-        Tool::new(
+        tool("briefing", d::BRIEFING, schema::<Briefing>(), Effect::Add),
+        tool(
             "recent_knowledge",
             d::RECENT_KNOWLEDGE,
             schema::<RecentKnowledge>(),
+            Effect::Read,
         ),
-        Tool::new("compile_skill", d::COMPILE_SKILL, schema::<CompileSkill>()),
-        Tool::new("find_skills", d::FIND_SKILLS, schema::<FindSkills>()),
-        Tool::new("get_skill", d::GET_SKILL, schema::<GetSkill>()),
-        Tool::new("bless", d::BLESS, schema::<Bless>()),
-        Tool::new(
+        tool(
+            "compile_skill",
+            d::COMPILE_SKILL,
+            schema::<CompileSkill>(),
+            Effect::Add,
+        ),
+        tool(
+            "find_skills",
+            d::FIND_SKILLS,
+            schema::<FindSkills>(),
+            Effect::Read,
+        ),
+        tool(
+            "get_skill",
+            d::GET_SKILL,
+            schema::<GetSkill>(),
+            Effect::Read,
+        ),
+        tool("bless", d::BLESS, schema::<Bless>(), Effect::Repeatable),
+        tool(
             "promote_knowledge",
             d::PROMOTE_KNOWLEDGE,
             schema::<PromoteKnowledge>(),
+            Effect::Repeatable,
         ),
     ]
 }
@@ -382,7 +593,7 @@ fn dispatch(engine: &Engine, name: &str, args: Value) -> Result<Value, CallError
                 a.offset,
             )?
         }
-        "why_did_you_mention" => e.why_did_you_mention(&parse::<Query>(args)?.query)?,
+        "why_did_you_mention" => e.why_did_you_mention(&parse::<MentionQuery>(args)?.query)?,
         "end_validity" => {
             let a: EndValidity = parse(args)?;
             e.end_validity(&a.key, a.valid_to.as_deref(), a.reason.as_deref())?
@@ -868,6 +1079,103 @@ impl ServerHandler for OmniMemServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every schema object that has `properties`, the tool's own and any
+    /// nested in it (a session's turns), as (where, name, schema).
+    fn parameters(tool: &Tool) -> Vec<(String, Value)> {
+        fn walk(at: &str, schema: &Value, out: &mut Vec<(String, Value)>) {
+            match schema {
+                Value::Object(object) => {
+                    if let Some(Value::Object(properties)) = object.get("properties") {
+                        for (name, property) in properties {
+                            out.push((format!("{at}.{name}"), property.clone()));
+                        }
+                    }
+                    for (key, value) in object {
+                        walk(&format!("{at}/{key}"), value, out);
+                    }
+                }
+                Value::Array(items) => items.iter().for_each(|item| walk(at, item, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&tool.name, &tool.schema_as_json_value(), &mut out);
+        out
+    }
+
+    #[test]
+    fn every_parameter_says_what_it_is() {
+        let mut seen = 0;
+        for tool in tools() {
+            for (at, property) in parameters(&tool) {
+                seen += 1;
+                let text = property["description"].as_str().unwrap_or_default();
+                assert!(text.len() >= 8, "{at} has no description: {text:?}");
+                assert!(
+                    !text.contains('\n') && !text.contains("  "),
+                    "{at}'s description still has the source's line breaks: {text:?}"
+                );
+            }
+        }
+        assert!(seen > 130, "only {seen} parameters were looked at");
+    }
+
+    #[test]
+    fn every_tool_says_what_it_is_for_and_when() {
+        for tool in tools() {
+            let text = tool.description.as_deref().unwrap_or_default();
+            assert!(text.len() >= 60, "{}: {text:?}", tool.name);
+        }
+    }
+
+    #[test]
+    fn every_tool_carries_hints_and_only_the_deletions_are_destructive() {
+        let mut destructive = Vec::new();
+        let mut read_only = Vec::new();
+        for tool in tools() {
+            let hints = tool
+                .annotations
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} has no annotations", tool.name));
+            // Each says the one thing that differs from MCP's defaults: a
+            // read that it reads, a write whether it can destroy.
+            match (hints.read_only_hint, hints.destructive_hint) {
+                (Some(true), None) => read_only.push(tool.name.to_string()),
+                (None, Some(true)) => destructive.push(tool.name.to_string()),
+                (None, Some(false)) => {}
+                other => panic!(
+                    "{} has hints that say too little or too much: {other:?}",
+                    tool.name
+                ),
+            }
+            assert_eq!(hints.open_world_hint, None, "{}", tool.name);
+        }
+        // Only what deletes for good. A change here is a change to what
+        // every client is told it may do without asking.
+        assert_eq!(destructive, ["forget", "delete_project"]);
+        // Nothing that changes a memory, a project or a setting may be here.
+        for writes in [
+            "remember",
+            "forget",
+            "archive",
+            "deprioritise",
+            "suppress_topic",
+            "set_project_context",
+            "compile_skill",
+            "check_contradictions",
+            "briefing",
+            "restore_from_file",
+            "dump_to_file",
+            "reindex",
+        ] {
+            assert!(
+                !read_only.contains(&writes.to_owned()),
+                "{writes} is marked read-only"
+            );
+        }
+        assert!(read_only.contains(&"recall".to_owned()));
+    }
 
     #[test]
     fn every_listed_tool_dispatches() {

@@ -3,7 +3,7 @@
   "name": "io.github.richarvey/omnimem",
   "title": "OmniMem",
   "description": "Self-hosted memory for AI agents: semantic recall, dead-end warnings and compiled skills.",
-  "version": "7.1.7",
+  "version": "7.1.8",
   "websiteUrl": "https://omnimem.org",
   "repository": {
     "url": "https://github.com/richarvey/OmniMem",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "docker.io/richarvey/omnimem:7.1.7",
+      "identifier": "docker.io/richarvey/omnimem:7.1.8",
       "runtimeHint": "docker",
       "runtimeArguments": [
         {

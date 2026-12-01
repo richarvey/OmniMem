@@ -2,6 +2,19 @@
 All notable changes to omnimem are documented here.
 Format: [version] - date - description
 
+## [7.1.8] - 2026-12-01
+
+The tools explain themselves. Nothing about what they do has changed: what changes is what an agent is told about them before it calls one.
+
+### Changed
+- **Every tool says what it is for, and every parameter what it is.** All 147 parameters now carry a one-line description in the schema, where 11 did: what a `key` looks like, what `mode` takes, what leaving `domains` out does. The thin one-line descriptions (`explain_memory`, `get_experience`, `log_abandoned` and some twenty more) now say when to use the tool and not its neighbour, what comes back and what it changes, and the two `Args:` blocks left in descriptions moved to the parameters they were about. Names, parameters, defaults and results are unchanged, so nothing that calls OmniMem needs to change
+- **Every tool is marked read-only, repeatable or destructive** (MCP's tool annotations). 20 are read-only, so a client can call them without asking you, and only `forget` and `delete_project` are marked destructive. `recall` counts as read-only: what it records about itself is bookkeeping. `briefing` doesn't, because its housekeeping archives duplicates
+- **`dump_to_file` says it won't replace a file**, which was always so and never said: a second backup under a name already used fails, and the description now tells an agent to pick another
+- **The tool list is a little bigger, and kept short on purpose.** A client that loads every tool's schema at the start of a session reads about 37,700 characters where it read 27,300. A client that loads schemas only when it needs them (Claude Code does) pays for the ones it uses
+- **The Docker image names itself for the MCP Registry**, with the `io.modelcontextprotocol.server.name` label the registry checks before it lists an image
+
+Prompted by Glama's tool definition report, which scored 7.1.7's definitions 3.5 out of 5 and said the same of nearly every tool: no parameter documentation, no annotations.
+
 ## [7.1.7] - 2026-11-22
 
 The first 7.1 release, so it carries everything from 7.1.0 to 7.1.6 below as well: the settings panel on HTTP at `/admin`, hooks and menu items for OpenCode, Mistral Vibe, Codex and Kiro, skill suggestions in the panel, and the packaging work. In 7.1.7 itself, the tray menu lists only what's left to do, and the Flatpak's page in a software centre says more about what OmniMem is.
