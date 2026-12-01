@@ -1,0 +1,67 @@
+name: Feature request
+description: Something you'd like OmniMem to do, or to do differently
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the problem, not the solution. What you were trying to do is the most useful thing you can tell us, and there may be more than one way to get you there.
+
+        If you're not sure it's a feature yet, [Discussions](https://github.com/richarvey/OmniMem/discussions) is a good place to think out loud first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation you were in and where OmniMem got in the way or fell short.
+      placeholder: When I'm working across three projects that share a stack, I keep ...
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to happen?
+      description: Your idea of the answer. A sketch is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you manage today?
+      description: Any workaround you use now, or other tools that already do this.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of OmniMem
+      multiple: true
+      options:
+        - Recall and ranking
+        - Storing memories and experience
+        - Skills
+        - Daydream and session logs
+        - RSS feeds and knowledge
+        - Settings panel
+        - Desktop app
+        - Server, Docker or cloud image
+        - A client integration or hooks
+        - MCP tools and their descriptions
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Which AI client do you use it with?
+      placeholder: Claude Code, Cursor, Codex ...
+  - type: textarea
+    id: anything-else
+    attributes:
+      label: Anything else
+      description: Links, examples, how often this comes up for you.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I've searched the open and closed issues and this isn't already there
+          required: true
