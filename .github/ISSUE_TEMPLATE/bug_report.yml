@@ -1,0 +1,103 @@
+name: Bug report
+description: Something OmniMem does wrong, or doesn't do at all
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. The more exactly you can say what you did, the sooner it gets fixed.
+
+        If this is a security problem, please don't open an issue: [report it privately](https://github.com/richarvey/OmniMem/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including the exact text of any error.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: From a fresh start if you can. For a tool call, the tool's name and the arguments you gave it help a lot.
+      placeholder: |
+        1. Start OmniMem with ...
+        2. Call `recall` with ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OmniMem version
+      description: From `omnimem --version`, or the bottom of the settings panel's sidebar.
+      placeholder: 7.1.8
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it's installed
+      options:
+        - macOS app (DMG or Homebrew)
+        - Windows installer (MSI)
+        - Linux Flatpak
+        - Linux server package (.deb or .rpm)
+        - Linux tarball
+        - Docker image
+        - Amazon Machine Image
+        - Built from source
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: macOS 15.2 on Apple silicon, Debian 13 on amd64, Windows 11 ...
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: Which AI client, if it involves one
+      multiple: true
+      options:
+        - Claude Code
+        - Claude Desktop
+        - claude.ai
+        - Cursor
+        - Codex
+        - OpenCode
+        - Mistral Vibe
+        - GitHub Copilot
+        - Kiro
+        - Another client
+        - None, it's OmniMem by itself
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Anything OmniMem printed around the time it went wrong. `OMNIMEM_LOG=debug` gives more.
+
+        Please read it through before pasting and take out tokens, keys and anything from your memories you wouldn't want public.
+      render: text
+  - type: textarea
+    id: anything-else
+    attributes:
+      label: Anything else
+      description: Settings that differ from the defaults, whether it used to work, screenshots.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I've searched the open and closed issues and this isn't already there
+          required: true

@@ -1,0 +1,13 @@
+# The chooser someone sees when they press New issue on GitHub. GitHub reads
+# this folder from `main` only.
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/richarvey/OmniMem/discussions
+    about: How to set something up, whether OmniMem fits what you're doing, or an idea that isn't a request yet.
+  - name: Security problem
+    url: https://github.com/richarvey/OmniMem/security/advisories/new
+    about: Please report a vulnerability privately, not in a public issue.
+  - name: Documentation
+    url: https://github.com/richarvey/OmniMem/tree/main/docs
+    about: Guides for each client, configuration, and how recall, skills and the tools work.
