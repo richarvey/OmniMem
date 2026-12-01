@@ -16,11 +16,21 @@ The DMG is for Apple silicon Macs. There's no Intel build: the ONNX Runtime libr
 
 ## Step 1: Install the app
 
+The quick way is [Homebrew](https://brew.sh):
+
+```bash
+brew install --cask richarvey/tap/omnimem
+```
+
+That puts **OmniMem** in Applications and the `omnimem` command on your PATH, and `brew upgrade --cask omnimem` fetches a newer release when there is one. Then open OmniMem from Applications.
+
+Or by hand:
+
 1. Download `OmniMem-<version>-arm64.dmg` from the [releases page](https://code.squarecows.com/ric/omnimem/releases)
 2. Open it and drag **OmniMem** into **Applications**
 3. Open OmniMem from Applications
 
-The app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.
+Either way the app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.
 
 There's no Dock icon. OmniMem lives in the menu bar as `<o>`, green brackets around a ring with a green dot in it, and that's deliberate: it's a background service you glance at, not a window you manage.
 
