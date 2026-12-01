@@ -11,7 +11,7 @@ OmniMem stores episodic memories, project context, knowledge articles, preferenc
 - [Persistent memory for Claude Code](https://omnimem.org/claude-code-memory/): what CLAUDE.md and auto memory keep between sessions, what they miss, and what OmniMem adds
 - [Source repository](https://github.com/richarvey/OmniMem): full README, manual, and deployment guides
 - [Development on Forgejo](https://code.squarecows.com/ric/omnimem) and [Docker Hub image](https://hub.docker.com/r/richarvey/omnimem)
-- [Latest release](https://github.com/richarvey/OmniMem/releases/latest): the DMG (macOS 13.4+, Apple silicon), MSI (Windows 10 and 11), Flatpak (Linux desktop), .deb and .rpm (Linux servers)
+- [Latest release](https://github.com/richarvey/OmniMem/releases/latest): the DMG (macOS 13.4+, Apple silicon; or `brew install --cask richarvey/tap/omnimem`), MSI (Windows 10 and 11), Flatpak (Linux desktop), .deb and .rpm (Linux servers)
 - [Install](https://omnimem.org/#quickstart): download the app, or `docker run -d -p 127.0.0.1:8765:8765 -v omnimem-data:/data -e MCP_AUTH_TOKEN=<token> richarvey/omnimem`
 - [Connect Claude Code](https://omnimem.org/#quickstart): `claude mcp add --transport http --scope user omnimem http://127.0.0.1:8765/mcp`
 
