@@ -1,0 +1,6 @@
+name: omnimem
+version: 1.0.0
+description: "OmniMem as Hermes's long-term memory: recall before each turn, dead-end warnings, and what Hermes remembers kept in OmniMem."
+hooks:
+  - on_memory_write
+  - on_session_end

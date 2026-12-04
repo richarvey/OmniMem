@@ -771,7 +771,7 @@ fn kiros_hooks_are_a_file_of_their_own() {
 
 #[test]
 fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
-    use omnimem_app::hermes::{HOOKS, hooks_state, hooks_yaml};
+    use omnimem_app::hermes::{HOOKS, hooks_state, hooks_yaml, plugin_state};
 
     let scratch = Scratch::new("hermes");
     let config = scratch.home().join(".hermes/config.yaml");
@@ -791,14 +791,35 @@ fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
             "{dry}"
         );
     }
+    let plugin = scratch.home().join(".hermes/plugins/omnimem");
+    assert!(
+        dry.contains(&format!(
+            "  would add    memory provider     {}\n",
+            plugin.display()
+        )),
+        "{dry}"
+    );
     assert!(!scratch.home().join(".hermes").exists());
 
-    // With nothing there, the file is OmniMem's hooks and nothing else.
+    // With nothing there, the file is OmniMem's hooks and nothing else, and
+    // the memory provider is a folder beside it that chooses nothing.
     let wrote = done(&scratch.install(&["--hermes"], &[]));
-    assert_eq!(wrote.matches("  added ").count(), HOOKS.len(), "{wrote}");
-    assert!(wrote.contains("approve each one"), "{wrote}");
+    assert_eq!(
+        wrote.matches("  added ").count(),
+        HOOKS.len() + 1,
+        "{wrote}"
+    );
+    assert!(wrote.contains("approve each hook"), "{wrote}");
+    assert!(
+        wrote.contains(
+            "To make OmniMem Hermes's memory, run `hermes memory setup` and choose omnimem.\n"
+        ),
+        "{wrote}"
+    );
     assert!(wrote.contains("See guides/hermes.md."), "{wrote}");
     assert_eq!(read(&config), hooks_yaml(&base));
+    assert_eq!(plugin_state(&plugin), HooksState::Current);
+    assert!(read(&plugin.join("__init__.py")).contains("class OmniMemProvider"));
     // Approving a hook is the person's to do, in Hermes.
     assert!(
         !scratch
@@ -809,13 +830,16 @@ fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
 
     let again = done(&scratch.install(&["--hermes"], &[]));
     assert!(
-        again.ends_with("OmniMem's hooks are already there; nothing changed.\n"),
+        again.ends_with(
+            "OmniMem's hooks and its memory provider are already there; nothing changed.\n"
+        ),
         "{again}"
     );
 
     // A person's own settings, comments and hooks stay where they are, and
-    // hooks written for another database are replaced, not added to.
-    let theirs = "# mine\nmodel:\n  default: some/model\nhooks:\n  pre_tool_call:\n    - \
+    // hooks written for another database are replaced, not added to. The
+    // memory they chose is theirs to change.
+    let theirs = "# mine\nmemory:\n  provider: honcho\nmodel:\n  default: some/model\nhooks:\n  pre_tool_call:\n    - \
                   matcher: \"terminal\"\n      command: \"~/.hermes/agent-hooks/mine.sh\"\n";
     std::fs::write(&config, theirs).unwrap();
     let other = scratch.0.join("other.db");
@@ -828,7 +852,10 @@ fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
     assert_eq!(dry.matches("  would update ").count(), HOOKS.len(), "{dry}");
     let wrote = done(&scratch.install(&["--hermes"], &[]));
     assert_eq!(wrote.matches("  updated ").count(), HOOKS.len(), "{wrote}");
+    assert!(wrote.contains("  present      memory provider"), "{wrote}");
+    assert!(wrote.contains("(it is honcho now)"), "{wrote}");
     let text = read(&config);
+    assert!(text.contains("provider: honcho"), "{text}");
     assert!(text.starts_with(theirs), "{text}");
     assert_eq!(
         text.matches("--agent hermes").count(),

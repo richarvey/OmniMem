@@ -287,26 +287,62 @@ fn run_hermes(db: Option<&Path>, dry_run: bool) -> Result<()> {
         hermes::config_path().ok_or_else(|| anyhow!("no home folder to find Hermes's in"))?;
     let base = hermes::hook_base(&opencode::this_program()?, db);
     println!("{}", path.display());
-    let Some(verb) = verb_for(hermes::hooks_state(&path, &base), &path, dry_run)? else {
-        return Ok(());
+    let plugin =
+        hermes::plugin_dir().ok_or_else(|| anyhow!("no home folder to find Hermes's in"))?;
+    let hooks = hermes::hooks_state(&path, &base);
+    let provider = hermes::plugin_state(&plugin);
+    for state in [&hooks, &provider] {
+        if let HooksState::Unreadable(why) = state {
+            bail!("couldn't use {}: {why}", path.display());
+        }
+    }
+    let word = |state: &HooksState| match (state, dry_run) {
+        (HooksState::Current, _) => "present",
+        (HooksState::Missing, true) => "would add",
+        (HooksState::Missing, false) => "added",
+        (_, true) => "would update",
+        (_, false) => "updated",
     };
     for hook in &hermes::HOOKS {
         println!(
-            "  {verb:<12} {:<19} {}",
+            "  {:<12} {:<19} {}",
+            word(&hooks),
             hook.event,
             hermes::hook_command(&base, hook)
         );
+    }
+    println!(
+        "  {:<12} {:<19} {}",
+        word(&provider),
+        "memory provider",
+        plugin.display()
+    );
+    if hooks == HooksState::Current && provider == HooksState::Current {
+        println!("OmniMem's hooks and its memory provider are already there; nothing changed.");
+        return Ok(());
     }
     if dry_run {
         println!("Nothing written (--dry-run).");
         return Ok(());
     }
     hermes::write_hooks(&path, &base)?;
+    hermes::write_plugin(&plugin)?;
     println!(
-        "Hermes asks you to approve each one the first time `hermes chat` sees it; they run \
+        "Hermes asks you to approve each hook the first time `hermes chat` sees it; they run \
          once you have (`hermes hooks list` shows where each stands). The last hands a \
-         finished session to OmniMem only when DAYDREAM=hooks is set. See guides/hermes.md."
+         finished session to OmniMem only when DAYDREAM=hooks is set."
     );
+    match hermes::memory_provider(&path).as_deref() {
+        Some(hermes::SERVER_NAME) => println!("OmniMem is Hermes's memory provider."),
+        other => println!(
+            "To make OmniMem Hermes's memory{}, run `hermes memory setup` and choose omnimem.",
+            match other {
+                Some(name) => format!(" (it is {name} now)"),
+                None => String::new(),
+            }
+        ),
+    }
+    println!("See guides/hermes.md.");
     Ok(())
 }
 

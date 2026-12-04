@@ -20,6 +20,16 @@
 //! keeps the answer in `shell-hooks-allowlist.json`. OmniMem never writes
 //! that file: the approval is theirs to give.
 //!
+//! Hermes also has a place for a memory of the person's choosing: a memory
+//! provider, a plugin in the profile's `plugins/` folder, chosen with
+//! `hermes memory setup` (`memory.provider` in `config.yaml`). OmniMem's is
+//! the folder `plugins/omnimem` ([`write_plugin`]): it recalls before each
+//! turn, gives the agent three of OmniMem's tools, keeps what Hermes adds to
+//! its own memory, and can hand a finished session to daydream, all over
+//! MCP, so OmniMem needn't be on the same machine. Writing the folder
+//! chooses nothing: Hermes only loads the provider `memory.provider` names,
+//! and that setting is the person's.
+//!
 //! There is no YAML editor that keeps a file's comments, and `config.yaml`
 //! is a person's own file, so the edit is made to the text: OmniMem's lines
 //! are put in (and its older ones taken out) by indentation, the result is
@@ -127,6 +137,76 @@ pub fn find_cli() -> Option<PathBuf> {
 /// first time it runs.
 pub fn installed() -> bool {
     find_cli().is_some() || home().is_some_and(|dir| dir.is_dir())
+}
+
+/// OmniMem's memory provider for Hermes: each file's name and what it holds.
+pub const PLUGIN_FILES: [(&str, &str); 2] = [
+    ("__init__.py", include_str!("hermes-plugin/__init__.py")),
+    ("plugin.yaml", include_str!("hermes-plugin/plugin.yaml")),
+];
+
+/// The folder OmniMem's memory provider goes in.
+pub fn plugin_dir() -> Option<PathBuf> {
+    home().map(|dir| dir.join("plugins").join(SERVER_NAME))
+}
+
+/// What a plugin folder holds of OmniMem's memory provider, against what
+/// would be written.
+pub fn plugin_state(dir: &Path) -> HooksState {
+    let mut found = 0;
+    let mut same = 0;
+    for (name, want) in PLUGIN_FILES {
+        match std::fs::read_to_string(dir.join(name)) {
+            Ok(have) => {
+                found += 1;
+                same += usize::from(have == want);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return HooksState::Unreadable(format!(
+                    "couldn't read {}: {e}",
+                    dir.join(name).display()
+                ));
+            }
+        }
+    }
+    if found == 0 {
+        HooksState::Missing
+    } else if same == PLUGIN_FILES.len() {
+        HooksState::Current
+    } else {
+        HooksState::Outdated
+    }
+}
+
+/// Write OmniMem's memory provider into a plugin folder. The folder is
+/// OmniMem's own, so its files are written whole; a file that differed is
+/// copied beside itself first.
+pub fn write_plugin(dir: &Path) -> Result<HooksState> {
+    let before = plugin_state(dir);
+    match &before {
+        HooksState::Current => return Ok(before),
+        HooksState::Unreadable(why) => bail!("{why}"),
+        HooksState::Missing | HooksState::Outdated => {}
+    }
+    for (name, text) in PLUGIN_FILES {
+        let path = dir.join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            replace(&path, text, false)?;
+        }
+    }
+    Ok(before)
+}
+
+/// Which memory provider Hermes's settings name, if any.
+pub fn memory_provider(path: &Path) -> Option<String> {
+    let doc = parse(&read(path).ok()??).ok()?;
+    doc.get("memory")?
+        .get("provider")?
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// One of OmniMem's hooks' command, after `base`.
@@ -983,12 +1063,73 @@ hooks_auto_accept: false
     }
 
     #[test]
+    fn the_memory_provider_is_a_folder_of_omnimems_own() {
+        let dir = scratch("plugin").join("plugins/omnimem");
+        assert_eq!(plugin_state(&dir), HooksState::Missing);
+        assert_eq!(write_plugin(&dir).unwrap(), HooksState::Missing);
+        assert_eq!(plugin_state(&dir), HooksState::Current);
+        let code = std::fs::read_to_string(dir.join("__init__.py")).unwrap();
+        assert!(code.contains("def register(ctx)"));
+        assert!(code.contains("ctx.register_memory_provider(OmniMemProvider())"));
+        let manifest = parse(&std::fs::read_to_string(dir.join("plugin.yaml")).unwrap()).unwrap();
+        assert_eq!(manifest["name"].as_str(), Some(SERVER_NAME));
+        // Written once: nothing is copied aside when nothing changed.
+        assert_eq!(write_plugin(&dir).unwrap(), HooksState::Current);
+        assert!(!crate::client_files::backup_path(&dir.join("__init__.py")).exists());
+        // An older or edited one is replaced, with the old one kept beside it.
+        std::fs::write(dir.join("__init__.py"), "# older\n").unwrap();
+        assert_eq!(plugin_state(&dir), HooksState::Outdated);
+        assert_eq!(write_plugin(&dir).unwrap(), HooksState::Outdated);
+        assert_eq!(plugin_state(&dir), HooksState::Current);
+        assert_eq!(
+            std::fs::read_to_string(crate::client_files::backup_path(&dir.join("__init__.py")))
+                .unwrap(),
+            "# older\n"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
+    }
+
+    /// The provider's tools are OmniMem's own under another name, so each
+    /// must be one the server has.
+    #[test]
+    fn the_provider_calls_tools_omnimem_has() {
+        let code = PLUGIN_FILES[0].1;
+        for tool in [
+            "recall",
+            "remember",
+            "warn_if_abandoned",
+            "submit_session_log",
+        ] {
+            assert!(
+                code.contains(&format!("\"{tool}\"")),
+                "the provider no longer calls {tool}"
+            );
+        }
+        assert!(code.contains("\"client\": \"hermes\""));
+    }
+
+    #[test]
+    fn the_memory_provider_hermes_uses_is_read_from_its_settings() {
+        let dir = scratch("provider");
+        let path = dir.join("config.yaml");
+        assert_eq!(memory_provider(&path), None);
+        std::fs::write(&path, "memory:\n  provider: honcho\n").unwrap();
+        assert_eq!(memory_provider(&path).as_deref(), Some("honcho"));
+        std::fs::write(&path, "memory:\n  provider: \"\"\n").unwrap();
+        assert_eq!(memory_provider(&path), None);
+        std::fs::write(&path, "model: x\n").unwrap();
+        assert_eq!(memory_provider(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn hermes_home_moves_its_folder_and_the_settings_in_it() {
         let dir = scratch("home");
         {
             let _env = crate::TestEnv::set(&[("HERMES_HOME", Some(dir.as_os_str()))]);
             assert_eq!(home(), Some(dir.clone()));
             assert_eq!(config_path(), Some(dir.join("config.yaml")));
+            assert_eq!(plugin_dir(), Some(dir.join("plugins/omnimem")));
             assert!(installed(), "the folder Hermes makes is there");
         }
         // Set to nothing is not set: the folder in the home folder.
