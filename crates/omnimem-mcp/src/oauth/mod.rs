@@ -165,7 +165,7 @@ impl OAuthSetup {
             return Self::Invalid(format!("OAUTH_BASE_URL={base_url} {problem}"));
         }
         let setting = |name: &str, default: i64, min: i64, max: i64| {
-            clamp_setting(name, var(name), default, min, max)
+            omnimem_core::env::whole_number(name, default, min, max)
         };
         Self::On(OAuthConfig {
             base_url,
@@ -173,28 +173,9 @@ impl OAuthSetup {
             admin_password,
             refresh_max_seconds: setting("OAUTH_REFRESH_MAX_DAYS", 30, 1, 90) as u64 * 86_400,
             refresh_grace_seconds: setting("OAUTH_REFRESH_GRACE_SECONDS", 120, 0, 3600) as u64,
-            login_max_attempts: setting("OAUTH_LOGIN_MAX_ATTEMPTS", 10, 0, 1_000_000) as usize,
-            login_window_seconds: setting("OAUTH_LOGIN_WINDOW_SECONDS", 900, 0, 31_536_000) as u64,
+            login_max_attempts: omnimem_core::env::login_max_attempts(),
+            login_window_seconds: omnimem_core::env::login_window_seconds(),
         })
-    }
-}
-
-/// A whole-number setting held between `min` and `max`, falling back to the
-/// default when it isn't a number, as 6.x did.
-fn clamp_setting(name: &str, raw: Option<String>, default: i64, min: i64, max: i64) -> i64 {
-    let Some(raw) = raw else {
-        return default;
-    };
-    match raw.parse::<i64>() {
-        Ok(value) if value > max => {
-            warn!(setting = name, value, max, "above the cap, using the cap");
-            max
-        }
-        Ok(value) => value.max(min),
-        Err(_) => {
-            warn!(setting = name, value = %raw, default, "not a whole number, using the default");
-            default
-        }
     }
 }
 

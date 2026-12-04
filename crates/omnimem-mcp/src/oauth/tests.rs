@@ -727,14 +727,26 @@ fn the_login_limiter_blocks_resets_and_rolls_off() {
 
 #[test]
 fn settings_fall_back_and_clamp_as_6x_did() {
-    assert_eq!(clamp_setting("N", None, 30, 1, 90), 30);
     assert_eq!(
-        clamp_setting("N", Some("not a number".into()), 30, 1, 90),
+        omnimem_core::env::clamp_whole_number("N", None, 30, 1, 90),
         30
     );
-    assert_eq!(clamp_setting("N", Some("0".into()), 30, 1, 90), 1);
-    assert_eq!(clamp_setting("N", Some("100000".into()), 30, 1, 90), 90);
-    assert_eq!(clamp_setting("N", Some("-5".into()), 120, 0, 3600), 0);
+    assert_eq!(
+        omnimem_core::env::clamp_whole_number("N", Some("not a number"), 30, 1, 90),
+        30
+    );
+    assert_eq!(
+        omnimem_core::env::clamp_whole_number("N", Some("0"), 30, 1, 90),
+        1
+    );
+    assert_eq!(
+        omnimem_core::env::clamp_whole_number("N", Some("100000"), 30, 1, 90),
+        90
+    );
+    assert_eq!(
+        omnimem_core::env::clamp_whole_number("N", Some("-5"), 120, 0, 3600),
+        0
+    );
 }
 
 #[test]

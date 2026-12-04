@@ -578,6 +578,24 @@ fn access_config_from_env_reads_numbers_flags_and_proxy_addresses() {
             "::1".parse::<std::net::IpAddr>().unwrap()
         ]
     );
+
+    // A negative is the minimum, 0, which switches the limit off: the same
+    // value the OAuth sign-in page reads from the same settings.
+    set("OAUTH_LOGIN_MAX_ATTEMPTS", "-1");
+    set("OAUTH_LOGIN_WINDOW_SECONDS", "-1");
+    let config = AccessConfig::from_env();
+    assert_eq!(
+        (config.max_attempts, config.window_seconds),
+        (
+            omnimem_core::env::login_max_attempts(),
+            omnimem_core::env::login_window_seconds()
+        )
+    );
+    for name in NAMES {
+        // SAFETY: as for `set` above.
+        unsafe { std::env::remove_var(name) };
+    }
+    assert_eq!((config.max_attempts, config.window_seconds), (0, 0));
 }
 
 /// The login limiter keeps 4096 addresses: once it is full, the one whose

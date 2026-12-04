@@ -140,8 +140,10 @@ impl AccessConfig {
         Self {
             credentials: setting("OAUTH_ADMIN_USER").zip(setting("OAUTH_ADMIN_PASSWORD")),
             session_seconds: number("ADMIN_SESSION_HOURS", 12, 1, 24 * 90) * 3600,
-            max_attempts: number("OAUTH_LOGIN_MAX_ATTEMPTS", 10, 0, 1_000_000) as usize,
-            window_seconds: number("OAUTH_LOGIN_WINDOW_SECONDS", 900, 0, 31_536_000),
+            // The same reader as the OAuth sign-in page's, so one value
+            // governs both.
+            max_attempts: omnimem_core::env::login_max_attempts(),
+            window_seconds: omnimem_core::env::login_window_seconds(),
             allow_http: flag("ADMIN_ALLOW_HTTP").unwrap_or(defaults.allow_http),
             trusted_proxies: omnimem_core::env::var("ADMIN_TRUSTED_PROXIES")
                 .map_or(defaults.trusted_proxies, |raw| proxy_addresses(&raw)),

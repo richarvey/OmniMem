@@ -75,6 +75,54 @@ pub const ACME_DIRECTORY: &str = "MCP_ACME_DIRECTORY";
 /// A PEM file holding the root of a private authority (step-ca, Pebble).
 pub const ACME_ROOT: &str = "MCP_ACME_ROOT";
 
+/// A setting's value with surrounding space removed, or `None` when it is
+/// unset or blank.
+pub fn trimmed(name: &str) -> Option<String> {
+    var(name)
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// A whole-number setting held between `min` and `max`, read as 6.x read
+/// one: unset or blank is `default`, below `min` (a negative, say) is `min`,
+/// above `max` is `max` with a warning, and anything that isn't a whole
+/// number is `default` with a warning.
+pub fn whole_number(name: &str, default: i64, min: i64, max: i64) -> i64 {
+    clamp_whole_number(name, trimmed(name).as_deref(), default, min, max)
+}
+
+/// [`whole_number`] for a value already read; `name` is for the warnings.
+pub fn clamp_whole_number(name: &str, raw: Option<&str>, default: i64, min: i64, max: i64) -> i64 {
+    let Some(raw) = raw else {
+        return default;
+    };
+    match raw.parse::<i64>() {
+        Ok(value) if value > max => {
+            tracing::warn!(setting = name, value, max, "above the cap, using the cap");
+            max
+        }
+        Ok(value) => value.max(min),
+        Err(_) => {
+            tracing::warn!(setting = name, value = %raw, default, "not a whole number, using the default");
+            default
+        }
+    }
+}
+
+/// `OAUTH_LOGIN_MAX_ATTEMPTS`: failed sign-ins one address may make in the
+/// window before it is refused, 0 (or anything below it) for no limit. The
+/// OAuth sign-in page and the settings panel both read it here, so one value
+/// governs both.
+pub fn login_max_attempts() -> usize {
+    whole_number("OAUTH_LOGIN_MAX_ATTEMPTS", 10, 0, 1_000_000) as usize
+}
+
+/// `OAUTH_LOGIN_WINDOW_SECONDS`: how far back [`login_max_attempts`] counts.
+/// Read here for both, as that is.
+pub fn login_window_seconds() -> u64 {
+    whole_number("OAUTH_LOGIN_WINDOW_SECONDS", 900, 0, 31_536_000) as u64
+}
+
 /// Whether the server answers HTTPS itself: both `MCP_TLS_CERT` and
 /// `MCP_TLS_KEY` are set, or `MCP_ACME_DOMAIN` is. A half-made setting
 /// refuses to start, so this is also what every address the app prints for
