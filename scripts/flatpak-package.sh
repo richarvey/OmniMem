@@ -29,6 +29,7 @@ case "$(uname -m)" in
         ;;
 esac
 bundle="omnimem-desktop-$version-linux-$arch.flatpak"
+gnome="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$repo/packaging/flatpak/com.squarecows.OmniMem.yml")"
 # flathub/shared-modules, 2026-10-16.
 shared_modules=a58e654b9113feffaee113cc7167ebbbdb406bee
 
@@ -45,6 +46,7 @@ docker run --rm --privileged \
     --env HOME=/cache/home \
     --env BUNDLE="$bundle" \
     --env SHARED_MODULES="$shared_modules" \
+    --env GNOME="$gnome" \
     `# Docker Desktop shows bind-mounted files with another owner, which git` \
     `# then refuses to work in; this marks the checkout safe for this run.` \
     --env GIT_CONFIG_COUNT=1 \
@@ -75,6 +77,20 @@ docker run --rm --privileged \
         desktop-file-validate "packaging/flatpak/$app.desktop"
 
         flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+        # The GNOME runtime and SDK first, without static deltas. Flathub
+        # once served a broken delta for an SDK update (HTTP 503 on every try,
+        # 4 December 2026, on arm64) and flatpak gives up rather than fetch
+        # the plain objects, so they are fetched plainly here and
+        # flatpak-builder then finds them installed. Twice, a minute apart,
+        # in case Flathub is only busy.
+        for try in 1 2; do
+            if flatpak --user install -y --noninteractive --or-update --no-static-deltas flathub \
+                "org.gnome.Platform//$GNOME" "org.gnome.Sdk//$GNOME"; then
+                break
+            fi
+            if [ "$try" = 2 ]; then exit 1; fi
+            sleep 60
+        done
         # The export repo is only where the bundle is made from: what makes a
         # rebuild quick is the state dir. Kept between runs, it gained a commit
         # per build and was never pruned, until it filled the arm64 runner
