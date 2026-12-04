@@ -1,8 +1,18 @@
 # Guides
 
+Two kinds of guide live here. The first kind gets OmniMem running on a machine. The second connects an AI client to it. If you have neither yet, start with a machine, then come back for your client.
+
 OmniMem speaks MCP over Streamable HTTP at `/mcp`, so anything that can use a remote MCP server can use it. On a local install the address is `http://127.0.0.1:8765/mcp`, and the desktop app's **Copy MCP URL** menu item puts it on your clipboard.
 
+Once it's running, its settings panel is where you see what it holds:
+
+![The settings panel's Dashboard, with memory counts, status lights and the busiest projects](../docs/images/guides/panel-dashboard.webp)
+
+*The Dashboard, here over a made-up store. The three lights at the top right say the store, the embedding model and enrichment are all up.*
+
 ## Connecting your agent
+
+Pick your client. Each guide starts with the quickest way in, then covers access tokens, hooks and session logs where the client has them.
 
 | Agent | How it connects |
 |-------|-----------------|
@@ -23,9 +33,11 @@ OmniMem speaks MCP over Streamable HTTP at `/mcp`, so anything that can use a re
 
 ## Running OmniMem somewhere
 
+On your own computer, the desktop app is the least work: macOS or Windows below. On a server, pick the guide that matches how you want to reach it from outside.
+
 | Where | What it uses |
 |-------|--------------|
-| [macOS](omnimem-setup-macos.md) | The menu bar app from the DMG |
+| [macOS](omnimem-setup-macos.md) | The menu bar app, from Homebrew or the DMG |
 | [Windows](omnimem-setup-windows.md) | The tray app from the MSI (not signed yet) |
 | [Raspberry Pi](omnimem-setup-raspberry-pi.md) | The arm64 `.deb` and its systemd service |
 | [AWS](omnimem-setup-aws-linux.md) | The `.deb` or `.rpm`, with Caddy for HTTPS |

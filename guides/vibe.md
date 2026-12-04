@@ -4,20 +4,52 @@ Vibe is Mistral's terminal coding agent (the `vibe` command, from Mistral Vibe C
 
 This is the CLI on your own machine. Mistral's chat (Le Chat) is a different thing, connecting from Mistral's servers: see [the Mistral guide](mistral.md) for that.
 
-## Quick setup
+## The quick way
 
-On the desktop, the tray or menu bar menu does both halves for you once Vibe is installed:
+On the desktop app, the tray or menu bar menu does both halves for you once Vibe is installed:
 
 - **Add to Mistral Vibe** writes OmniMem's entry into `~/.vibe/config.toml`, with your access token if one is set
 - **Add hooks to Mistral Vibe** writes OmniMem's two hooks into `~/.vibe/hooks.toml`
 
-Both keep a copy of the file as it was beside it (`config.toml.omnimem-backup`, `hooks.toml.omnimem-backup`) and leave the rest of the file alone, comments included. Restart Vibe afterwards.
+Restart Vibe afterwards.
+
+Without the menu, put this in `~/.vibe/config.toml`:
+
+```toml
+[[mcp_servers]]
+name = "omnimem"
+transport = "streamable-http"
+url = "http://127.0.0.1:8765/mcp"
+```
+
+Then add the hooks:
+
+```bash
+omnimem install-hooks --vibe
+```
+
+The rest of this page says what each step does and what your choices are.
+
+## What you get
+
+| | What it does | How |
+|---|---|---|
+| Memory | Gives Vibe OmniMem's tools, named `omnimem_recall`, `omnimem_briefing` and so on | An `[[mcp_servers]]` entry in `config.toml` |
+| Dead-end guard | Stops an edit or a command that repeats an approach this project abandoned, and tells the model what worked instead | `omnimem-guard`, a `pre_tool` hook, from Vibe 3.0 |
+| Briefing | Starts a conversation with where the project stands and what has been abandoned | `omnimem-briefing`, a `session_start` hook, from Vibe 3.1.1 |
+| Daydream | Reads your past Vibe sessions and suggests what's worth remembering, for you to accept | `omnimem logs import`, whenever you like |
+
+The connection and the hooks are separate, and you can have either without the other.
+
+## Step by step
+
+### 1. Add OmniMem to Vibe
+
+**From the menu.** Choose **Add to Mistral Vibe**. It keeps a copy of `config.toml` as it was beside it, as `config.toml.omnimem-backup`, and leaves the rest of the file alone, comments included.
 
 The menu finds Vibe by its `vibe` command (where `uv tool install mistral-vibe` and the install script put it, `~/.local/bin`, or anywhere on your `PATH`) or by the `~/.vibe` folder it makes the first time it runs. If you've moved that folder with `VIBE_HOME`, the menu follows it, as long as `VIBE_HOME` is set where OmniMem starts too.
 
-## Adding OmniMem by hand
-
-In `~/.vibe/config.toml` (or `$VIBE_HOME/config.toml`):
+**By hand.** In `~/.vibe/config.toml` (or `$VIBE_HOME/config.toml`):
 
 ```toml
 [[mcp_servers]]
@@ -27,6 +59,52 @@ url = "http://127.0.0.1:8765/mcp"
 ```
 
 **Copy MCP URL** in the tray or menu bar menu gives you the address.
+
+### 2. Add the hooks
+
+From the tray or menu bar menu, choose **Add hooks to Mistral Vibe**. Or from a terminal:
+
+```bash
+omnimem install-hooks --vibe            # every project: ~/.vibe/hooks.toml
+omnimem install-hooks --vibe --project  # this project only: .vibe/hooks.toml
+```
+
+Vibe only reads a project's `.vibe/hooks.toml` once you've trusted the folder.
+
+Add `--dry-run` first if you'd like to see what it would do without anything being written:
+
+```
+/home/alex/.vibe/hooks.toml
+  would add    session_start  /usr/bin/omnimem hook session-start --agent vibe
+  would add    pre_tool       /usr/bin/omnimem hook pre-tool-use --agent vibe
+Nothing written (--dry-run).
+```
+
+The path in each command is OmniMem's own, wherever it's installed. As with the config, a copy of the file as it was is kept beside it (`hooks.toml.omnimem-backup`) and the rest of the file is left alone, comments included.
+
+### 3. Restart Vibe and check it works
+
+Start Vibe and type `/mcp`: OmniMem should be listed with its tools. Then ask:
+
+> Call the OmniMem health tool to check the connection
+
+You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.
+
+To check the hooks, start a new session in a project OmniMem knows: the conversation should show the `omnimem-briefing` line before your first answer.
+
+### 4. Optional: stop Vibe asking before it reads
+
+Vibe names the tools `omnimem_recall`, `omnimem_briefing` and so on. To stop it asking before the read-only ones, give them `permission = "always"`:
+
+```toml
+[tools.omnimem_recall]
+permission = "always"
+
+[tools.omnimem_briefing]
+permission = "always"
+```
+
+## If OmniMem has an access token
 
 If OmniMem has an access token set (`MCP_AUTH_TOKEN`, or **Access token** on the Configuration page), Vibe sends it as a header:
 
@@ -43,17 +121,17 @@ api_key_env = "OMNIMEM_TOKEN"
 
 With `api_key_env`, Vibe reads the token from that environment variable (or from `~/.vibe/.env`) and sends `Authorization: Bearer <token>`. The menu writes the token itself instead, as `headers = { Authorization = "Bearer ..." }` in the same table, since an app can't set your shell's environment.
 
-For a remote OmniMem with OAuth switched on, leave the `auth` table out and run `vibe mcp add omnimem --url https://mcp.example.com/mcp`, which signs in through OmniMem's login page in your browser and keeps the token in your keychain.
+## OmniMem on another machine
 
-Vibe names the tools `omnimem_recall`, `omnimem_briefing` and so on. To stop it asking before the read-only ones, give them `permission = "always"`:
+For a remote OmniMem with OAuth switched on, leave the `auth` table out and run:
 
-```toml
-[tools.omnimem_recall]
-permission = "always"
-
-[tools.omnimem_briefing]
-permission = "always"
+```bash
+vibe mcp add omnimem --url https://mcp.example.com/mcp
 ```
+
+That signs in through OmniMem's login page in your browser and keeps the token in your keychain.
+
+The hooks are a different matter: they read OmniMem's database directly, so they only work with OmniMem on the same machine as Vibe.
 
 ## Hooks: stopping known dead ends
 
@@ -64,16 +142,13 @@ An agent with OmniMem connected still has to choose to ask it, and mostly doesn'
 
 Both fail open: if OmniMem's database can't be read, or anything else goes wrong, the call goes ahead as if the hook weren't there.
 
+![The Graveyard page in OmniMem's settings panel, listing one abandoned approach, kestrel-rs, with its reason](../docs/images/guides/panel-graveyard.webp)
+
+*The **Graveyard** in the settings panel: the abandoned approaches the guard checks a call against.*
+
 ### Installing the hooks
 
-From the tray or menu bar menu, choose **Add hooks to Mistral Vibe**. Or from a terminal:
-
-```bash
-omnimem install-hooks --vibe            # every project: ~/.vibe/hooks.toml
-omnimem install-hooks --vibe --project  # this project only: .vibe/hooks.toml
-```
-
-`--dry-run` says what it would do. Put `--db <file>` before `install-hooks` to point the hooks at another database. Vibe only reads a project's `.vibe/hooks.toml` once you've trusted the folder.
+Step 2 above is the whole of it: **Add hooks to Mistral Vibe** in the menu, or `omnimem install-hooks --vibe`. Put `--db <file>` before `install-hooks` to point the hooks at another database.
 
 What lands in `hooks.toml` looks like this:
 
@@ -119,17 +194,11 @@ Vibe has no hook for a session ending, so there is nothing to set up: read them 
 
 The adapter is built from Vibe's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
 
-## Verifying the connection
+## If something isn't working
 
-Start Vibe and type `/mcp`: OmniMem should be listed with its tools. Then ask:
-
-> Call the OmniMem health tool to check the connection
-
-You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.
-
-To check the hooks, start a new session in a project OmniMem knows: the conversation should show the `omnimem-briefing` line before your first answer.
-
-## Notes
-
-- If OmniMem isn't answering, `curl http://127.0.0.1:8765/healthz` should return `{"status": "ok"}`, and the desktop app's tray status line says whether it's running
-- Vibe's MCP and hook settings are documented at [docs.mistral.ai/vibe/code/cli/mcp-servers](https://docs.mistral.ai/vibe/code/cli/mcp-servers) and [docs.mistral.ai/vibe/code/cli/hooks](https://docs.mistral.ai/vibe/code/cli/hooks)
+- **OmniMem isn't answering.** `curl http://127.0.0.1:8765/healthz` should return `{"status": "ok"}`, and the desktop app's tray status line says whether it's running.
+- **OmniMem isn't listed under `/mcp`.** Restart Vibe after changing `config.toml`, and check the entry is `[[mcp_servers]]` with `name = "omnimem"`.
+- **Vibe reports the briefing hook as a config problem.** Your Vibe is older than 3.1.1. The guard still works; update Vibe for the briefing.
+- **The menu doesn't offer Mistral Vibe.** It looks for the `vibe` command or the `~/.vibe` folder. If you've moved the folder with `VIBE_HOME`, set `VIBE_HOME` where OmniMem starts too.
+- **A hook fails on Windows without Git Bash.** If OmniMem's path has a space in it, put `& ` in front of the hook's `command` so PowerShell can run it.
+- **An option here doesn't match your Vibe.** Vibe's MCP and hook settings are documented at [docs.mistral.ai/vibe/code/cli/mcp-servers](https://docs.mistral.ai/vibe/code/cli/mcp-servers) and [docs.mistral.ai/vibe/code/cli/hooks](https://docs.mistral.ai/vibe/code/cli/hooks).

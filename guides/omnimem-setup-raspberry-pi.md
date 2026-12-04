@@ -1,19 +1,15 @@
 # Setting Up OmniMem on a Raspberry Pi
 
-A Raspberry Pi under the desk is a lovely home for OmniMem. It's on all the time, it sips power, and OmniMem 7 is a single arm64 binary that doesn't care that it's not a proper server.
+A Raspberry Pi under the desk is a lovely home for OmniMem. It's on all the time, it sips power, and OmniMem 7 is a single arm64 binary that doesn't care that it's not a proper server. At the end of this page the Pi will be running OmniMem as a systemd service, with an access token, and your agent on another machine will be connected to it.
 
 In 6.x this meant four containers and a vector database squeezed onto a Pi. Now it's a `.deb` and a systemd service.
 
----
-
-## What you need
+## Before you start
 
 - **Raspberry Pi 4 or Pi 5** with 2 GB of RAM or more. OmniMem itself uses a few hundred MB, most of which is the embedding model
-- **Raspberry Pi OS (64-bit)**, Bookworm or later. The 32-bit OS won't do, the build is arm64
-- **An SD card or SSD with a few GB free.** The binary, the model and a database of thousands of memories are all small; an SSD just makes everything nicer
+- **Raspberry Pi OS (64-bit)**, Bookworm or later. The 32-bit OS won't do: the build is arm64
+- **An SD card or SSD with a few GB free.** The binary, the model and a database of thousands of memories are all small. An SSD makes everything nicer
 - An Anthropic API key if you want the Claude-powered extras (optional)
-
----
 
 ## Step 1: Install the package
 
@@ -30,9 +26,7 @@ That gives you:
 - configuration in `/etc/omnimem/omnimem.env`
 - data in `/var/lib/omnimem`: the database, `feeds.yml`, backups and the model cache
 
-It's the headless build: no desktop libraries and no tray icon. You configure it with the environment file, talk to it through your agent and the CLI, and open the settings panel at `/admin` in a browser: run `omnimem admin-link` on the Pi for a sign-in link, or set `OAUTH_ADMIN_USER` and `OAUTH_ADMIN_PASSWORD`. From another machine it wants HTTPS, or `ADMIN_ALLOW_HTTP=true` on a private network (see [the settings panel](../docs/settings-panel.md)).
-
----
+It's the headless build: no desktop libraries and no tray icon. You configure it with the environment file, and talk to it through your agent, the CLI and the [settings panel](#the-settings-panel) in a browser.
 
 ## Step 2: Configure it
 
@@ -41,6 +35,8 @@ Open the environment file:
 ```bash
 sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
+
+That's the file itself, owned by the `omnimem` user. `/etc/omnimem/omnimem.env` is a link to it.
 
 By default OmniMem only listens on `127.0.0.1`, which is no good if your laptop is the thing connecting. To use it from other machines on your network, listen on everything and set an access token:
 
@@ -67,8 +63,6 @@ Without it OmniMem still works: RSS summaries fall back to truncation and the Cl
 
 Every other setting is in the [configuration reference](../docs/configuration.md).
 
----
-
 ## Step 3: Start it
 
 ```bash
@@ -81,9 +75,13 @@ The first start downloads the embedding model into `/var/lib/omnimem`, which tak
 journalctl -u omnimem -f
 ```
 
-You're looking for the line saying the MCP server is listening on `/mcp`. Press `Ctrl+C` to stop following the log; OmniMem keeps running, and comes back after a reboot.
+You're looking for the line saying the MCP server is listening on `/mcp`:
 
----
+```text
+… INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=… auth="bearer" scheme="http"
+```
+
+Press `Ctrl+C` to stop following the log. OmniMem keeps running, and comes back after a reboot.
 
 ## Step 4: Check it's running
 
@@ -93,9 +91,7 @@ curl http://localhost:8765/healthz
 
 That should answer `{"status": "ok"}`. From another machine, swap `localhost` for the Pi's address (`hostname -I` on the Pi tells you).
 
----
-
-## Step 5: Connect your agent
+## Connect your AI client
 
 On the machine where you run Claude Code:
 
@@ -119,9 +115,15 @@ Allow the OmniMem tools without a prompt each time, in `~/.claude/settings.json`
 
 The [connection guides](README.md) cover the other agents.
 
----
+## The settings panel
 
-## Step 6: RSS feeds (optional)
+The panel is at `/admin` on the same port. To sign in, run `omnimem admin-link` on the Pi for a sign-in link, or set `OAUTH_ADMIN_USER` and `OAUTH_ADMIN_PASSWORD`. From another machine it wants HTTPS, or `ADMIN_ALLOW_HTTP=true` on a private network (see [the settings panel](../docs/settings-panel.md)).
+
+![The settings panel's Dashboard, with memory counts and status lights for the store, the model and enrichment](../docs/images/guides/panel-dashboard.webp)
+
+*The Dashboard: memory counts, and the Store, Model and Enrichment status lights.*
+
+## RSS feeds (optional)
 
 The reading list is `/var/lib/omnimem/feeds.yml`:
 
@@ -147,11 +149,7 @@ sudo -u omnimem omnimem --db /var/lib/omnimem/omnimem.db rss --dry-run
 
 See [RSS and knowledge](../docs/rss-knowledge.md) for licences, digests and skill influence.
 
----
-
-## Keeping it running
-
-### Updating
+## Updating
 
 Download the new `.deb` and install it over the top:
 
@@ -162,7 +160,7 @@ sudo systemctl restart omnimem
 
 The database migrates itself when OmniMem starts.
 
-### Backups
+## Backups
 
 Ask your agent to call `dump_to_file`, which writes a JSON backup into `/var/lib/omnimem/backups`. Or from the CLI:
 
@@ -172,13 +170,9 @@ sudo -u omnimem omnimem --db /var/lib/omnimem/omnimem.db export /var/lib/omnimem
 
 Copy those somewhere that isn't the Pi's SD card. SD cards die, usually on the day you needed them.
 
----
-
 ## Docker instead
 
-If you already run everything on the Pi in containers, the `richarvey/omnimem` image is multi-arch and runs just as happily. See [Running OmniMem in Docker](docker.md).
-
----
+If you already run everything on the Pi in containers, the `richarvey/omnimem` image is multi-arch and runs as happily there. See [Running OmniMem in Docker](docker.md).
 
 ## Coming from 6.x
 
@@ -193,14 +187,9 @@ sudo systemctl restart omnimem
 
 The import re-embeds every memory. At roughly 8 ms each on a desktop CPU a few thousand memories take under a minute; a Pi is slower, so give it a bit longer. Then change your clients from `/sse` to `/mcp`.
 
----
+## If something isn't working
 
-## Troubleshooting
-
-**The service won't start**: `journalctl -u omnimem -e`. The most common reason is `MCP_HOST=0.0.0.0` without `MCP_AUTH_TOKEN`, which OmniMem refuses on purpose; the log says so.
-
-**The first start takes ages**: it's downloading the embedding model. On a slow connection, go and make a cup of tea.
-
-**Can't connect from another machine**: check `MCP_HOST=0.0.0.0` is set, the service was restarted, and your client is sending the token. `curl http://<pi-ip>:8765/healthz` from the other machine tells you whether the network part works.
-
-**Clients get 401**: the token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.
+- **The service won't start.** `journalctl -u omnimem -e`. The most common reason is `MCP_HOST=0.0.0.0` without `MCP_AUTH_TOKEN`, which OmniMem refuses on purpose. The log says so.
+- **The first start takes ages.** It's downloading the embedding model. On a slow connection, go and make a cup of tea.
+- **Can't connect from another machine.** Check `MCP_HOST=0.0.0.0` is set, the service was restarted, and your client is sending the token. `curl http://<pi-ip>:8765/healthz` from the other machine tells you whether the network part works.
+- **Clients get 401.** The token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.

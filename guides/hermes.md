@@ -46,12 +46,14 @@ omnimem install-hooks --hermes
 It tells you what it did:
 
 ```
-/home/you/.hermes/config.yaml
+/home/alex/.hermes/config.yaml
   added        pre_tool_call       /usr/bin/omnimem hook pre-tool-use --agent hermes
   added        pre_llm_call        /usr/bin/omnimem hook session-start --agent hermes
   added        on_session_finalize /usr/bin/omnimem hook session-end --agent hermes
-  added        memory provider     /home/you/.hermes/plugins/omnimem
+  added        memory provider     /home/alex/.hermes/plugins/omnimem
 ```
+
+Each hook runs OmniMem by its full path, wherever yours is installed, since Hermes can't count on your shell's PATH.
 
 Add `--dry-run` first if you'd like to see that without anything being written.
 
@@ -128,6 +130,10 @@ Daydream is how OmniMem learns from the sessions you actually had. It never runs
 Set `DAYDREAM=hooks` (the Configuration page in OmniMem's settings panel, or `omnimem.env`). From then on, when a Hermes session finishes, the `on_session_finalize` hook tells OmniMem, which reads the session from Hermes's `state.db`, takes the secrets out, and looks for the patterns worth keeping: something that failed and what fixed it, a correction you made, an approach that was dropped. What it finds shows up in the settings panel as suggestions waiting for you. Accept the ones that are right and reject the rest.
 
 OmniMem opens Hermes's database read-only and writes nothing to it or beside it.
+
+![The Session logs page, listing each client, where its sessions are kept and a Read now button](../docs/images/guides/panel-session-logs.webp)
+
+*The **Session logs** page of the settings panel. Hermes Agent has a row of its own further down, and **Daydream now** reads every client at once.*
 
 You can also read past sessions whenever you like, without the hook: **Daydream now** in the settings panel, or `omnimem logs` from a terminal.
 

@@ -1,10 +1,10 @@
 # Connecting OmniMem to Cursor
 
-Cursor is the AI code editor built on VS Code. It supports Streamable HTTP MCP servers, so it connects straight to OmniMem's `/mcp` endpoint.
+Cursor is the AI code editor built on VS Code. It supports Streamable HTTP MCP servers, so it connects straight to OmniMem's `/mcp` endpoint and its agent gets your memory in every project.
 
-## Quick setup
+## The quick way
 
-Create or edit `~/.cursor/mcp.json` for global access:
+Create or edit `~/.cursor/mcp.json`:
 
 ```json
 {
@@ -16,7 +16,48 @@ Create or edit `~/.cursor/mcp.json` for global access:
 }
 ```
 
-Using the desktop app? **Copy MCP URL** in the tray or menu bar menu gives you the address.
+Restart Cursor, switch the chat panel to **Agent mode**, and ask it to call the OmniMem health tool. The rest of this page is the detail.
+
+## What you get
+
+| | What it does | How |
+|---|---|---|
+| Memory | OmniMem's tools in Cursor's agent | The MCP connection in `mcp.json` |
+| Daydream | Learns from your Cursor sessions, and suggests what it found for you to accept | A `stop` hook, or `omnimem logs import --client cursor` |
+
+## Step by step
+
+### 1. Add OmniMem to `mcp.json`
+
+Put the entry above in `~/.cursor/mcp.json`, which covers every project. Using the desktop app? **Copy MCP URL** in the tray or menu bar menu gives you the address.
+
+### 2. Restart Cursor and check it's listed
+
+1. Restart Cursor or reload the window
+2. Open **Settings** (Cmd/Ctrl + ,) and search for **MCP**
+3. Check `omnimem` is listed and enabled
+
+### 3. Switch to Agent mode
+
+MCP tools only show up in Cursor's **Agent mode**, not plain chat. Switch the chat panel to Agent mode.
+
+Cursor asks before each MCP tool call by default. There's a separate setting to auto-run MCP tools if the prompts drive you round the bend.
+
+### 4. Check it works
+
+In Agent chat, ask:
+
+> Can you call the OmniMem health tool?
+
+You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.
+
+From there, ask for what you want:
+
+- "Call the OmniMem briefing tool for this project"
+- "Remember that we decided to use SQLite for the store"
+- "Check whether we've tried this approach before"
+
+## An access token
 
 If OmniMem has an access token set (`MCP_AUTH_TOKEN`, or **Access token** on the Configuration page), send it as a header:
 
@@ -50,9 +91,7 @@ Or keep the token out of the file with environment variable interpolation:
 
 Cursor uses `${env:VAR_NAME}`, not `${VAR_NAME}`.
 
-Coming from 6.x, just change `/sse` to `/mcp`.
-
-## Global vs project config
+## Global or project config
 
 | File | Scope | Use when |
 |------|-------|----------|
@@ -61,24 +100,9 @@ Coming from 6.x, just change `/sse` to `/mcp`.
 
 Project config wins when the same server name is in both. Some Cursor versions have had a bug where the global file is silently ignored, so if the tools don't appear, try the project file.
 
-## Enabling MCP tools
+## OmniMem on another machine
 
-MCP tools only show up in Cursor's **Agent mode**, not plain chat. After adding the config:
-
-1. Restart Cursor or reload the window
-2. Open **Settings** (Cmd/Ctrl + ,) and search for **MCP**
-3. Check `omnimem` is listed and enabled
-4. Switch the chat panel to Agent mode
-
-Cursor asks before each MCP tool call by default. There's a separate setting to auto-run MCP tools if the prompts drive you round the bend.
-
-## Using OmniMem in Cursor
-
-Once it's connected, just ask:
-
-- "Call the OmniMem briefing tool for this project"
-- "Remember that we decided to use SQLite for the store"
-- "Check whether we've tried this approach before"
+See [remote access](../docs/remote-access.md).
 
 ## Session logs
 
@@ -89,13 +113,28 @@ omnimem install-hooks --cursor             # ~/.cursor/hooks.json, for every pro
 omnimem install-hooks --cursor --project   # .cursor/hooks.json here, for this one
 ```
 
-That adds one `stop` hook and leaves any others in the file alone. It hands the session's transcript to OmniMem only when you've set `DAYDREAM=hooks`, and only when Cursor's own transcripts are switched on. Every log goes through the scrub gate before anything is stored.
+That adds one `stop` hook and leaves any others in the file alone. With `--dry-run` it shows you first, and writes nothing:
+
+```
+$ omnimem install-hooks --cursor --dry-run
+/home/alex/.cursor/hooks.json
+  would add    stop          /usr/bin/omnimem hook session-end --agent cursor
+Nothing written (--dry-run).
+```
+
+The hook hands the session's transcript to OmniMem only when you've set `DAYDREAM=hooks`, and only when Cursor's own transcripts are switched on. Every log goes through the scrub gate before anything is stored.
 
 Without the hook, read them when you like: `omnimem logs import --client cursor` reads the transcripts under `~/.cursor/projects`.
 
+![The Session logs page of OmniMem's settings panel, with a row for each client and a Read now button beside those with files to read](../docs/images/guides/panel-session-logs.webp)
+
+*The Session logs page. The Cursor row says where its transcripts are, with **Read now** beside it.*
+
+Two things to know about the transcripts. Cursor's transcript holds what the agent was asked to run but not what came back, so without the store described below OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
+
 ### Cursor's own chat store, if you want what the transcripts leave out
 
-Cursor's transcript holds what the agent was asked to run but not what came back. What came back (a command's output, its exit code, whether it failed) is in Cursor's own store, `state.vscdb` in its `User/globalStorage` folder. OmniMem leaves that file alone unless you ask:
+What came back from a command (its output, its exit code, whether it failed) is in Cursor's own store, `state.vscdb` in its `User/globalStorage` folder. OmniMem leaves that file alone unless you ask:
 
 ```bash
 DAYDREAM_CURSOR_STORE=on
@@ -112,25 +151,16 @@ Why it is off by default, and what OmniMem does about each reason:
 
 The Flatpak can't see this file, on purpose: it holds Cursor's sign-in. To use it there, grant it yourself with `flatpak override --user --filesystem=xdg-config/Cursor/User/globalStorage:ro com.squarecows.OmniMem`.
 
-Two things to know about the transcripts. Cursor's transcript holds what the agent was asked to run but not what came back, so without the store OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
+## Coming from 6.x
 
-## Known quirks
+Change `/sse` to `/mcp` in the URL.
 
-- **The tool limit**: Cursor has capped how many MCP tools it sends to the model (40 across all servers in the versions I've used). OmniMem has 48, so some won't reach the model even on its own. Switch off the ones you don't use in Cursor's MCP settings and keep `briefing`, `recall`, `remember`, `record_experience`, `log_abandoned` and `warn_if_abandoned`.
-- **Agent mode only**: no MCP tools in standard chat.
-- **"No tools available"** while the server shows as connected: restart Cursor.
-- **Remote-SSH**: MCP doesn't behave well over Remote-SSH, because the server config lives on one side and your files on the other.
-- **CLI mode**: `cursor-agent` has had MCP transport bugs. The GUI agent is more reliable.
+## If something isn't working
 
-## Verifying the connection
-
-In Agent chat, ask:
-
-> Can you call the OmniMem health tool?
-
-You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.
-
-## Notes
-
-- If OmniMem isn't answering, `curl http://127.0.0.1:8765/healthz` should return `{"status": "ok"}`. The desktop app's tray status line tells you the same thing
-- For a server on another machine, see [remote access](../docs/remote-access.md)
+- **Some of OmniMem's tools never reach the model.** Cursor has capped how many MCP tools it sends to the model (40 across all servers in the versions I've used). OmniMem has 50, so some won't reach the model even on its own. Switch off the ones you don't use in Cursor's MCP settings and keep `briefing`, `recall`, `remember`, `record_experience`, `log_abandoned` and `warn_if_abandoned`.
+- **No tools in chat.** MCP tools are in Agent mode only, not standard chat.
+- **"No tools available" while the server shows as connected.** Restart Cursor.
+- **The tools don't appear at all.** Try the project file, `.cursor/mcp.json`, in case your Cursor is one that ignores the global one.
+- **OmniMem isn't answering.** `curl http://127.0.0.1:8765/healthz` should return `{"status": "ok"}`. The desktop app's tray status line tells you the same thing.
+- **You're on Remote-SSH.** MCP doesn't behave well over Remote-SSH, because the server config lives on one side and your files on the other.
+- **You're using the CLI.** `cursor-agent` has had MCP transport bugs. The GUI agent is more reliable.

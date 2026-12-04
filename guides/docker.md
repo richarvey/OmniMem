@@ -2,9 +2,13 @@
 
 OmniMem 7 is one binary, so the Docker setup is one container. No Valkey, no web UI container, no RSS worker, no Compose file with four services and a health check dance. One image, one volume, one port.
 
-The image is `richarvey/omnimem`, built for amd64 and arm64, and it runs `omnimem serve`: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at `/admin` on the same port. To sign in, run `docker exec <container> omnimem admin-link` and open the link it prints within five minutes, or set `OAUTH_ADMIN_USER` and `OAUTH_ADMIN_PASSWORD`. The panel only opens over HTTPS or from the same machine, and a published container port arrives from Docker's bridge, so for `http://localhost:8765/admin` straight to the container set `ADMIN_ALLOW_HTTP=true` and publish the port to localhost only (`-p 127.0.0.1:8765:8765`). The Configuration page can't change the image's settings file, so settings stay in the environment. `ADMIN_PANEL=false` turns the panel off.
+The image is `richarvey/omnimem`, built for amd64 and arm64, and it runs `omnimem serve`: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at `/admin` on the same port. At the end of the quick start you'll have it running with an access token, its data on a volume, and an address to give your AI client.
 
-Inside, it's the same `.deb` the Linux server packages ship, installed on Debian 13. Every v7 tag publishes `richarvey/omnimem:<version>`; `latest` is the newest release and never moves for a `-dev` tag, so pin a version (`7.0.12`) when you want upgrades to be your decision. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.
+## Before you start
+
+- A machine with Docker, amd64 or arm64
+- `openssl` to generate the access token
+- An Anthropic API key if you want the Claude-powered extras (optional)
 
 ## Quick start
 
@@ -17,17 +21,8 @@ docker run -d --name omnimem \
   -e HF_HOME=/data/hf-cache \
   -e MCP_HOST=0.0.0.0 \
   -e MCP_AUTH_TOKEN="$(openssl rand -hex 32)" \
-  richarvey/omnimem:7.0.12
+  richarvey/omnimem:7.2.0
 ```
-
-A few things are going on there:
-
-- **`/data`** holds everything that matters: the SQLite database, `feeds.yml`, and the `backups` folder, which all live beside the database.
-- **`HF_HOME=/data/hf-cache`** keeps the embedding model on the volume. The first start downloads it from Hugging Face; after that it's read from the cache and nothing touches the network.
-- **`MCP_HOST=0.0.0.0`** is needed inside a container, because the port has to be reachable from outside it. OmniMem refuses to listen beyond localhost without authentication, which is why the token is there. Take it out and the container exits with an error telling you so.
-- The image already sets `OMNIMEM_DB`, `HF_HOME` and `MCP_HOST` to those values, so they're spelt out here only so you can see them. The token is the one thing it can't choose for you.
-- It runs as uid 1000, like the 6.x images. A named volume sorts out ownership itself; if you bind mount a folder instead, `chown 1000:1000` it first.
-- **`-p 127.0.0.1:8765:8765`** publishes the port on the host's loopback only. Drop the `127.0.0.1:` part if other machines should reach it directly.
 
 Grab the token you generated, you'll need it for your clients:
 
@@ -43,6 +38,21 @@ curl http://127.0.0.1:8765/healthz
 
 That should answer `{"status": "ok"}`, no token needed. The image checks the same thing itself, so `docker ps` shows the container as healthy once the model has loaded, and Compose can wait on `condition: service_healthy`.
 
+`docker logs omnimem` shows it starting. The line to look for:
+
+```text
+… INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=… auth="bearer" scheme="http"
+```
+
+### What the options do
+
+- **`/data`** holds everything that matters: the SQLite database, `feeds.yml`, and the `backups` folder, which all live beside the database.
+- **`HF_HOME=/data/hf-cache`** keeps the embedding model on the volume. The first start downloads it from Hugging Face; after that it's read from the cache and nothing touches the network.
+- **`MCP_HOST=0.0.0.0`** is needed inside a container, because the port has to be reachable from outside it. OmniMem refuses to listen beyond localhost without authentication, which is why the token is there. Take it out and the container exits with an error telling you so.
+- The image already sets `OMNIMEM_DB`, `HF_HOME` and `MCP_HOST` to those values, so they're spelt out here only so you can see them. The token is the one thing it can't choose for you.
+- It runs as uid 1000, like the 6.x images. A named volume sorts out ownership itself; if you bind mount a folder instead, `chown 1000:1000` it first.
+- **`-p 127.0.0.1:8765:8765`** publishes the port on the host's loopback only. Drop the `127.0.0.1:` part if other machines should reach it directly.
+
 ## With Compose
 
 For plain HTTP, copy `packaging/docker/docker-compose.yml` from the repository:
@@ -50,7 +60,7 @@ For plain HTTP, copy `packaging/docker/docker-compose.yml` from the repository:
 ```yaml
 services:
   omnimem:
-    image: richarvey/omnimem:7.0.12
+    image: richarvey/omnimem:7.2.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:8765:8765"
@@ -73,11 +83,11 @@ MCP_AUTH_TOKEN=paste-a-long-random-token-here
 # ANTHROPIC_API_KEY=sk-ant-...   # fact extraction, query expansion, contradiction checks, RSS summaries
 ```
 
-Then `docker compose up -d`. Generate the token with `openssl rand -hex 32`.
+Generate the token with `openssl rand -hex 32`, then `docker compose up -d`.
 
 Without `ANTHROPIC_API_KEY` everything still works: RSS summaries fall back to truncation and the Claude-powered extras switch off. The [configuration reference](../docs/configuration.md) has every other setting.
 
-## Connecting your agent
+## Connect your AI client
 
 Point your client at `http://127.0.0.1:8765/mcp` and send the token as a bearer header. For Claude Code:
 
@@ -88,6 +98,25 @@ claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp \
 ```
 
 The [connection guides](README.md) cover the other agents.
+
+## The settings panel
+
+The panel is at `/admin` on the same port. To sign in, ask the container for a link:
+
+```bash
+docker exec <container> omnimem admin-link
+```
+
+```text
+http://127.0.0.1:8765/admin/sign-in?code=Jq7…
+Open it within 5 minutes; it works once.
+```
+
+Or set `OAUTH_ADMIN_USER` and `OAUTH_ADMIN_PASSWORD`, and `/admin` asks for those.
+
+The panel only opens over HTTPS or from the same machine, and a published container port arrives from Docker's bridge. So for `http://localhost:8765/admin` straight to the container, set `ADMIN_ALLOW_HTTP=true` and publish the port to localhost only (`-p 127.0.0.1:8765:8765`).
+
+The Configuration page can't change the image's settings file, so settings stay in the environment. `ADMIN_PANEL=false` turns the panel off.
 
 ## A client that starts the container itself
 
@@ -114,32 +143,37 @@ To edit it from the host, bind mount a folder instead of using a named volume, o
 
 ## HTTPS with Let's Encrypt
 
-The 7.2 development checkout can serve HTTPS and fetch its own certificate. The published `7.0.12` image above doesn't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-dev`, a **local** image. Build it from this checkout on the Linux Docker host first:
+The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-dev`, a **local** image. Build it from this checkout on the Linux Docker host first:
 
 ```bash
 scripts/linux-package.sh
 scripts/docker-image.sh
 ```
 
-Copy `packaging/docker/compose.acme.yml` beside `omnimem.env`. Keep the same Compose project name and working directory when upgrading, so the named data volume stays attached. Back up a pre-7.2 database first: older binaries can't open the migrated database.
+Then:
 
-Point a DNS name at the machine, open port 443 to the internet, and put the name and contact address in `.env` beside the Compose file:
+1. Copy `packaging/docker/compose.acme.yml` beside `omnimem.env`. Keep the same Compose project name and working directory when upgrading, so the named data volume stays attached. Back up a pre-7.2 database first: older binaries can't open the migrated database.
+2. Point a DNS name at the machine and open port 443 to the internet.
+3. Put the name and contact address in `.env` beside the Compose file:
 
-```bash
-DOMAIN=omnimem.example.com
-EMAIL=you@example.com
-```
+   ```bash
+   DOMAIN=omnimem.example.com
+   EMAIL=you@example.com
+   ```
 
-Compose uses `DOMAIN` for `MCP_ACME_DOMAIN`; `omnimem.env` still holds the server settings, including the token. To start it and wait for the first certificate:
+   Compose uses `DOMAIN` for `MCP_ACME_DOMAIN`; `omnimem.env` still holds the server settings, including the token.
+4. Start it and wait for the first certificate:
 
-```bash
-docker compose -f compose.acme.yml up -d --wait
-curl https://omnimem.example.com/healthz
-```
+   ```bash
+   docker compose -f compose.acme.yml up -d --wait
+   curl https://omnimem.example.com/healthz
+   ```
 
 Let's Encrypt checks the name by connecting to it on port 443, at first and at every renewal, so the port stays open. The certificate, its key and the Let's Encrypt account live in `/data/acme` on the volume, so recreating the container asks for nothing. OmniMem renews the certificate 60 days into its 90 and serves the new one without a restart. Setting `MCP_ACME_DOMAIN` agrees to Let's Encrypt's terms on your behalf.
 
-Add `MCP_ACME_DIRECTORY=staging` to `omnimem.env` while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though clients don't normally trust them. The image's `omnimem healthcheck` reads the same settings file and environment as `serve` and requires an HTTPS 200 with `status: ok` from `/healthz`. It doesn't verify the public name or issuer on this local connection; `curl` above checks those too. If the certificate can't be fetched, `docker compose -f compose.acme.yml logs omnimem` says why. [HTTPS without a proxy](../docs/reverse-proxy.md#https-without-a-proxy) has the rest.
+Add `MCP_ACME_DIRECTORY=staging` to `omnimem.env` while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though clients don't normally trust them.
+
+The image's `omnimem healthcheck` reads the same settings file and environment as `serve` and requires an HTTPS 200 with `status: ok` from `/healthz`. It doesn't verify the public name or issuer on this local connection; `curl` above checks those too. If the certificate can't be fetched, `docker compose -f compose.acme.yml logs omnimem` says why. [HTTPS without a proxy](../docs/reverse-proxy.md#https-without-a-proxy) has the rest.
 
 ### With a certbot container instead
 
@@ -171,14 +205,16 @@ OAUTH_ADMIN_USER=admin
 OAUTH_ADMIN_PASSWORD=a-strong-password-here
 ```
 
-OmniMem only serves `/mcp`, the OAuth routes and `/healthz`, so the whole thing proxies to port 8765. See [remote access](../docs/remote-access.md) and [claude.ai](claude-ai.md).
+OmniMem serves `/mcp`, the OAuth routes, `/healthz` and the settings panel at `/admin`, all on one port, so the whole thing proxies to port 8765. See [remote access](../docs/remote-access.md) and [claude.ai](claude-ai.md).
 
 ## Pinning versions
 
-Pin a release tag rather than `latest`:
+Inside, the image is the same `.deb` the Linux server packages ship, installed on Debian 13. Every v7 tag publishes `richarvey/omnimem:<version>`. `latest` is the newest release and never moves for a `-dev` tag. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.
+
+Pin a release tag rather than `latest` when you want upgrades to be your decision:
 
 ```yaml
-image: richarvey/omnimem:7.0.12
+image: richarvey/omnimem:7.2.0
 ```
 
 Releases are listed on the [Forgejo releases page](https://code.squarecows.com/ric/omnimem/releases).
@@ -232,12 +268,9 @@ Backups don't carry vectors, so the import re-embeds every memory, at roughly 8 
 
 The old `VALKEY_*`, `WEB_*` and `MCP_TRANSPORT` settings are gone, and clients that used `/sse` need to switch to `/mcp`.
 
-## Troubleshooting
+## If something isn't working
 
-**The container exits straight away**: `docker logs omnimem`. The usual cause is `MCP_HOST=0.0.0.0` with no `MCP_AUTH_TOKEN` and no OAuth, which OmniMem refuses on purpose. The other is OAuth switched on with a setting missing; the log names it.
-
-**The first start is slow**: it's downloading the embedding model. Subsequent starts read it from `HF_HOME`.
-
-**Clients get 401**: the token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.
-
-**Clients get 421 (403 on 7.0.5 and earlier)**: the Host header isn't trusted. Connecting by the machine's IP counts too. Set `OAUTH_BASE_URL` or `MCP_PUBLIC_URL` to the public address, or add names to `MCP_ALLOWED_HOSTS`.
+- **The container exits straight away.** `docker logs omnimem`. The usual cause is `MCP_HOST=0.0.0.0` with no `MCP_AUTH_TOKEN` and no OAuth, which OmniMem refuses on purpose. The other is OAuth switched on with a setting missing; the log names it.
+- **The first start is slow.** It's downloading the embedding model. Subsequent starts read it from `HF_HOME`.
+- **Clients get 401.** The token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.
+- **Clients get 421 (403 on 7.0.5 and earlier).** The Host header isn't trusted. Connecting by the machine's IP counts too. Set `OAUTH_BASE_URL` or `MCP_PUBLIC_URL` to the public address, or add names to `MCP_ALLOWED_HOSTS`.

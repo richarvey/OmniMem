@@ -4,13 +4,25 @@ Mistral's chat (Le Chat, which Mistral's newer docs call Work) can use remote MC
 
 Like claude.ai, Mistral connects from its own servers and from its own web page, not from your laptop. OmniMem needs a public HTTPS address, OAuth switched on, and Mistral's origin allowed.
 
-## Prerequisites
+## The quick way
+
+With OmniMem already on a public HTTPS address (not a Tailscale Funnel one, which Mistral can't reach):
+
+1. Switch on OmniMem's OAuth, set `MCP_ALLOWED_ORIGINS=https://chat.mistral.ai`, and restart it
+2. At [console.mistral.ai/connectors](https://console.mistral.ai/connectors/), click **+ Add Connector**, choose **Custom MCP Connector**, and give it `https://mcp.example.com/mcp`
+3. Click **Connect** and sign in on OmniMem's login page
+
+The rest of this page takes those one at a time.
+
+## Before you start
 
 - **OmniMem 7.0.8 or later** reachable from the internet over HTTPS. Earlier 7.0 releases refused Mistral's discovery requests before it ever reached a sign-in page
 - **A Cloudflare Tunnel or your own proxy, not Tailscale Funnel.** Mistral can't reach a Funnel (`*.ts.net`) address at all: in testing, not one request arrived over Funnel, while the same server over Cloudflare connected straight away. That's on Mistral's side and nothing in OmniMem can fix it. The [Cloudflare guide](omnimem-setup-linux-cloudflare.md) gets you a suitable address
 - **A Mistral account that can add connectors.** Adding connectors, custom ones included, is for administrators. On the Free, Pro and Student plans, the account owner is the administrator
 
-## Step 1: Configure OmniMem
+## Step by step
+
+### 1. Switch on OAuth in OmniMem
 
 On a server, in `/etc/omnimem/omnimem.env` (or as environment variables for the Docker image):
 
@@ -37,16 +49,20 @@ Restart OmniMem to pick it up:
 sudo systemctl restart omnimem
 ```
 
-Then check it from outside, from any machine:
+### 2. Check it from outside
+
+From any machine:
 
 ```bash
 curl https://mcp.example.com/.well-known/oauth-authorization-server
 curl -i -X POST https://mcp.example.com/mcp
 ```
 
-The first should give JSON naming `authorization_endpoint`, `token_endpoint` and `registration_endpoint` on your address. The second should be a `401` with a `WWW-Authenticate` header. That `401` matters more than it looks: Mistral sends an unauthenticated request to `/mcp` first and only carries on if it gets `200`, `401` or `403`. Anything else, a `421` say, and it decides the URL isn't an MCP server at all.
+The first should give JSON naming `authorization_endpoint`, `token_endpoint` and `registration_endpoint` on your address. The second should be a `401` with a `WWW-Authenticate` header.
 
-## Step 2: Add the connector
+That `401` matters more than it looks: Mistral sends an unauthenticated request to `/mcp` first and only carries on if it gets `200`, `401` or `403`. Anything else, a `421` say, and it decides the URL isn't an MCP server at all.
+
+### 3. Add the connector
 
 1. Open the Connectors page, at [console.mistral.ai/connectors](https://console.mistral.ai/connectors/)
 2. Click **+ Add Connector** and switch to the **Custom MCP Connector** tab
@@ -58,22 +74,30 @@ The first should give JSON naming `authorization_endpoint`, `token_endpoint` and
 
 Mistral works out from the server which kind of sign-in it uses. For OmniMem that's OAuth 2.1 with dynamic client registration, so it registers itself as a client and sends you to OmniMem's login page.
 
-## Step 3: Sign in
+### 4. Sign in
 
 1. Enter the username and password from step 1
 2. Click **Sign in**
 3. You're sent back to Mistral with the connector connected
 
-## Step 4: Use it in a chat
+Access tokens last an hour and Mistral refreshes them itself. After 30 days (`OAUTH_REFRESH_MAX_DAYS`, at most 90) you sign in again.
 
-Mistral uses a connected connector on its own when it seems relevant. To switch it on by hand in a conversation, click **+** (or type `/`) in the chat box, pick **Tools** and turn on your OmniMem connector. Then just ask, for instance "what do you remember about this project?", and it'll call `recall` or `briefing`.
+### 5. Check it works in a chat
+
+Mistral uses a connected connector on its own when it seems relevant. To switch it on by hand in a conversation, click **+** (or type `/`) in the chat box, pick **Tools** and turn on your OmniMem connector. Then ask:
+
+> What do you remember about this project?
+
+It'll call `recall` or `briefing`.
+
+## Using it day to day
+
+Claude Code is set up to call `briefing` at the start of every session. Don't count on Mistral doing the same unless you ask. A line in your request ("check OmniMem first") goes a long way.
 
 Mistral asks before it calls a tool. To stop it asking for the read-only ones, open **Connectors → My Connectors**, click the OmniMem card, go to the **Functions** tab and turn on **Always allow** for those:
 
 - **Safe to always allow**: `recall`, `recall_index`, `recall_detail`, `briefing`, `get_project_context`, `list_projects`, `warn_if_abandoned`, `find_skills`, `get_skill`, `explain_memory`, `health`, `version`
 - **Leave on approval**: anything that writes or deletes, such as `remember`, `forget`, `archive`, `deprioritise`, `restore_from_file` and `delete_project`
-
-Claude Code is set up to call `briefing` at the start of every session. Don't count on Mistral doing the same unless you ask. A line in your request ("check OmniMem first") goes a long way.
 
 ## Session logs
 
@@ -85,6 +109,10 @@ client "le-chat" and the turns of this session in order: what I asked, what
 you did, each tool you used with its input and whether it worked. Keep
 remembering decisions with remember() as you go; this is as well, not instead.
 ```
+
+![The Session logs page in OmniMem's settings panel, where clients with no files to read have a What to tell the agent box](../docs/images/guides/panel-session-logs.webp)
+
+*On the **Session logs** page, a client with no files to read has the lines to give its agent under **What to tell the agent**.*
 
 OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
 
@@ -110,13 +138,11 @@ It's the standard OAuth 2.1 authorisation code flow with PKCE, the same as claud
 5. `/authorize` and OmniMem's login page in your browser, then `POST /token` for the access and refresh tokens
 6. MCP requests to `/mcp` with the access token
 
-In OmniMem's log the requests show up with the user agent `MistralAI-MCPClient/1.0`, plus an httpx one for some of the OAuth steps. OmniMem logs every OAuth request, so `journalctl -u omnimem -f` while you connect shows how far Mistral got.
+In OmniMem's log the requests show up with the user agent `MistralAI-MCPClient/1.0`, plus an httpx one for some of the OAuth steps.
 
-Access tokens last an hour and Mistral refreshes them itself. After 30 days (`OAUTH_REFRESH_MAX_DAYS`, at most 90) you sign in again.
+## If something isn't working
 
-## Troubleshooting
-
-The quickest diagnosis is to watch the log while you click **Connect**:
+The quickest diagnosis is to watch the log while you click **Connect**. OmniMem logs every OAuth request, so it shows how far Mistral got:
 
 ```bash
 journalctl -u omnimem -f
@@ -124,12 +150,10 @@ journalctl -u omnimem -f
 
 If nothing at all turns up, the problem is between Mistral and your server (the tunnel, DNS, or a Tailscale Funnel address), and no OmniMem setting will fix it.
 
-| Problem | Fix |
-|---------|----------|
-| No requests reach OmniMem at all | Mistral can't reach the address. On a `ts.net` Funnel address it never will: use a Cloudflare Tunnel or your own proxy |
-| Mistral says the server isn't a valid MCP server | Its first request to `/mcp` got something other than `200`, `401` or `403`. Usually a `421 Misdirected Request`, so `OAUTH_BASE_URL` doesn't match the hostname. Check the URL ends in `/mcp` too |
-| It fails while detecting the authentication method | `OAUTH_BASE_URL` is set but wrong, a `.co` for a `.com` say, so the address in the `WWW-Authenticate` header goes nowhere. Compare it with the address you typed into Mistral |
-| `403 Forbidden Origin` in the log | Add `https://chat.mistral.ai` to `MCP_ALLOWED_ORIGINS` and restart. The log line says the origin isn't allowed |
-| Cloudflare answers with a challenge page instead of JSON | A Cloudflare bot or WAF setting is catching Mistral's servers. See [the Cloudflare guide](omnimem-setup-linux-cloudflare.md#cloudflare-settings-that-get-in-the-way) |
-| "Invalid or expired session" on the login page | The sign-in took longer than five minutes. Click **Connect** again |
-| "Too many failed attempts" on the login page | The rate limit tripped. Wait out the window (15 minutes by default) |
+- **No requests reach OmniMem at all.** Mistral can't reach the address. On a `ts.net` Funnel address it never will: use a Cloudflare Tunnel or your own proxy.
+- **Mistral says the server isn't a valid MCP server.** Its first request to `/mcp` got something other than `200`, `401` or `403`. Usually a `421 Misdirected Request`, so `OAUTH_BASE_URL` doesn't match the hostname. Check the URL ends in `/mcp` too.
+- **It fails while detecting the authentication method.** `OAUTH_BASE_URL` is set but wrong, a `.co` for a `.com` say, so the address in the `WWW-Authenticate` header goes nowhere. Compare it with the address you typed into Mistral.
+- **`403 Forbidden Origin` in the log.** Add `https://chat.mistral.ai` to `MCP_ALLOWED_ORIGINS` and restart. The log line says the origin isn't allowed.
+- **Cloudflare answers with a challenge page instead of JSON.** A Cloudflare bot or WAF setting is catching Mistral's servers. See [the Cloudflare guide](omnimem-setup-linux-cloudflare.md#cloudflare-settings-that-get-in-the-way).
+- **"Invalid or expired session" on the login page.** The sign-in took longer than five minutes. Click **Connect** again.
+- **"Too many failed attempts" on the login page.** The rate limit tripped. Wait out the window (15 minutes by default).

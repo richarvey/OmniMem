@@ -1,18 +1,17 @@
 # Setting Up OmniMem on AWS (Linux)
 
-This guide puts OmniMem on an EC2 instance. Nearly all of it applies to any Linux server, so if you're on bare metal, another cloud or a VPS, skip the AWS-specific bits and carry on.
+At the end of this guide OmniMem runs as a systemd service on an EC2 instance, answers on `https://omnimem.yourdomain.com/mcp` through Caddy with an access token in front of it, and backs itself up every night. Nearly all of it applies to any Linux server, so if you're on bare metal, another cloud or a VPS, skip the AWS-specific bits and carry on.
 
 OmniMem 7 is one binary and one SQLite file, which makes this a lot less work than it used to be. No Docker, no Valkey, no working out how much RAM four containers want.
 
----
+## Before you start
 
-## What you need
+You need:
 
 - An AWS account with EC2 access
 - To be comfortable with SSH and a terminal
+- A domain you can point at the instance, for example `omnimem.yourdomain.com`, for HTTPS in step 5
 - An Anthropic API key if you want the Claude-powered extras (optional)
-
----
 
 ## Step 1: Launch an EC2 instance
 
@@ -30,29 +29,27 @@ OmniMem's appetite is mostly the embedding model, a few hundred MB of RAM. A sma
 
 ### AMI
 
-If your account has the **prebuilt OmniMem AMI**, the service is already installed. Allow SSH from your IP and leave port 8765 closed. Sign in as `admin` with the launch key and run `sudo omnimem-info`: it prints a tunnel command for your own machine and a loopback MCP address. Leave the tunnel open while the client runs. For a direct HTTPS connection, point a DNS name at the instance, allow port 443 from anywhere, then run `sudo omnimem-https your.example.com` and `sudo omnimem-info` again. Upgrading an older instance keeps its configured bind address; you can close inbound port 8765 and use the tunnel there too.
+**Ubuntu 24.04 LTS** or **Debian 13**. Pick the arm64 AMI for Graviton. OmniMem needs glibc 2.38 or newer, which rules out Debian 12, Ubuntu 22.04 and Amazon Linux 2023.
 
-**Ubuntu 24.04 LTS** or **Debian 12**. Pick the arm64 AMI for Graviton. (Amazon Linux works too, with the `.rpm`.)
+If your account has the prebuilt OmniMem AMI, see [the prebuilt OmniMem AMI](#the-prebuilt-omnimem-ami) below instead: the service is already installed on it.
 
 ### Storage
 
-The default 8 GB root volume is enough. OmniMem's binary, model and database fit in well under a gigabyte; make it 16 GB gp3 if you want headroom for backups.
+The default 8 GB root volume is enough. OmniMem's binary, model and database fit in well under a gigabyte. Make it 16 GB gp3 if you want headroom for backups.
 
 ### Security group
 
 | Port | Source | Purpose |
 |------|--------|---------|
 | 22 | Your IP | SSH |
-| 443 | `0.0.0.0/0` | HTTPS through Caddy (step 6) |
-| 80 | `0.0.0.0/0` | Let's Encrypt certificate checks (step 6) |
+| 443 | `0.0.0.0/0` | HTTPS through Caddy (step 5) |
+| 80 | `0.0.0.0/0` | Let's Encrypt certificate checks (step 5) |
 
 Keep port 8765 closed to the world. OmniMem will listen on localhost and Caddy will forward to it. If you'd rather skip TLS and reach it only from a VPN, open 8765 to your VPN range instead, and never to `0.0.0.0/0`.
 
 ### Key pair and launch
 
 Create or pick an SSH key pair, launch, and note the public IP or DNS name.
-
----
 
 ## Step 2: Install OmniMem
 
@@ -68,7 +65,7 @@ Download the package for your architecture from the [releases page](https://code
 sudo apt install ./omnimem_<version>_arm64.deb
 ```
 
-On Amazon Linux use the `.rpm` (`omnimem-<version>.aarch64.rpm`, or `x86_64` on Intel):
+On Fedora 39 or later use the `.rpm` (`omnimem-<version>.aarch64.rpm`, or `x86_64` on Intel):
 
 ```bash
 sudo dnf install ./omnimem-<version>.aarch64.rpm
@@ -77,22 +74,24 @@ sudo dnf install ./omnimem-<version>.aarch64.rpm
 You now have:
 
 - a systemd service, `omnimem.service`, running `omnimem serve` as the `omnimem` system user
-- configuration in `/etc/omnimem/omnimem.env`
+- configuration in `/etc/omnimem/omnimem.env`, which is a link to the service's own file, `/var/lib/omnimem/settings/omnimem.env`
 - the database, `feeds.yml`, backups and the model cache in `/var/lib/omnimem`
 
----
-
 ## Step 3: Configure it
+
+Generate an access token:
+
+```bash
+openssl rand -hex 32
+```
+
+Open the settings file:
 
 ```bash
 sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env
 ```
 
-Generate an access token and add it:
-
-```bash
-openssl rand -hex 32
-```
+Add the token, and your Anthropic key if you have one:
 
 ```bash
 MCP_AUTH_TOKEN=paste-the-token-here
@@ -105,30 +104,38 @@ If you do change `MCP_HOST` to `0.0.0.0` (the VPN route), OmniMem won't start wi
 
 The [configuration reference](../docs/configuration.md) has everything else.
 
----
-
 ## Step 4: Start it
 
+The package started OmniMem when you installed it, with none of the settings above. Restart it so it reads them:
+
 ```bash
-sudo systemctl enable --now omnimem
+sudo systemctl restart omnimem
 journalctl -u omnimem -f
 ```
 
-The first start downloads the embedding model. When the log says the MCP server is listening on `/mcp`, you're in business. Check it:
+The first start downloads the embedding model, about 90 MB. You're in business when the log says the MCP server is listening on `/mcp`:
+
+```
+… INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=127.0.0.1:8765 auth="bearer" scheme="http"
+```
+
+Check it:
 
 ```bash
 curl http://127.0.0.1:8765/healthz
 ```
 
-That should answer `{"status": "ok"}`.
+You should see:
 
----
+```
+{"status": "ok"}
+```
 
 ## Step 5: HTTPS with Caddy
 
 Plain HTTP is fine inside a private network, but for anything on the internet you want TLS. Caddy sorts out Let's Encrypt certificates on its own, which is why I reach for it every time.
 
-You'll need a domain pointing at the instance, for example `omnimem.yourdomain.com`, and ports 80 and 443 open (step 1).
+Point your domain (`omnimem.yourdomain.com` here) at the instance, and check ports 80 and 443 are open (step 1).
 
 ### Install Caddy
 
@@ -142,7 +149,7 @@ sudo apt install caddy
 
 ### Configure Caddy
 
-`/etc/caddy/Caddyfile`:
+Put this in `/etc/caddy/Caddyfile`:
 
 ```
 omnimem.yourdomain.com {
@@ -150,9 +157,11 @@ omnimem.yourdomain.com {
 }
 ```
 
-That's the whole thing. OmniMem serves `/mcp`, the OAuth routes and `/healthz` on the one port, and there's no web UI to route separately any more.
+That's the whole thing. OmniMem serves `/mcp`, the OAuth routes and `/healthz` on the one port, and the settings panel at `/admin` on the same one, so there's nothing to route separately.
 
-Tell OmniMem its public address, so it trusts that hostname, in `/etc/omnimem/omnimem.env`:
+### Tell OmniMem its public address
+
+OmniMem only answers to hostnames it trusts. Add yours to `/etc/omnimem/omnimem.env`:
 
 ```bash
 MCP_PUBLIC_URL=https://omnimem.yourdomain.com
@@ -164,22 +173,19 @@ Then restart both:
 sudo systemctl restart omnimem caddy
 ```
 
-### Want claude.ai too?
+### Check it from outside
 
-claude.ai connects with OAuth rather than a token. Add these to the environment file and restart OmniMem:
+From your own machine, not the instance:
 
 ```bash
-OAUTH_ENABLED=true
-OAUTH_BASE_URL=https://omnimem.yourdomain.com
-OAUTH_ADMIN_USER=admin
-OAUTH_ADMIN_PASSWORD=a-strong-password-here
+curl https://omnimem.yourdomain.com/healthz
 ```
 
-Then follow [the claude.ai guide](claude-ai.md). Your token-based clients keep working alongside it.
+The same `{"status": "ok"}` means Caddy has its certificate and is forwarding to OmniMem.
 
----
+## Connect your AI client
 
-## Step 6: Connect your agent
+### Claude Code
 
 On the machine where you run Claude Code:
 
@@ -189,7 +195,7 @@ claude mcp add --transport http omnimem https://omnimem.yourdomain.com/mcp \
   --scope user
 ```
 
-Allow the OmniMem tools without a prompt each time, in `~/.claude/settings.json`:
+So you aren't asked on every call, allow the OmniMem tools in `~/.claude/settings.json`:
 
 ```json
 {
@@ -203,9 +209,22 @@ Allow the OmniMem tools without a prompt each time, in `~/.claude/settings.json`
 
 The [connection guides](README.md) cover the other agents.
 
----
+### claude.ai
 
-## Step 7: RSS feeds (optional)
+claude.ai connects with OAuth rather than a token. Add these to the environment file and restart OmniMem:
+
+```bash
+OAUTH_ENABLED=true
+OAUTH_BASE_URL=https://omnimem.yourdomain.com
+OAUTH_ADMIN_USER=admin
+OAUTH_ADMIN_PASSWORD=a-strong-password-here
+```
+
+Then follow [the claude.ai guide](claude-ai.md). Your token-based clients keep working alongside it.
+
+## RSS feeds (optional)
+
+OmniMem can read feeds into its knowledge. List them in `feeds.yml`:
 
 ```bash
 sudo -u omnimem nano /var/lib/omnimem/feeds.yml
@@ -223,11 +242,9 @@ feeds:
 
 OmniMem picks up the change on its own. See [RSS and knowledge](../docs/rss-knowledge.md) for the rest of the format.
 
----
+## Backing up
 
-## Backups
-
-Everything lives in `/var/lib/omnimem`, and the database is one SQLite file. Don't copy it while OmniMem is running; take a proper backup instead.
+Everything lives in `/var/lib/omnimem`, and the database is one SQLite file. Don't copy it while OmniMem is running. Take a proper backup instead.
 
 ### Nightly backups
 
@@ -249,9 +266,7 @@ aws s3 cp /var/lib/omnimem/backups/omnimem-$(date +%Y%m%d).json s3://your-backup
 
 Give the instance an IAM role with write access to that bucket rather than putting keys on the box, and add the copy to the cron job.
 
----
-
-## Updating
+## Upgrading
 
 Download the new package and install it over the old one:
 
@@ -262,17 +277,31 @@ sudo systemctl restart omnimem
 
 The database migrates itself on start. Take a backup first anyway.
 
----
+## The prebuilt OmniMem AMI
+
+If your account has the prebuilt OmniMem AMI, the service is already installed.
+
+1. Allow SSH from your IP and leave port 8765 closed.
+2. Sign in as `admin` with the launch key.
+3. Run `sudo omnimem-info`. It prints a tunnel command for your own machine and a loopback MCP address.
+4. Leave the tunnel open while the client runs.
+
+For a direct HTTPS connection instead of the tunnel, point a DNS name at the instance and allow port 443 from anywhere. Then run:
+
+```bash
+sudo omnimem-https your.example.com
+sudo omnimem-info
+```
+
+Upgrading an older instance keeps its configured bind address. You can close inbound port 8765 and use the tunnel there too.
 
 ## Docker instead
 
 If your instances run everything in containers, use the `richarvey/omnimem` image. The security group and Caddy parts of this guide still apply. See [Running OmniMem in Docker](docker.md).
 
----
-
 ## Coming from 6.x
 
-1. On the 6.x server, call `dump_to_file` and copy the JSON file across
+1. On the 6.x server, call `dump_to_file` and copy the JSON file across.
 2. Import it on the new instance:
 
 ```bash
@@ -282,16 +311,10 @@ sudo systemctl restart omnimem
 
 The import re-embeds every memory at roughly 8 ms each. Then change your clients from `/sse` to `/mcp`, and remove the old port 8080 rule from the security group.
 
----
+## If something isn't working
 
-## Troubleshooting
-
-**The service won't start**: `journalctl -u omnimem -e`. If `MCP_HOST` is `0.0.0.0` without a token or OAuth, OmniMem refuses on purpose and says so. If OAuth is on with a setting missing, the log names it.
-
-**421 Misdirected Request through Caddy**: OmniMem doesn't trust the hostname. Set `MCP_PUBLIC_URL` (or `OAUTH_BASE_URL`) to the address clients use, and restart.
-
-**Clients get 401**: the token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.
-
-**Caddy can't get a certificate**: ports 80 and 443 must be open and the DNS record must point at the instance. `journalctl -u caddy` says what went wrong.
-
-**High latency from far away**: recall embeds your query on the server, so a server in `us-east-1` feels slower from Europe. Launch it in a region near you.
+- **The service won't start.** Run `journalctl -u omnimem -e`. If `MCP_HOST` is `0.0.0.0` without a token or OAuth, OmniMem refuses on purpose and says so. If OAuth is on with a setting missing, the log names it.
+- **421 Misdirected Request through Caddy.** OmniMem doesn't trust the hostname. Set `MCP_PUBLIC_URL` (or `OAUTH_BASE_URL`) to the address clients use, and restart OmniMem.
+- **Clients get 401.** The token after `Bearer` has to match `MCP_AUTH_TOKEN` exactly.
+- **Caddy can't get a certificate.** Ports 80 and 443 must be open and the DNS record must point at the instance. `journalctl -u caddy` says what went wrong.
+- **High latency from far away.** Recall embeds your query on the server, so a server in `us-east-1` feels slower from Europe. Launch it in a region near you.
