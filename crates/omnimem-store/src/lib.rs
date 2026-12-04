@@ -24,6 +24,7 @@ mod rss;
 mod schema;
 mod store;
 mod time;
+pub mod tool_metrics;
 mod transcripts;
 mod vectors;
 

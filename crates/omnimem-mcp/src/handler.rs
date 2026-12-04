@@ -31,9 +31,6 @@ use crate::args::{
 };
 use crate::descriptions as d;
 
-/// 6.x's `meta:tool_metrics:{tool}` counters.
-const METRICS_PREFIX: &str = "meta:tool_metrics:";
-
 fn schema<T: JsonSchema>() -> Arc<JsonObject> {
     let schema = rmcp::schemars::schema_for!(T);
     match serde_json::to_value(schema) {
@@ -988,21 +985,21 @@ fn observe(
 /// Call counts, duration and response size per tool, as the 6.x telemetry
 /// middleware kept them. Failures to record are ignored.
 fn record_metrics(engine: &Engine, tool: &str, started: Instant, response_chars: Option<usize>) {
-    let key = format!("{METRICS_PREFIX}{tool}");
+    use omnimem_store::tool_metrics as m;
     // One write per call rather than one per counter.
     let increments: Vec<(&str, i64)> = match response_chars {
         Some(chars) => vec![
-            ("call_count", 1),
-            ("total_duration_ms", started.elapsed().as_millis() as i64),
-            ("total_response_chars", chars as i64),
+            (m::CALL_COUNT, 1),
+            (m::TOTAL_DURATION_MS, started.elapsed().as_millis() as i64),
+            (m::TOTAL_RESPONSE_CHARS, chars as i64),
         ],
-        None => vec![("call_count", 1), ("error_count", 1)],
+        None => vec![(m::CALL_COUNT, 1), (m::ERROR_COUNT, 1)],
     };
     let now = omnimem_engine::pyfmt::now_str();
     let _ = engine.store().hash_incr_many(
-        &key,
+        &m::key(tool),
         &increments,
-        &omnimem_store::Fields::from([("last_called_at".to_owned(), now)]),
+        &omnimem_store::Fields::from([(m::LAST_CALLED_AT.to_owned(), now)]),
     );
 }
 

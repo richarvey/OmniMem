@@ -29,9 +29,9 @@ const TELEMETRY_PREFIXES: [&str; 5] = [
     "mem:skill:",
 ];
 const MEMORY_NAMESPACES: [&str; 4] = ["episodic", "project", "knowledge", "preference"];
-const METRICS_PREFIX: &str = "meta:tool_metrics:";
-/// No trailing colon, so a scan of the counters never includes it.
-const METRICS_RESET_KEY: &str = "meta:tool_metrics_reset";
+use omnimem_store::tool_metrics::{
+    self, CALL_COUNT, ERROR_COUNT, LAST_CALLED_AT, TOTAL_DURATION_MS, TOTAL_RESPONSE_CHARS,
+};
 const CHARS_PER_TOKEN: usize = 4;
 
 fn cold_days() -> i64 {
@@ -269,19 +269,19 @@ pub(crate) async fn telemetry_refresh(
 /// Per-tool counters, most called first.
 fn tool_metrics(engine: &Engine) -> omnimem_engine::Result<Vec<Value>> {
     let mut metrics = Vec::new();
-    for key in engine.store().scan_prefix(METRICS_PREFIX)? {
+    for key in engine.store().scan_prefix(tool_metrics::PREFIX)? {
         let Some(row) = engine.store().hash_get_all(&key)? else {
             continue;
         };
-        let calls = count(row.get("call_count"));
+        let calls = count(row.get(CALL_COUNT));
         if calls <= 0 {
             continue;
         }
-        let duration = count(row.get("total_duration_ms"));
-        let chars = count(row.get("total_response_chars")).max(0) as usize;
+        let duration = count(row.get(TOTAL_DURATION_MS));
+        let chars = count(row.get(TOTAL_RESPONSE_CHARS)).max(0) as usize;
         let avg_chars = (chars as f64 / calls as f64).round_ties_even() as usize;
         metrics.push(json!({
-            "name": key.strip_prefix(METRICS_PREFIX).unwrap_or(&key),
+            "name": key.strip_prefix(tool_metrics::PREFIX).unwrap_or(&key),
             "call_count": calls,
             "total_duration_ms": duration,
             "total_response_chars": chars,
@@ -289,8 +289,8 @@ fn tool_metrics(engine: &Engine) -> omnimem_engine::Result<Vec<Value>> {
             "avg_duration_ms": round_to(duration as f64 / calls as f64, 1),
             "avg_response_chars": avg_chars,
             "avg_response_tokens": avg_chars / CHARS_PER_TOKEN,
-            "error_count": count(row.get("error_count")),
-            "last_called_at": minutes(row.get("last_called_at")),
+            "error_count": count(row.get(ERROR_COUNT)),
+            "last_called_at": minutes(row.get(LAST_CALLED_AT)),
         }));
     }
     metrics.sort_by(|a, b| b["call_count"].as_i64().cmp(&a["call_count"].as_i64()));
@@ -361,7 +361,7 @@ fn token_data(
     };
     let metrics_since = engine
         .store()
-        .hash_get_all(METRICS_RESET_KEY)?
+        .hash_get_all(tool_metrics::RESET_KEY)?
         .filter(|row| !row.is_empty())
         .map(|row| minutes(row.get("reset_at")))
         .unwrap_or_default();
@@ -433,10 +433,10 @@ pub(crate) async fn token_overhead_reset(State(state): State<PanelState>) -> Res
         return starting(&state);
     };
     let reset = blocking(move || {
-        let keys = engine.store().scan_prefix(METRICS_PREFIX)?;
+        let keys = engine.store().scan_prefix(tool_metrics::PREFIX)?;
         engine.store().delete_many(&keys)?;
         engine.store().hash_set(
-            METRICS_RESET_KEY,
+            tool_metrics::RESET_KEY,
             &omnimem_store::Fields::from([("reset_at".to_owned(), now_str())]),
         )?;
         Ok(())

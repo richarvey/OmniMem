@@ -348,7 +348,7 @@ fn print_sources(sources: Vec<omnimem_engine::logs::LogSource>, json: bool) -> R
 
 /// The other two, on the database.
 pub(crate) fn run(db: &Path, command: LogsCommand) -> Result<()> {
-    let engine = crate::hook::open_engine(db)?;
+    let engine = crate::hook::open_engine_without_embedder(db)?;
     match command {
         LogsCommand::Daydream { .. } => unreachable!("handled with the embedding model loaded"),
         LogsCommand::Scan { .. } => unreachable!("handled before a database is looked for"),

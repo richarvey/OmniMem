@@ -1538,7 +1538,7 @@ fn audit_log(
 
 /// List the open and pending contradictions, or act on one.
 fn contradictions(db: &Path, action: Option<ContradictionAction>, json: bool) -> Result<()> {
-    let engine = hook::open_engine(db)?;
+    let engine = hook::open_engine_without_embedder(db)?;
     let say = |result: serde_json::Value| {
         if json {
             println!("{result}");

@@ -667,7 +667,12 @@ fn warnings_for(
     let Some(proposal) = proposal_for(payload) else {
         return Ok(Vec::new());
     };
-    match_dead_ends(&open_engine(db)?, &proposal, payload, project)
+    match_dead_ends(
+        &open_engine_without_embedder(db)?,
+        &proposal,
+        payload,
+        project,
+    )
 }
 
 /// What a guarded tool call proposes, or none if the call is one the hook
@@ -712,12 +717,15 @@ fn guard(engine: &Engine, payload: &Value, project: Option<&str>) -> Result<Vec<
     }
 }
 
-/// Opened lazily: the vector matrix is only read if something searches,
+/// The store with no embedder, for commands that only read and change
+/// fields: unlike `omnimem_app::open_engine` it loads no model, so anything
+/// that embeds (a search, a new memory) fails. Opened lazily: the vector
+/// matrix is only read if something searches,
 /// which the hook's own events never do, so a hook call doesn't pay for
 /// loading every vector. SQLite is in WAL mode, so reading alongside a
 /// running server is safe. Opening runs any pending migration, as every
 /// open does; one already applied by the server is a version check.
-pub(crate) fn open_engine(db: &Path) -> Result<Engine> {
+pub(crate) fn open_engine_without_embedder(db: &Path) -> Result<Engine> {
     let store = std::sync::Arc::new(Store::open_lazy(db)?);
     let config = EngineConfig::from_env(db.parent().unwrap_or(Path::new(".")).join("backups"));
     Ok(Engine::new(store, std::sync::Arc::new(NoEmbedder), config))
@@ -835,7 +843,7 @@ fn queue_session_log(
         .or_else(|| omnimem_core::env::var("OMNIMEM_PROJECT"))
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty());
-    open_engine(db)?
+    open_engine_without_embedder(db)?
         .enqueue_session_log(client, path, named.as_deref())
         .map_err(|error| anyhow!("{error}"))?;
     Ok(())
@@ -844,7 +852,7 @@ fn queue_session_log(
 /// The context a session should start with, or none when there is nothing
 /// worth saying.
 fn session_start_context(db: &Path, project: &str) -> Result<Option<String>> {
-    let briefing = open_engine(db)?
+    let briefing = open_engine_without_embedder(db)?
         // Read-only: a hook must not advance the maintenance schedule or
         // propose skill drafts, and it must not embed. See session_briefing.
         .session_briefing(Some(project), false)

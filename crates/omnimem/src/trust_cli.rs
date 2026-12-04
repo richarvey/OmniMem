@@ -58,7 +58,7 @@ fn snippet(text: &str) -> String {
 }
 
 pub(crate) fn run(db: &Path, command: TrustCommand) -> Result<()> {
-    let engine = crate::hook::open_engine(db)?;
+    let engine = crate::hook::open_engine_without_embedder(db)?;
     run_with(&engine, command)
 }
 
