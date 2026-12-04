@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -63,6 +64,9 @@ RECALL_SECONDS = 4.0
 # A write is in the background, and loads nothing the server hasn't already.
 WRITE_SECONDS = 30.0
 RECALLED = 4
+# The most turns OmniMem takes in one session log (MAX_REPORTED_TURNS);
+# a longer session sends its last ones.
+MAX_TURNS = 2000
 RECALLED_CHARS = 600
 # What daydream keeps of a tool call; more is cut before it is sent.
 INPUT_CHARS = 4000
@@ -220,9 +224,15 @@ class McpClient:
         )
         self._post({"jsonrpc": "2.0", "method": "notifications/initialized"}, timeout)
 
-    def call(self, tool: str, arguments: dict, timeout: float) -> Any:
-        """Call a tool and give back what it returned, as JSON where it is JSON."""
-        with self._lock:
+    def call(self, tool: str, arguments: dict, timeout: float, wait: Optional[float] = None) -> Any:
+        """Call a tool and give back what it returned, as JSON where it is JSON.
+
+        With `wait`, give up (McpError) rather than wait longer than that for
+        another call on this client to finish.
+        """
+        if not self._lock.acquire(timeout=-1 if wait is None else wait):
+            raise McpError("OmniMem is busy with another call")
+        try:
             for attempt in (0, 1):
                 try:
                     if self._session is None:
@@ -237,6 +247,8 @@ class McpClient:
                         self._session = None
                         continue
                     raise
+        finally:
+            self._lock.release()
         text = "\n".join(
             part.get("text", "")
             for part in result.get("content") or []
@@ -361,6 +373,9 @@ def read_config(hermes_home: str) -> dict:
 class OmniMemProvider(MemoryProvider):
     def __init__(self) -> None:
         self._client: Optional[McpClient] = None
+        # Background writes have a connection of their own, so a slow one
+        # never holds up the recall before a turn.
+        self._writer: Optional[McpClient] = None
         self._project = ""
         self._session_id = ""
         self._session_logs = False
@@ -381,6 +396,7 @@ class OmniMemProvider(MemoryProvider):
         url = str(config.get("url") or DEFAULT_URL).strip()
         token = (get_secret(TOKEN_ENV) or "").strip()
         self._client = McpClient(url, token)
+        self._writer = McpClient(url, token)
         self._session_id = session_id or ""
         self._session_logs = str(config.get("session_logs", "off")).lower() in ("on", "true", "1")
         self._primary = kwargs.get("agent_context") in (None, "", "primary")
@@ -392,10 +408,15 @@ class OmniMemProvider(MemoryProvider):
     def system_prompt_block(self) -> str:
         return PROMPT
 
-    def _call(self, tool: str, arguments: dict, timeout: float) -> Any:
+    def _call(self, tool: str, arguments: dict, timeout: float, wait: Optional[float] = None) -> Any:
         if self._client is None:
             raise McpError("OmniMem isn't set up for this session")
-        return self._client.call(tool, arguments, timeout)
+        return self._client.call(tool, arguments, timeout, wait)
+
+    def _write(self, tool: str, arguments: dict) -> Any:
+        if self._writer is None:
+            raise McpError("OmniMem isn't set up for this session")
+        return self._writer.call(tool, arguments, WRITE_SECONDS)
 
     def prefetch(self, query: str, *, session_id: str = "") -> str:
         query = (query or "").strip()
@@ -405,7 +426,8 @@ class OmniMemProvider(MemoryProvider):
         if self._project:
             arguments["project_filter"] = self._project
         try:
-            return recalled_text(self._call("recall", arguments, RECALL_SECONDS), self._project)
+            hits = self._call("recall", arguments, RECALL_SECONDS, wait=RECALL_SECONDS)
+            return recalled_text(hits, self._project)
         except Exception as error:  # never a reason to hold a turn up
             logger.debug("OmniMem recall failed: %s", error)
             return ""
@@ -463,9 +485,9 @@ class OmniMemProvider(MemoryProvider):
             "tags": ["hermes", "hermes-memory"],
             "provenance": "concluded",
         }
-        if self._project and target != "user":
-            arguments["project"] = self._project
-        self._background("remember", lambda: self._call("remember", arguments, WRITE_SECONDS))
+        # MEMORY.md and USER.md belong to the whole profile, not to the folder
+        # this session started in, so neither is filed under a project.
+        self._background("remember", lambda: self._write("remember", arguments))
 
     def on_session_switch(self, new_session_id: str, **kwargs) -> None:
         self._session_id = new_session_id or self._session_id
@@ -476,18 +498,20 @@ class OmniMemProvider(MemoryProvider):
         turns = session_turns(messages or [])
         if not any(turn.get("tool") for turn in turns) and len(turns) < 2:
             return
-        arguments: dict = {"client": "hermes", "turns": turns}
+        # OmniMem takes at most MAX_TURNS; the end of a session is what it learns from.
+        arguments: dict = {"client": "hermes", "turns": turns[-MAX_TURNS:]}
         if self._session_id:
             arguments["session_id"] = self._session_id
         if self._project:
             arguments["project"] = self._project
-        self._background(
-            "session-log", lambda: self._call("submit_session_log", arguments, WRITE_SECONDS)
-        )
+        self._background("session-log", lambda: self._write("submit_session_log", arguments))
 
     def shutdown(self) -> None:
+        # A write in flight (a session log handed over as Hermes closes) gets
+        # as long as a write is allowed, or it would be cut off mid-request.
+        deadline = time.monotonic() + WRITE_SECONDS
         for thread in self._threads:
-            thread.join(timeout=5.0)
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         self._threads = []
 
     def get_config_schema(self) -> list:

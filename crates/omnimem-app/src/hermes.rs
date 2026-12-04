@@ -1,4 +1,4 @@
-//! OmniMem in Nous Research's Hermes Agent: its MCP entry and its hooks.
+//! OmniMem in Nous Research's Hermes Agent: its hooks and its memory provider.
 //!
 //! Hermes keeps a profile's settings in its home folder (`$HERMES_HOME`, or
 //! `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows) in one `config.yaml`:
@@ -43,10 +43,10 @@ use anyhow::{Result, anyhow, bail};
 use serde_yaml_ng::{Mapping, Value};
 
 pub use crate::client_files::HooksState;
-use crate::client_files::{McpServer, replace};
+use crate::client_files::replace;
 pub use crate::shell::hook_base;
 
-/// The name OmniMem's MCP entry goes under.
+/// OmniMem's name in Hermes: its memory provider's, and the plugin folder's.
 pub const SERVER_NAME: &str = "omnimem";
 
 /// What every one of OmniMem's hook commands ends with, which is how one is
@@ -101,7 +101,7 @@ pub fn home() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join(".hermes"))
 }
 
-/// Hermes's settings, which hold its MCP servers and its hooks.
+/// Hermes's settings, which hold its hooks and which memory provider it uses.
 pub fn config_path() -> Option<PathBuf> {
     home().map(|dir| dir.join("config.yaml"))
 }
@@ -308,70 +308,6 @@ pub fn write_hooks(path: &Path, base: &str) -> Result<HooksState> {
     let new = with_hooks(&text, base)?;
     replace(path, &new, false)?;
     Ok(before)
-}
-
-/// The MCP servers in Hermes's `config.yaml`: none when the file is missing.
-pub fn mcp_servers(path: &Path) -> Result<Vec<McpServer>> {
-    let Some(text) = read(path)? else {
-        return Ok(Vec::new());
-    };
-    let doc = parse(&text)?;
-    let servers = match doc.get("mcp_servers") {
-        None | Some(Value::Null) => return Ok(Vec::new()),
-        Some(Value::Mapping(servers)) => servers,
-        Some(_) => bail!("config.yaml's mcp_servers isn't a list of servers"),
-    };
-    Ok(servers
-        .iter()
-        .filter_map(|(name, server)| Some((name.as_str()?, server)))
-        .map(|(name, server)| {
-            let text = |key: &str| server.get(key).and_then(Value::as_str).map(str::to_owned);
-            let authorization = server
-                .get("headers")
-                .and_then(Value::as_mapping)
-                .and_then(|headers| {
-                    headers.iter().find(|(key, _)| {
-                        key.as_str()
-                            .is_some_and(|key| key.eq_ignore_ascii_case("authorization"))
-                    })
-                })
-                .and_then(|(_, value)| value.as_str())
-                .map(str::to_owned);
-            // A header naming a variable (`${MCP_OMNIMEM_API_KEY}`, which is
-            // how `hermes mcp add` stores a token) or a sign-in is a
-            // credential that can't be read here.
-            let other_auth = server.get("auth").is_some_and(|auth| !auth.is_null())
-                || authorization.as_deref().is_some_and(|a| a.contains("${"));
-            McpServer {
-                name: name.to_owned(),
-                url: text("url"),
-                command: text("command"),
-                args: server
-                    .get("args")
-                    .and_then(Value::as_sequence)
-                    .map(|args| {
-                        args.iter()
-                            .filter_map(|a| a.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                authorization: authorization.filter(|a| !a.contains("${")),
-                other_auth,
-            }
-        })
-        .collect())
-}
-
-/// Add this server to Hermes's `config.yaml`, or point its `omnimem` entry
-/// here, with the token as a header when one is set. Everything else stays
-/// as it was, with a copy beside it.
-pub fn write_mcp_server(path: &Path, mcp_url: &str, token: Option<&str>) -> Result<()> {
-    let text = read(path)?.unwrap_or_default();
-    let new = with_mcp_server(&text, mcp_url, token)?;
-    if new != text {
-        replace(path, &new, token.is_some())?;
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -698,94 +634,6 @@ fn edit_hooks(text: &str, base: &str) -> Result<String> {
     Ok(file.text())
 }
 
-/// Hermes's MCP entry for this server, as it would be written in an empty
-/// file.
-pub fn mcp_yaml(mcp_url: &str, token: Option<&str>) -> String {
-    let mut out = String::from("mcp_servers:\n");
-    for line in server_lines(mcp_url, token, 2) {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
-fn server_lines(mcp_url: &str, token: Option<&str>, indent: usize) -> Vec<String> {
-    let pad = " ".repeat(indent);
-    let mut lines = vec![
-        format!("{pad}{SERVER_NAME}:"),
-        format!("{pad}  url: {}", quoted(mcp_url)),
-    ];
-    if let Some(token) = token {
-        lines.push(format!("{pad}  headers:"));
-        lines.push(format!(
-            "{pad}    Authorization: {}",
-            quoted(&format!("Bearer {token}"))
-        ));
-    }
-    lines
-}
-
-fn expected_mcp(mut doc: Value, mcp_url: &str, token: Option<&str>) -> Result<Value> {
-    let Some(root) = doc.as_mapping_mut() else {
-        bail!("config.yaml isn't a list of settings");
-    };
-    let servers = root
-        .entry("mcp_servers".into())
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    if servers.is_null() {
-        *servers = Value::Mapping(Mapping::new());
-    }
-    let Some(servers) = servers.as_mapping_mut() else {
-        bail!("config.yaml's mcp_servers isn't a list of servers");
-    };
-    let mut server = Mapping::new();
-    server.insert("url".into(), mcp_url.into());
-    if let Some(token) = token {
-        let mut headers = Mapping::new();
-        headers.insert("Authorization".into(), format!("Bearer {token}").into());
-        server.insert("headers".into(), Value::Mapping(headers));
-    }
-    servers.remove(SERVER_NAME);
-    servers.insert(SERVER_NAME.into(), Value::Mapping(server));
-    Ok(doc)
-}
-
-/// The text with this server as its `omnimem` MCP entry.
-fn with_mcp_server(text: &str, mcp_url: &str, token: Option<&str>) -> Result<String> {
-    let before = parse(text)?;
-    let expected = expected_mcp(before.clone(), mcp_url, token)?;
-    if before == expected {
-        return Ok(text.to_owned());
-    }
-    // The token is in the lines to add by hand only when it is in the edit.
-    let lines = mcp_yaml(mcp_url, token);
-    let edited = edit_mcp(text, mcp_url, token).map_err(|e| by_hand(&e.to_string(), &lines))?;
-    match parse(&edited) {
-        Ok(doc) if doc == expected => Ok(edited),
-        _ => Err(by_hand("the edit didn't come out as meant", &lines)),
-    }
-}
-
-fn edit_mcp(text: &str, mcp_url: &str, token: Option<&str>) -> Result<String> {
-    let mut file = Lines::new(text);
-    let servers = file.top("mcp_servers")?;
-    let servers = file
-        .block("mcp_servers", 0, 0, file.lines.len())
-        .unwrap_or(servers);
-    let indent = file.child_indent(servers);
-    if let Some(old) = file.block(SERVER_NAME, indent, servers.key + 1, servers.end) {
-        let to = file.tail(old);
-        file.lines.drain(old.key..to);
-    }
-    let servers = file
-        .block("mcp_servers", 0, 0, file.lines.len())
-        .unwrap_or(servers);
-    let at = file.tail(servers);
-    file.lines
-        .splice(at..at, server_lines(mcp_url, token, indent));
-    Ok(file.text())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,73 +841,6 @@ hooks_auto_accept: false
             commands(&new, "pre_tool_call"),
             [format!("{base} hook pre-tool-use --agent hermes")]
         );
-    }
-
-    #[test]
-    fn the_server_is_added_and_then_pointed_somewhere_else() {
-        let dir = scratch("mcp");
-        let path = dir.join("config.yaml");
-        assert!(mcp_servers(&path).unwrap().is_empty());
-        std::fs::write(&path, THEIRS).unwrap();
-        write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let mut rest = text.lines();
-        for line in THEIRS.lines() {
-            assert!(rest.any(|have| have == line), "lost or moved: {line}");
-        }
-        let servers = mcp_servers(&path).unwrap();
-        assert_eq!(servers.len(), 2);
-        assert_eq!(servers[0].name, "filesystem");
-        assert_eq!(servers[0].command.as_deref(), Some("npx"));
-        assert_eq!(servers[0].args.len(), 3);
-        assert_eq!(servers[1].name, "omnimem");
-        assert_eq!(servers[1].url.as_deref(), Some("http://127.0.0.1:8765/mcp"));
-        assert_eq!(servers[1].authorization, None);
-
-        // The same again changes nothing.
-        write_mcp_server(&path, "http://127.0.0.1:8765/mcp", None).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-
-        // Pointed elsewhere, with a token: one entry still, and the file is
-        // its owner's alone.
-        write_mcp_server(&path, "https://mem.example/mcp", Some("t0k\"en")).unwrap();
-        let servers = mcp_servers(&path).unwrap();
-        assert_eq!(servers.len(), 2);
-        assert_eq!(servers[1].url.as_deref(), Some("https://mem.example/mcp"));
-        assert_eq!(servers[1].authorization.as_deref(), Some("Bearer t0k\"en"));
-        assert!(!servers[1].other_auth);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        // And back to no token: the header goes.
-        write_mcp_server(&path, "https://mem.example/mcp", None).unwrap();
-        assert_eq!(mcp_servers(&path).unwrap()[1].authorization, None);
-        // The hooks go in beside it without disturbing it.
-        write_hooks(&path, BASE).unwrap();
-        assert_eq!(mcp_servers(&path).unwrap().len(), 2);
-        assert_eq!(hooks_state(&path, BASE), HooksState::Current);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_token_kept_in_a_variable_or_a_sign_in_is_somebody_elses_to_read() {
-        let dir = scratch("auth");
-        let path = dir.join("config.yaml");
-        std::fs::write(
-            &path,
-            "mcp_servers:\n  omnimem:\n    url: \"https://mem.example/mcp\"\n    headers:\n      \
-             Authorization: \"Bearer ${MCP_OMNIMEM_API_KEY}\"\n  linear:\n    url: \
-             \"https://mcp.linear.app/mcp\"\n    auth: oauth\n",
-        )
-        .unwrap();
-        let servers = mcp_servers(&path).unwrap();
-        assert_eq!(servers[0].authorization, None);
-        assert!(servers[0].other_auth);
-        assert!(servers[1].other_auth);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

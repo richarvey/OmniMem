@@ -296,10 +296,8 @@ fn run_hermes(db: Option<&Path>, dry_run: bool) -> Result<()> {
         hermes::plugin_dir().ok_or_else(|| anyhow!("no home folder to find Hermes's in"))?;
     let hooks = hermes::hooks_state(&path, &base);
     let provider = hermes::plugin_state(&plugin);
-    for state in [&hooks, &provider] {
-        if let HooksState::Unreadable(why) = state {
-            bail!("couldn't use {}: {why}", path.display());
-        }
+    if let HooksState::Unreadable(why) = &provider {
+        bail!("couldn't use {}: {why}", plugin.display());
     }
     let word = |state: &HooksState| match (state, dry_run) {
         (HooksState::Current, _) => "present",
@@ -330,8 +328,16 @@ fn run_hermes(db: Option<&Path>, dry_run: bool) -> Result<()> {
         println!("Nothing written (--dry-run).");
         return Ok(());
     }
-    hermes::write_hooks(&path, &base)?;
+    // The provider doesn't depend on the hooks, so it's written first, and a
+    // config.yaml that has to be edited by hand doesn't keep it out.
     hermes::write_plugin(&plugin)?;
+    if let Err(error) = hermes::write_hooks(&path, &base) {
+        println!(
+            "The memory provider is in place, at {}: choose it with `hermes memory setup`.",
+            plugin.display()
+        );
+        return Err(error);
+    }
     println!(
         "Hermes asks you to approve each hook the first time `hermes chat` sees it; they run \
          once you have (`hermes hooks list` shows where each stands). The last hands a \

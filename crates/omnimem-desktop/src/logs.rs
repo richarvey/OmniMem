@@ -250,7 +250,10 @@ pub struct LogsMenu {
     in_flatpak: bool,
 }
 
-/// The clients a submenu is made for: the ones an adapter reads.
+/// The clients a submenu is made for: the ones an adapter reads. Hermes
+/// Agent is left out on purpose (Ric's decision, 4 December 2026): it is set
+/// up from the command line only, and its sessions are read by `omnimem
+/// logs`, the panel's Session logs page and its own hook, not from the tray.
 const SOURCES: [Source; 8] = [
     Source::ClaudeCode,
     Source::Codex,

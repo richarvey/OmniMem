@@ -876,12 +876,33 @@ fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
     assert_eq!(read(&moved.join("config.yaml")), hooks_yaml(&base));
 
     // Settings this can't follow are left alone, with the lines to add.
+    // The memory provider is written all the same, since it doesn't depend
+    // on the hooks.
     let flow = "hooks: {pre_tool_call: [{command: \"x.sh\"}]}\n";
     std::fs::write(&config, flow).unwrap();
-    let said = refused(&scratch.install(&["--hermes"], &[]));
+    let plugin = scratch.home().join(".hermes/plugins/omnimem");
+    std::fs::remove_dir_all(&plugin).unwrap();
+    let out = scratch.install(&["--hermes"], &[]);
+    let said = refused(&out);
     assert!(said.contains("Add this to it by hand"), "{said}");
     assert!(said.contains("hook session-end --agent hermes"), "{said}");
     assert_eq!(read(&config), flow);
+    assert_eq!(plugin_state(&plugin), HooksState::Current);
+    assert!(
+        stdout(&out).contains("The memory provider is in place"),
+        "{}",
+        stdout(&out)
+    );
+
+    // A plugin folder that can't be read is named as what couldn't be used.
+    std::fs::remove_dir_all(&plugin).unwrap();
+    std::fs::create_dir_all(plugin.join("__init__.py")).unwrap();
+    let said = refused(&scratch.install(&["--hermes"], &[]));
+    assert!(
+        said.contains(&format!("couldn't use {}", plugin.display())),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&plugin).unwrap();
 
     // And Hermes has no settings of a project's own.
     let said = refused(&scratch.install(&["--hermes", "--project"], &[]));
