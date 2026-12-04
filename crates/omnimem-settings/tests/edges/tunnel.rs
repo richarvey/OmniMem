@@ -228,3 +228,49 @@ async fn without_a_tunnel_the_dashboard_says_nothing_and_the_page_says_why_it_ca
     assert!(page.contains("no settings file"), "{page}");
     assert!(!page.contains("Save tunnel config"), "{page}");
 }
+
+#[tokio::test]
+async fn a_token_saved_since_the_start_counts_and_half_made_oauth_does_not() {
+    let (panel, _scratch, settings) = with_settings();
+    let refusal = |settings_text: &str| {
+        std::fs::write(&settings, settings_text).unwrap();
+        let panel = &panel;
+        async move {
+            let response = post(
+                panel,
+                "/tunnel",
+                &form(&config("10.66.66.2/24", "10.66.66.0/24")),
+            )
+            .await;
+            location(&response)
+        }
+    };
+
+    // A token in the settings file, saved on Configuration after this
+    // process started: authentication is no longer what stops the save
+    // (in a test run, the missing permission to make an interface does).
+    let to = refusal("MCP_PORT=8765\nMCP_AUTH_TOKEN=saved-since-the-start\n").await;
+    assert!(!to.contains("access token"), "{to}");
+    assert!(!to.contains("saved-since"), "no token in a URL: {to}");
+
+    // OAuth switched on without the rest would leave a server that won't
+    // start, so it is no reason to take a tunnel.
+    let to = refusal("OAUTH_ENABLED=true\nOAUTH_ADMIN_USER=admin\n").await;
+    assert!(
+        to.contains("OAuth is switched on without OAUTH_ADMIN_PASSWORD or OAUTH_BASE_URL"),
+        "{to}"
+    );
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("OAuth is switched on without"), "{page}");
+
+    // Complete, it counts, written any way OmniMem reads as on.
+    let to = refusal(
+        "OAUTH_ENABLED=YES\nOAUTH_ADMIN_USER=admin\nOAUTH_ADMIN_PASSWORD=pw\n\
+         OAUTH_BASE_URL=https://mcp.example.com\n",
+    )
+    .await;
+    assert!(
+        !to.contains("OAuth") && !to.contains("access token"),
+        "{to}"
+    );
+}

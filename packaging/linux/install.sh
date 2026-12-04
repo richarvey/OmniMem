@@ -1,6 +1,7 @@
 #!/bin/sh
 # Install OmniMem's server from this folder, on a Linux machine without the
-# .deb or .rpm: the binary to /usr/local/bin, its settings file
+# .deb or .rpm: the binary to /usr/local/bin (and omnimem-tunnel, with the
+# other helpers in /usr/lib/omnimem/cloud), its settings file
 # /etc/omnimem/omnimem.env (yours is kept if it's already there), its data
 # folder /var/lib/omnimem and, with systemd, the omnimem service, started.
 #
@@ -16,6 +17,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 install -m 0755 "$here/omnimem" /usr/local/bin/omnimem
+# The helpers the packages carry, omnimem-tunnel on the PATH among them.
+rm -rf /usr/lib/omnimem/cloud
+mkdir -p /usr/lib/omnimem
+cp -R "$here/cloud" /usr/lib/omnimem/cloud
+ln -sfn /usr/lib/omnimem/cloud/omnimem-tunnel /usr/local/bin/omnimem-tunnel
 sh "$here/preinst.sh" install
 su -s /bin/sh omnimem -c "$(cat "$here/setup-settings.sh")" <"$here/omnimem.env"
 if [ ! -L /etc/omnimem/omnimem.env ]; then

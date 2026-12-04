@@ -101,6 +101,29 @@ echo 'MCP_PORT=9876' >"$t/settings"
 if tunnel "$t/peer.conf" 2>"$t/err"; then exit 1; fi
 grep -Fq 'a tunnel is a way in' "$t/err"
 test ! -e "$t/data/wireguard" -a ! -e "$t/dropin/wireguard.conf"
+
+# OAuth switched on in any of the ways OmniMem reads, or a token in the
+# service's environment, is authentication enough.
+for on in OAUTH_ENABLED=1 OAUTH_ENABLED=YES OAUTH_ENABLED=True; do
+    printf 'MCP_PORT=9876\n%s\n' "$on" >"$t/settings"
+    tunnel "$t/peer.conf" | grep -Fq 'answers on http://10.66.66.2:9876'
+    tunnel --off >/dev/null
+done
+echo 'MCP_PORT=9876' >"$t/settings"
+MCP_AUTH_TOKEN=from-the-environment tunnel "$t/peer.conf" | grep -Fq 'answers on http'
+tunnel --forbid >/dev/null
+
+# On every address the tunnel answers on 8765, or WIREGUARD_PORT; every
+# address on 8765 itself leaves it none, and nothing is changed.
+printf 'MCP_HOST=0.0.0.0\nMCP_PORT=443\nMCP_AUTH_TOKEN=dummy\n' >"$t/settings"
+tunnel "$t/peer.conf" | grep -Fq 'answers on http://10.66.66.2:8765 '
+echo WIREGUARD_PORT=9100 >>"$t/settings"
+tunnel "$t/peer.conf" | grep -Fq 'answers on http://10.66.66.2:9100 '
+tunnel --forbid >/dev/null
+printf 'MCP_HOST=0.0.0.0\nMCP_AUTH_TOKEN=dummy\n' >"$t/settings"
+if tunnel "$t/peer.conf" 2>"$t/err"; then exit 1; fi
+grep -Fq 'set WIREGUARD_PORT' "$t/err"
+test ! -e "$t/data/wireguard" -a ! -e "$t/dropin/wireguard.conf"
 echo "omnimem-tunnel grants, joins, reports and removes offline."
 
 # Use the real copy command and manifest writer, with an isolated dist/ and

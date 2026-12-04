@@ -303,6 +303,8 @@ cp "$repo/LICENSE" "$repo/packaging/linux/omnimem.service" "$repo/packaging/linu
     "$repo/packaging/linux/preinst.sh" "$repo/packaging/linux/setup-settings.sh" \
     "$work/$bundle/"
 install -m 0755 "$repo/packaging/linux/install.sh" "$work/$bundle/install.sh"
+# The helpers, omnimem-tunnel among them, as the packages carry them.
+cp -R "$repo/packaging/cloud" "$work/$bundle/cloud"
 # Run on a Mac, tar would add ._ files and extended attributes otherwise.
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$dist/$bundle.tar.gz" -C "$work" "$bundle"
 docker run --rm --volume "$dist/$bundle.tar.gz:/bundle.tar.gz:ro" debian:13-slim sh -euc '
@@ -316,6 +318,10 @@ docker run --rm --volume "$dist/$bundle.tar.gz:/bundle.tar.gz:ro" debian:13-slim
     test "$(readlink /etc/omnimem/omnimem.env)" = "$file"
     test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
     su -s /bin/sh omnimem -c "test ! -w /etc/omnimem"
+    # The tunnel helper is on the PATH here too, and runs.
+    test "$(readlink /usr/local/bin/omnimem-tunnel)" = /usr/lib/omnimem/cloud/omnimem-tunnel
+    test -x /usr/lib/omnimem/cloud/omnimem-tunnel
+    omnimem-tunnel 2>&1 | grep -q "sudo omnimem-tunnel peer.conf"
 '
 
 # The tray app: the binary and the licence, as the macOS tarball has them.

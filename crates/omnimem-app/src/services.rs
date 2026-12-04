@@ -186,6 +186,16 @@ fn serve_until_shutdown(
              Set MCP_AUTH_TOKEN or turn on OAuth (OAUTH_ENABLED), or unset WIREGUARD_CONFIG_FILE"
         ));
     }
+    // And one it can't give a port is said now too, not retried for ever.
+    // (Checked again once bound, for a host that is a name.)
+    if tunnel_conf.is_some()
+        && let Ok(planned) =
+            omnimem_mcp::bind_address(&config.host, config.port).parse::<SocketAddr>()
+        && let Err(problem) =
+            tunnel_port(planned, omnimem_core::env::var(WIREGUARD_PORT).as_deref())
+    {
+        return Err(anyhow!("refusing to start: {problem}"));
+    }
     if let Some(panel) = &panel {
         panel.set_data_dir(data_dir(db));
     }
@@ -265,16 +275,6 @@ fn serve_until_shutdown(
             })
             .context("starting OmniMem Cloud backups")?;
     }
-    if offered_tunnel {
-        std::thread::Builder::new()
-            .name("cloud-tunnel".into())
-            .spawn({
-                let (stop, db) = (stop.clone(), db.to_path_buf());
-                move || crate::cloud_tunnel::run(&db, &stop)
-            })
-            .context("starting the OmniMem Cloud tunnel")?;
-    }
-
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -297,15 +297,41 @@ fn serve_until_shutdown(
             Duration::from_mins(1),
         ));
         let bound = listener.local_addr()?;
-        let offered = offered_tunnel.then(|| data_dir(db));
+        let wanted = tunnel_conf.is_some() || offered_tunnel;
+        let port = match wanted
+            .then(|| tunnel_port(bound, omnimem_core::env::var(WIREGUARD_PORT).as_deref()))
+        {
+            None => None,
+            Some(Ok(port)) => Some(port),
+            // A tunnel of the owner's that can't be served stops the start,
+            // like one nothing authenticates; one OmniMem Cloud would offer
+            // is left unasked for, and the reason logged.
+            Some(Err(problem)) if tunnel_conf.is_some() => {
+                return Err(anyhow!("refusing to start: {problem}"));
+            }
+            Some(Err(problem)) => {
+                tracing::warn!("not asking OmniMem Cloud for a tunnel: {problem}");
+                None
+            }
+        };
+        let offered = (offered_tunnel && port.is_some()).then(|| data_dir(db));
+        if let (Some(port), Some(_)) = (port, &offered) {
+            std::thread::Builder::new()
+                .name("cloud-tunnel".into())
+                .spawn({
+                    let (stop, db) = (stop.clone(), db.to_path_buf());
+                    move || crate::cloud_tunnel::run(&db, &stop, port)
+                })
+                .context("starting the OmniMem Cloud tunnel")?;
+        }
         let conf = tunnel_conf.or_else(|| offered.as_deref().map(crate::cloud_tunnel::conf_path));
-        if let Some(conf) = conf {
+        if let (Some(conf), Some(port)) = (conf, port) {
             tokio::spawn(keep_tunnel(
                 TunnelServer {
                     engine: engine.clone(),
                     config: config.clone(),
                     admin: admin.clone(),
-                    port: bound.port(),
+                    port,
                     offered,
                 },
                 conf,
@@ -415,7 +441,44 @@ pub fn run_stdio(db: &Path, shutdown: CancellationToken) -> Result<()> {
     served
 }
 
-/// What the tunnel's listener serves: the same server on the same port.
+/// `WIREGUARD_PORT`: the port OmniMem listens on at the tunnel's address.
+pub const WIREGUARD_PORT: &str = "WIREGUARD_PORT";
+/// The tunnel's port when OmniMem listens on every address on another one.
+const TUNNEL_PORT: u16 = 8765;
+
+/// The port the tunnel's listener takes, given where the main listener is
+/// bound and `WIREGUARD_PORT`. On a specific address, such as 127.0.0.1,
+/// the main port again. On every address (0.0.0.0 or ::) the main listener
+/// already holds its port on the tunnel's address too, and Linux won't let
+/// a second socket have it, so then 8765, or `WIREGUARD_PORT`. The main
+/// listener can't serve the tunnel itself: its allowed hosts are settled
+/// before the tunnel's name is known, and it may be speaking HTTPS.
+fn tunnel_port(bound: SocketAddr, configured: Option<&str>) -> Result<u16, String> {
+    let every = bound.ip().is_unspecified();
+    match configured.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(text) => {
+            let port: u16 =
+                text.parse().ok().filter(|&p| p != 0).ok_or_else(|| {
+                    format!("WIREGUARD_PORT is {text:?}, which isn't a port number")
+                })?;
+            if every && port == bound.port() {
+                return Err(format!(
+                    "WIREGUARD_PORT is {port}, the port OmniMem already listens on at {bound}: \
+                     set another for the tunnel"
+                ));
+            }
+            Ok(port)
+        }
+        None if !every => Ok(bound.port()),
+        None if bound.port() != TUNNEL_PORT => Ok(TUNNEL_PORT),
+        None => Err(format!(
+            "OmniMem listens on every address on port {TUNNEL_PORT} ({bound}), so the tunnel's \
+             address can't have that port as well: set WIREGUARD_PORT to another"
+        )),
+    }
+}
+
+/// What the tunnel's listener serves: the same server, on the tunnel's port.
 struct TunnelServer {
     engine: Arc<Engine>,
     config: ServerConfig,
@@ -898,6 +961,62 @@ mod tests {
         let problem = format!("{:#}", result.unwrap_err());
         assert!(
             problem.contains("WIREGUARD_CONFIG_FILE is set but no authentication"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn the_tunnel_gets_a_port_it_can_have_beside_the_main_listener() {
+        let at = |text: &str| text.parse::<SocketAddr>().unwrap();
+        // On one address, the tunnel's address can share the port.
+        assert_eq!(tunnel_port(at("127.0.0.1:8765"), None), Ok(8765));
+        assert_eq!(tunnel_port(at("127.0.0.1:9000"), Some("  ")), Ok(9000));
+        // On every address the main listener holds its port there too: an
+        // instance serving HTTPS on 443 answers the tunnel on 8765.
+        assert_eq!(tunnel_port(at("0.0.0.0:443"), None), Ok(8765));
+        assert_eq!(tunnel_port(at("[::]:443"), None), Ok(8765));
+        // Every address on 8765 leaves nothing to choose: say what to set.
+        let both = tunnel_port(at("0.0.0.0:8765"), None).unwrap_err();
+        assert!(both.contains("set WIREGUARD_PORT"), "{both}");
+        // Chosen, it is used, unless it is the very port already held.
+        assert_eq!(tunnel_port(at("0.0.0.0:8765"), Some("8766")), Ok(8766));
+        assert_eq!(tunnel_port(at("127.0.0.1:8765"), Some("9100")), Ok(9100));
+        let same = tunnel_port(at("0.0.0.0:443"), Some("443")).unwrap_err();
+        assert!(same.contains("already listens"), "{same}");
+        for bad in ["0", "http", "70000"] {
+            let not = tunnel_port(at("0.0.0.0:443"), Some(bad)).unwrap_err();
+            assert!(not.contains("isn't a port number"), "{bad}: {not}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_of_ones_own_that_cant_have_a_port_stops_the_start() {
+        let _env = crate::TestEnv::set(&[
+            (
+                "WIREGUARD_CONFIG_FILE",
+                Some("/no/such/omnimem.conf".as_ref()),
+            ),
+            ("MCP_HOST", Some("0.0.0.0".as_ref())),
+            ("MCP_PORT", Some("8765".as_ref())),
+            ("WIREGUARD_PORT", None),
+            ("MCP_AUTH_TOKEN", Some("a-token-for-the-test-only".as_ref())),
+            ("OAUTH_ENABLED", None),
+            ("MCP_TLS_CERT", None),
+            ("MCP_TLS_KEY", None),
+            ("MCP_ACME_DOMAIN", None),
+        ]);
+        // Refused once, before anything opens, rather than retried for ever.
+        let result = run_services(
+            Path::new("/nonexistent/omnimem.db"),
+            CancellationToken::new(),
+            false,
+            None,
+            None,
+            &|_| {},
+        );
+        let problem = format!("{:#}", result.unwrap_err());
+        assert!(
+            problem.contains("refusing to start: OmniMem listens on every address"),
             "{problem}"
         );
     }

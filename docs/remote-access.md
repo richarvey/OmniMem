@@ -219,7 +219,7 @@ It copies the config to `/var/lib/omnimem/wireguard/omnimem.conf` (readable by O
 | `sudo omnimem-tunnel --off` | Takes the tunnel away again |
 | `sudo omnimem-tunnel --forbid` | Removes the permission. The cloud image has it from the start, so there the Tunnel page works without `--allow` |
 
-OmniMem goes on listening where it did, and also listens on its tunnel address on the same port: `http://10.66.66.2:8765` here. That listener is plain HTTP, because the tunnel does the encrypting and the proxy the HTTPS, and it has the same token, OAuth, Host and Origin checks as the other. A tunnel with no `MCP_AUTH_TOKEN` and no OAuth refuses to start, like any listener beyond this machine.
+OmniMem goes on listening where it did, and also listens on its tunnel address on the same port: `http://10.66.66.2:8765` here. When `MCP_HOST` is every address (`0.0.0.0` or `::`, as in Docker or a server answering HTTPS on 443), Linux won't let the tunnel's address share that port, so the tunnel takes 8765 instead, or `WIREGUARD_PORT` if you set it. With `MCP_HOST=0.0.0.0` and `MCP_PORT=8765` there's nothing left to choose, so OmniMem refuses to start until `WIREGUARD_PORT` names another port. That listener is plain HTTP, because the tunnel does the encrypting and the proxy the HTTPS, and it has the same token, OAuth, Host and Origin checks as the other. A tunnel with no `MCP_AUTH_TOKEN` and no OAuth refuses to start, like any listener beyond this machine.
 
 ### 3. On the proxy
 

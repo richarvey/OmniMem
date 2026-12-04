@@ -217,13 +217,22 @@ const GROUPS: &[(&str, &[Setting])] = &[
     ),
     (
         "WireGuard tunnel",
-        &[setting(
-            "WIREGUARD_CONFIG_FILE",
-            "Tunnel config file",
-            Kind::Text,
-            "",
-            "A WireGuard config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, on the same port, so a proxy at the far end can forward to it. Needs an access token or OAuth. The Tunnel page writes this for you.",
-        )],
+        &[
+            setting(
+                "WIREGUARD_CONFIG_FILE",
+                "Tunnel config file",
+                Kind::Text,
+                "",
+                "A WireGuard config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, so a proxy at the far end can forward to it. Needs an access token or OAuth. The Tunnel page writes this for you.",
+            ),
+            setting(
+                "WIREGUARD_PORT",
+                "Tunnel port",
+                Kind::Integer,
+                "",
+                "The port OmniMem listens on at the tunnel's address, over plain HTTP. Empty means the MCP port, or 8765 when OmniMem listens on every address (0.0.0.0), whose port the tunnel can't share.",
+            ),
+        ],
     ),
     (
         "OAuth",

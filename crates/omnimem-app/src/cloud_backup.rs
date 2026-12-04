@@ -392,6 +392,7 @@ const OF_THE_MACHINE: &[&str] = &[
     "MCP_TLS_CERT",
     "MCP_TLS_KEY",
     "WIREGUARD_CONFIG_FILE",
+    "WIREGUARD_PORT",
     "SCRUB_RULES_FILE",
     "BACKUP_DIR",
 ];

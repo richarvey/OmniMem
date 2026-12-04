@@ -70,12 +70,55 @@ fn review(parsed: &Parsed) -> Result<Vec<String>, String> {
     Ok(notes)
 }
 
-/// Whether anything authenticates callers, as the next start will see it.
-fn authenticated() -> bool {
-    let set = |name: &str| omnimem_core::env::var(name).is_some_and(|v| !v.trim().is_empty());
-    set("MCP_AUTH_TOKEN")
-        || omnimem_core::env::var("OAUTH_ENABLED")
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+/// A setting as the next start will read it: the environment's value when
+/// the process has one (it wins, as in `omnimem_core::env`), otherwise what
+/// the keychain or the settings file holds now, so an edit made on the
+/// Configuration page since this start counts.
+fn at_next_start(state: &PanelState, name: &str) -> Option<String> {
+    use omnimem_core::env::{Source, source, var};
+    let value = if source(name) == Source::Environment || state.settings_path().is_none() {
+        var(name)
+    } else {
+        state
+            .secret_store()
+            .and_then(|secrets| secrets.get(name).ok().flatten())
+            .or_else(|| {
+                state
+                    .settings_path()
+                    .and_then(|path| file_setting(&path, name))
+            })
+    };
+    value.filter(|v| !v.trim().is_empty())
+}
+
+/// Whether anything will authenticate callers at the next start, and if
+/// not, what to say. OAuth counts only when it is complete: switched on
+/// without its user, password or base URL, OmniMem refuses to start.
+fn authenticated(state: &PanelState) -> Result<(), String> {
+    let oauth = at_next_start(state, "OAUTH_ENABLED")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if oauth {
+        let missing: Vec<&str> = ["OAUTH_ADMIN_USER", "OAUTH_ADMIN_PASSWORD", "OAUTH_BASE_URL"]
+            .into_iter()
+            .filter(|name| at_next_start(state, name).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "OAuth is switched on without {}, so OmniMem wouldn't start: finish it on the \
+                 Configuration page first.",
+                missing.join(" or ")
+            ));
+        }
+        return Ok(());
+    }
+    if at_next_start(state, "MCP_AUTH_TOKEN").is_some() {
+        return Ok(());
+    }
+    Err(
+        "Set an access token or turn on OAuth first, on the Configuration page: a tunnel is a \
+         way in from another machine."
+            .to_owned(),
+    )
 }
 
 fn describe(parsed: &Parsed) -> Value {
@@ -131,8 +174,8 @@ pub(crate) async fn page(
         });
     let cannot = if state.data_dir().is_none() || state.settings_path().is_none() {
         Some("This OmniMem has no settings file for the panel to write to. Set WIREGUARD_CONFIG_FILE where its other settings are.".to_owned())
-    } else if !authenticated() {
-        Some("Set an access token or turn on OAuth first, on the Configuration page: a tunnel is a way in from another machine.".to_owned())
+    } else if let Err(problem) = authenticated(&state) {
+        Some(problem)
     } else {
         omnimem_wireguard::preflight().err()
     };
@@ -195,10 +238,8 @@ pub(crate) async fn save(
     }
     // Neither of these would stop a save by hand, but from here it would
     // leave a tunnel that can't come up, or a server that won't start.
-    if !authenticated() {
-        return refused(
-            "Set an access token or turn on OAuth first: a tunnel is a way in from another machine.",
-        );
+    if let Err(problem) = authenticated(&state) {
+        return refused(&problem);
     }
     if let Err(problem) = omnimem_wireguard::preflight() {
         return refused(&problem);
@@ -245,6 +286,18 @@ pub(crate) async fn remove(State(state): State<PanelState>) -> Response {
         && conf == panel_conf(&data_dir)
     {
         let _ = std::fs::remove_file(&conf);
+    }
+    // The environment wins over the file, so a value set there (a systemd
+    // override, or the shell that started OmniMem) is still in force.
+    if omnimem_core::env::source(SETTING) == omnimem_core::env::Source::Environment {
+        return see_other(&format!(
+            "/tunnel?error={}",
+            quote(
+                "Removed from the settings file, but WIREGUARD_CONFIG_FILE is also set in \
+                 OmniMem's environment (a systemd override, or the shell that started it), so \
+                 the tunnel comes back at the next start until it is removed there too."
+            )
+        ));
     }
     see_other(&format!(
         "/tunnel?message={}",

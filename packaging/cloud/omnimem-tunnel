@@ -15,7 +15,8 @@
 # named by WIREGUARD_CONFIG_FILE in the settings file.
 #
 # OmniMem goes on listening where it did and also listens on the tunnel's
-# address, on the same port. It needs one permission for that, CAP_NET_ADMIN,
+# address: on the same port, or on 8765 (WIREGUARD_PORT) when it listens on
+# every address. It needs one permission for that, CAP_NET_ADMIN,
 # which a systemd drop-in grants its service; it never runs as root, and it
 # never runs a config's PostUp lines or reroutes this machine's own traffic.
 set -eu
@@ -66,6 +67,25 @@ read_setting() {
     awk -v key="$1" -f "$here/read-setting.awk" "$settings"
 }
 
+# A setting as OmniMem reads it: its environment first, then the file.
+setting() {
+    value="$(printenv "$1" || true)"
+    if [ -n "$value" ]; then echo "$value"; else read_setting "$1"; fi
+}
+
+# Where OmniMem answers on the tunnel's address, as it works it out:
+# WIREGUARD_PORT, else MCP_PORT, else 8765 when it listens on every address,
+# whose port the tunnel's address can't share.
+tunnel_port() {
+    port="$(setting WIREGUARD_PORT)"
+    [ -z "$port" ] || { echo "$port"; return; }
+    main="$(setting MCP_PORT)"
+    case "$(setting MCP_HOST)" in
+        0.0.0.0 | :: | "[::]") echo 8765 ;;
+        *) echo "${main:-8765}" ;;
+    esac
+}
+
 if [ "$action" = --off ] || [ "$action" = --forbid ]; then
     set_settings WIREGUARD_CONFIG_FILE=
     rm -rf "$data_dir/wireguard"
@@ -94,10 +114,23 @@ if [ "$action" = join ]; then
     done
     # A tunnel is a way in from another machine: OmniMem won't start with
     # one and nothing to authenticate callers.
-    if [ -z "$(read_setting MCP_AUTH_TOKEN)" ] && [ "$(read_setting OAUTH_ENABLED)" != true ]; then
+    oauth="$(setting OAUTH_ENABLED | tr '[:upper:]' '[:lower:]')"
+    case "$oauth" in true | 1 | yes) oauth=on ;; esac
+    if [ -z "$(setting MCP_AUTH_TOKEN)" ] && [ "$oauth" != on ]; then
         echo "Set MCP_AUTH_TOKEN (or OAuth) in $settings first: a tunnel is a way in." >&2
         exit 1
     fi
+    # Every address on 8765 leaves the tunnel no port: OmniMem would refuse
+    # to start, so say so before changing anything.
+    case "$(setting MCP_HOST)" in
+        0.0.0.0 | :: | "[::]")
+            main="$(setting MCP_PORT)"
+            if [ -z "$(setting WIREGUARD_PORT)" ] && [ "${main:-8765}" = 8765 ]; then
+                echo "OmniMem listens on every address on 8765, so the tunnel needs another port: set WIREGUARD_PORT in $settings first." >&2
+                exit 1
+            fi
+            ;;
+    esac
 fi
 
 command -v wg >/dev/null 2>&1 || [ -n "$testing" ] || {
@@ -129,8 +162,7 @@ set_settings "WIREGUARD_CONFIG_FILE=$conf"
 as_root systemctl restart omnimem.service
 
 address="$(sed -n 's/^[[:space:]]*[Aa]ddress[[:space:]]*=[[:space:]]*//p' "$conf" | head -n 1 | cut -d, -f1 | cut -d/ -f1 | tr -d '[:space:]')"
-port="$(read_setting MCP_PORT)"
-port="${port:-8765}"
+port="$(tunnel_port)"
 
 # The interface is there at once; the handshake shows the server knows us.
 tries=0

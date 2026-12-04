@@ -32,7 +32,12 @@
 //! enrol's answer gains   "tunnel_key": base64url(Ed25519 public key)
 //!
 //! POST /v1/instances/{id}/tunnel      signed like every other request
-//!   {"public_key": "<the instance's WireGuard public key, base64>"}
+//!   {"public_key": "<the instance's WireGuard public key, base64>",
+//!    "listen_port": 8765}
+//!   listen_port is where the instance answers on its tunnel address, plain
+//!   HTTP: the proxy forwards there. It is MCP_PORT, or 8765 (or
+//!   WIREGUARD_PORT) when the instance listens on every address, as an
+//!   instance serving HTTPS itself on 443 does.
 //! 200 {"offer": {"ephemeral", "nonce", "sealed", "signature"},   base64url
 //!      "ask_again_seconds": 60}
 //! 204 or 404: no tunnel for this instance, and any it had is taken down
@@ -422,10 +427,13 @@ pub fn forget(data_dir: &Path) {
 /// Ask the control plane once, and act on the answer. Says how long to wait
 /// before asking again. An answer that can't be had or believed changes
 /// nothing: a control plane that is down takes no tunnel with it.
-pub fn ask(data_dir: &Path, enrolment: &Enrolment) -> Result<(Asked, Duration)> {
+pub fn ask(data_dir: &Path, enrolment: &Enrolment, port: u16) -> Result<(Asked, Duration)> {
     let key = TunnelKey::load_or_make(data_dir)?;
     let path = format!("/v1/instances/{}/tunnel", enrolment.instance_id);
-    let body = serde_json::to_vec(&serde_json::json!({ "public_key": key.public_text() }))?;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "public_key": key.public_text(),
+        "listen_port": port,
+    }))?;
     let response = send_signed(enrolment, reqwest::Method::POST, &path, body)?;
     let status = response.status();
     if status == reqwest::StatusCode::NO_CONTENT || status == reqwest::StatusCode::NOT_FOUND {
@@ -450,7 +458,7 @@ pub fn ask(data_dir: &Path, enrolment: &Enrolment) -> Result<(Asked, Duration)> 
 
 /// Ask for as long as the services run. Costs a look for a file once a
 /// minute until the instance is enrolled, and sends nothing before that.
-pub fn run(db: &Path, stop: &AtomicBool) {
+pub fn run(db: &Path, stop: &AtomicBool, port: u16) {
     let data_dir = crate::data_dir(db);
     let mut said = String::new();
     let mut note = |line: String, problem: bool| {
@@ -473,7 +481,7 @@ pub fn run(db: &Path, stop: &AtomicBool) {
                 );
                 Duration::from_secs(LATEST)
             }
-            Ok(Some(enrolment)) => match ask(&data_dir, &enrolment) {
+            Ok(Some(enrolment)) => match ask(&data_dir, &enrolment, port) {
                 Ok((asked, every)) => {
                     match asked {
                         Asked::Applied(now) => note(
