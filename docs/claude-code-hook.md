@@ -54,7 +54,7 @@ In `~/.claude/settings.json` for every project, or `.claude/settings.json` in on
     ],
     "PreToolUse": [
       {
-        "matcher": "Edit|MultiEdit|Write|Bash",
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash",
         "hooks": [
           { "type": "command", "command": "omnimem hook", "timeout": 15 }
         ]
@@ -133,7 +133,7 @@ Reads the tool call on stdin and denies it if it proposes an approach the projec
 
 What it checks:
 
-- **Only tools that change something**: `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Bash`. `Read`, `Glob` and `Grep` are never blocked. The matcher `install-hooks` writes is `Edit|MultiEdit|Write|Bash`, so Claude Code only sends it those four.
+- **Only tools that change something**: `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, `Bash`. `Read`, `Glob` and `Grep` are never blocked. The matcher `install-hooks` writes names the same five, `Edit|MultiEdit|Write|NotebookEdit|Bash`, so Claude Code sends it nothing else. Hooks installed before 7.2 match only `Edit|MultiEdit|Write|Bash`, which leaves notebook edits unchecked: change the matcher by hand, since `install-hooks` leaves a hook that is already there alone.
 - **A Bash command only when it mutates**, so `ls vendor/kestrel-rs` passes and `cargo add kestrel-rs` does not.
 - **Only what a call would put in place.** For an `Edit` that is `new_string`, never `old_string`, so removing an abandoned approach is never mistaken for proposing it.
 - **Only this project's dead ends, by default.** It works out which project it is speaking for the same way session start does (`--project`, then `OMNIMEM_PROJECT`, then the directory name), and only denies for dead ends recorded on that project, or recorded with no project. With `GRAVEYARD_SCOPE=all` it also denies for another project's, and the refusal names the project and doesn't say it was tried here.

@@ -34,7 +34,7 @@ use omnimem_store::Store;
 use serde_json::{Value, json};
 
 /// Tools that put something in place. Read/Glob/Grep are deliberately absent.
-const GUARDED: [&str; 5] = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"];
+pub(crate) const GUARDED: [&str; 5] = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"];
 
 /// The same tools as OpenCode names them, for its plugin (`opencode-plugin.js`
 /// in omnimem-app), which hands its tool calls to this hook as they are. The

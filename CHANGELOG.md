@@ -54,6 +54,8 @@ Daydream: OmniMem learns from the sessions you actually had, behind a gate that 
 - **Deleting a session log takes everything said about it.** Its signals and any kept turns go with it, and the audit log's earlier rows for it keep who, when and what happened but lose their detail. Forgetting a memory that daydream proposed empties the excerpts it was made from
 
 ### Fixed
+- **The Claude Code guard never saw notebook edits.** The hook checks `NotebookEdit` calls, but the matcher `omnimem install-hooks` wrote was `Edit|MultiEdit|Write|Bash`, so Claude Code never sent them. It now writes `Edit|MultiEdit|Write|NotebookEdit|Bash`, and a test keeps the matcher and the hook's list the same. A hook installed earlier keeps its matcher, since `install-hooks` leaves an existing hook alone: add `NotebookEdit` to it by hand
+- `omnimem audit --help` said the log stays empty until `AUDIT_LOG` is set, which hasn't been true since 7.0.7 made `lifecycle` the default
 - **OpenCode can sign in from a tray-installed connection when OmniMem uses only OAuth.** The tray also recognises an existing entry that turned OAuth off and offers to repair it.
 - **A successful read no longer counts as fixing a failed edit of the same file.** When matching a retry by its input, Daydream also checks which tool ran.
 - **Benchmark resets keep other runs' files.** Each v7 benchmark gets its own temporary directory under `OMNIMEM_BENCH_TMP`, and removes only that directory.

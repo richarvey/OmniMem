@@ -25,7 +25,12 @@ use serde_json::{Map, Value, json};
 /// default 1.5s budget is less than loading the embedding model takes.
 const HOOKS: &[(&str, Option<&str>, Option<&str>, u64)] = &[
     ("SessionStart", None, Some("session-start"), 15),
-    ("PreToolUse", Some("Edit|MultiEdit|Write|Bash"), None, 15),
+    (
+        "PreToolUse",
+        Some("Edit|MultiEdit|Write|NotebookEdit|Bash"),
+        None,
+        15,
+    ),
     ("SessionEnd", None, Some("session-end"), 30),
 ];
 
@@ -477,6 +482,22 @@ fn write_settings(path: &Path, settings: &Value) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// The guard's matcher decides which calls Claude Code sends to the
+    /// hook, so it must name every tool the hook checks, or those calls are
+    /// never checked at all.
+    #[test]
+    fn the_guards_matcher_names_every_tool_the_hook_checks() {
+        let (_, matcher, ..) = HOOKS
+            .iter()
+            .find(|(event, ..)| *event == "PreToolUse")
+            .unwrap();
+        let mut named: Vec<&str> = matcher.unwrap().split('|').collect();
+        let mut guarded = crate::hook::GUARDED.to_vec();
+        named.sort_unstable();
+        guarded.sort_unstable();
+        assert_eq!(named, guarded);
+    }
+
     #[test]
     fn an_empty_settings_file_gets_all_three() {
         let mut settings = json!({});
@@ -491,7 +512,7 @@ mod tests {
         );
         assert_eq!(
             settings["hooks"]["PreToolUse"][0]["matcher"],
-            "Edit|MultiEdit|Write|Bash"
+            "Edit|MultiEdit|Write|NotebookEdit|Bash"
         );
         assert_eq!(
             settings["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"],

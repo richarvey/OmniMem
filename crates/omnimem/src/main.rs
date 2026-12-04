@@ -187,9 +187,10 @@ enum Command {
         #[arg(long)]
         audit: bool,
     },
-    /// Show the audit log: who changed what, and when. It stays empty until
-    /// AUDIT_LOG is set to lifecycle, writes or full; see docs/audit-log.md.
-    /// Newest first.
+    /// Show the audit log: who changed what, and when. By default
+    /// (AUDIT_LOG=lifecycle) it records lifecycle changes; writes and full
+    /// record more, and off records nothing. See docs/audit-log.md. Newest
+    /// first.
     Audit {
         /// Only changes to this memory, project or skill key (or this
         /// suppressed topic).

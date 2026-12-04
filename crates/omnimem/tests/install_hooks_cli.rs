@@ -197,7 +197,7 @@ fn claude_codes_hooks_are_shown_then_written_then_found() {
     }
     assert_eq!(
         written["hooks"]["PreToolUse"][0]["matcher"],
-        "Edit|MultiEdit|Write|Bash"
+        "Edit|MultiEdit|Write|NotebookEdit|Bash"
     );
     assert_eq!(written["hooks"]["SessionStart"][0].get("matcher"), None);
 
