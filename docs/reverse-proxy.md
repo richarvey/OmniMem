@@ -1,8 +1,10 @@
 # Authentication and Reverse Proxies
 
+This page covers the bearer token, the proxy configs that put HTTPS in front of OmniMem, and HTTPS from OmniMem itself with no proxy. It's for anyone reaching OmniMem from another machine. If you only use it from the machine it runs on, you need none of this: see [no proxy at all](#no-proxy-at-all).
+
 OmniMem serves everything on port 8765: the MCP endpoint, the OAuth routes when OAuth is on, and the [settings panel](settings-panel.md) at `/admin`. The panel signs people in itself and only opens over HTTPS (or from the same machine). A proxy that terminates TLS must be trusted to report the browser's protocol. `ADMIN_PANEL=false` keeps `/admin` off the network if all you want to expose is MCP.
 
-This page covers the bearer token and some proxy configs. [Using it from multiple machines](remote-access.md) covers OAuth for claude.ai and the 421 and 403 errors.
+[Using it from multiple machines](remote-access.md) covers OAuth for claude.ai and the 421 and 403 errors.
 
 ## The bearer token
 
@@ -10,14 +12,22 @@ Set `MCP_AUTH_TOKEN` and every request to `/mcp` has to carry `Authorization: Be
 
 Where to set it:
 
-- **Desktop app:** the Configuration page, which keeps it in the OS keychain
-- **Linux packages:** `/etc/omnimem/omnimem.env`
-- **Docker:** `-e MCP_AUTH_TOKEN=...` or your Compose file's environment
+| Install | Where |
+|---|---|
+| Desktop app | The settings panel's **Configuration** page (**Access token**), which keeps it in the OS keychain |
+| Linux packages | `/etc/omnimem/omnimem.env` |
+| Docker | `-e MCP_AUTH_TOKEN=...` or your Compose file's environment |
 
 Make a decent one:
 
 ```bash
 openssl rand -base64 32
+```
+
+With a token set, the start-up log says so:
+
+```text
+2026-12-04T17:00:52.379099Z  INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=127.0.0.1:8765 auth="bearer" scheme="http"
 ```
 
 Then give it to your client. Claude Code, for example:
@@ -59,7 +69,7 @@ For `/admin`, `ADMIN_TRUSTED_PROXIES` defaults to `127.0.0.1,::1`. If the proxy 
 
 ### Caddy
 
-```
+```caddyfile
 mcp.example.com {
     reverse_proxy 127.0.0.1:8765 {
         header_up -Forwarded
@@ -132,7 +142,7 @@ You can still put basic auth in front, but only if every client can send it, and
 
 ## HTTPS without a proxy
 
-From 7.2 OmniMem can answer HTTPS itself, which suits a server with nothing else running on it. There are two ways: it fetches the certificate, or you give it one.
+From 7.2 OmniMem can answer HTTPS itself, which suits a server with nothing else running on it. There are two ways: it fetches the certificate, or you give it one. A proxy is still the better choice when the machine serves anything else on port 443.
 
 Either way the port answers HTTPS and only HTTPS: a plain `http://` request gets nothing back. A setting that is half made refuses to start and says what is wrong. The settings panel at `/admin` counts this as HTTPS, so it opens from another machine without `ADMIN_ALLOW_HTTP`.
 
@@ -160,7 +170,12 @@ What it needs, and what it does:
 - **No wildcards**, which this challenge can't prove, and no bare IP addresses.
 - **Setting `MCP_ACME_DOMAIN` agrees to [Let's Encrypt's subscriber agreement](https://letsencrypt.org/repository/)** on your behalf, as certbot's `--agree-tos` does.
 
-`MCP_ACME_DIRECTORY=staging` uses Let's Encrypt's test certificates while you try it out: no client trusts them, and they don't count towards the rate limits. Any other ACME certificate authority works by giving its directory URL there, and `MCP_ACME_ROOT` names the root of one of your own, such as step-ca.
+Two more settings are for other certificate authorities:
+
+| Setting | What it does |
+|---|---|
+| `MCP_ACME_DIRECTORY` | `staging` uses Let's Encrypt's test certificates while you try it out: no client trusts them, and they don't count towards the rate limits. Any other ACME certificate authority works by giving its directory URL here |
+| `MCP_ACME_ROOT` | Names the root of a certificate authority of your own, such as step-ca |
 
 ### You give it a certificate
 
@@ -180,14 +195,12 @@ A few things to know:
 
 - **Whatever made the certificate renews it.** OmniMem checks the two files every minute and serves a renewed pair from the next connection on, with no restart. A pair caught half way through a renewal is left alone and the old one carries on.
 - **The certificate has to cover the name clients use**, and that name goes in `MCP_PUBLIC_URL` (or `OAUTH_BASE_URL`) as usual. `https://127.0.0.1:8765` on the server itself will complain about the name, because no certificate is for `127.0.0.1`.
-- **OmniMem's user has to be able to read both files.** The packaged service runs as `omnimem` and can't see `/home` or `/root`, and certbot's `/etc/letsencrypt/live` is root only. Copying the pair into `/etc/omnimem/tls` from a certbot deploy hook is the easy way: `install -o omnimem -g omnimem -m 600`.
+- **OmniMem's user has to be able to read both files.** The packaged service runs as `omnimem` and can't see `/home` or `/root`, and certbot's `/etc/letsencrypt/live` is root only. Copying the pair into `/etc/omnimem/tls` from a certbot deploy hook is the way I'd do it: `install -o omnimem -g omnimem -m 600`.
 - **It stays on `MCP_PORT`**, 8765 unless you change it.
 
 ### In Docker
 
 Use the 7.2 image and `packaging/docker/compose.acme.yml` for native ACME on port 443, or `packaging/docker/compose.certbot.yml` for validation on port 80. The [Docker guide](../guides/docker.md#https-with-lets-encrypt) covers building the image and selecting the right file. Both wait for an HTTPS response from `/healthz`; an open socket alone doesn't mean the first certificate is ready.
-
-A proxy is still the better choice when the machine serves anything else on port 443.
 
 ## No proxy at all
 

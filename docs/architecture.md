@@ -1,6 +1,6 @@
 # Architecture
 
-OmniMem 7 is one binary. In 6.x it was four containers (Valkey, the Python MCP server, a web UI and an RSS worker) and a Compose file holding them together. Now it's a single process that keeps its own database, serves MCP, runs the RSS scheduler and, on a desktop, draws its own tray icon and settings panel.
+OmniMem 7 is one binary. In 6.x it was four containers (Valkey, the Python MCP server, a web UI and an RSS worker) and a Compose file holding them together. Now it's a single process that keeps its own database, serves MCP and the settings panel, runs the RSS scheduler and, on a desktop, draws its own tray icon. This page is for anyone who wants to know what's inside that process: the crates, the storage, how a recall is ranked, and the decisions behind it.
 
 Nothing leaves your machine unless you ask it to. Embeddings are computed locally, and the Anthropic API is only called for the optional extras.
 
@@ -31,17 +31,39 @@ flowchart LR
     enrich -. "optional" .-> haiku
 ```
 
-Over the network the binary answers three things and nothing else: `/mcp`, the OAuth routes (discovery, register, authorize, token, revoke and the login page) when OAuth is on, and `/healthz`. There's no web UI and no `/metrics` any more. Everything the old dashboard showed lives in the desktop app's [settings panel](settings-panel.md), which is handed to its window through a custom protocol and never touches a socket.
-
 One embedder serves every caller. In 6.x each Python service loaded its own copy of the model, which is a daft way to spend 900 MB.
+
+## What it answers over the network
+
+Four things and nothing else:
+
+| Path | What it is |
+|---|---|
+| `/mcp` | The MCP server, over streamable HTTP |
+| The OAuth routes | Discovery, register, authorize, token, revoke and the login page, when OAuth is on |
+| `/healthz` | A health check, with no sign-in |
+| `/admin` | The [settings panel](settings-panel.md), behind its own sign-in. `ADMIN_PANEL=false` takes it away |
+
+There's no `/metrics` any more, and no web UI on a port of its own. Everything the old dashboard showed lives in the settings panel. In 7.0 that panel was handed to the desktop app's window through a custom protocol and never touched a socket; from 7.1 it's the pages at `/admin`, which the desktop app opens in your browser.
 
 ## How it runs
 
-`omnimem serve` runs headless: the engine, the enrichment worker, the RSS scheduler and the MCP server, configured by environment variables. That's what the Linux packages and the Docker image run.
+| Command | What runs |
+|---|---|
+| `omnimem serve` | Headless: the engine, the enrichment worker, the RSS scheduler and the MCP server, configured by environment variables. That's what the Linux packages and the Docker image run |
+| `omnimem` with no command (on a build with the `desktop` feature) | The desktop app: the same services on background threads, with the platform event loop on the main thread driving a tray or menu bar icon, whose **Settings…** item opens the settings panel. See [the settings panel](settings-panel.md) |
 
-`omnimem` with no command (on a build with the `desktop` feature) runs the desktop app: the same services on background threads, with the platform event loop on the main thread driving a tray or menu bar icon and the settings panel. See [the settings panel](settings-panel.md).
+`serve` says what it started as it comes up:
 
-The other commands are for moving data and poking at a store: `import` (a 6.x backup), `export`, `stats`, `search`, `embed` and `rss` (one ingestion cycle by hand, or `--dry-run` to see what it would fetch). `hook` answers a Claude Code hook, reading the store directly rather than over MCP; see [the hooks guide](claude-code-hook.md).
+```
+… INFO omnimem_embed::engine: loading ONNX embedding model repo="sentence-transformers/all-MiniLM-L6-v2" file=onnx/model.onnx
+… INFO omnimem_embed::engine: ONNX embedding model loaded dimension=384 pooling=Mean max_seq_length=256 …
+… INFO omnimem_app::services: ANTHROPIC_API_KEY not set: Claude Haiku features are off and RSS summaries fall back to truncation
+… INFO omnimem_engine::llm: enrichment worker started
+… INFO omnimem_mcp::http: settings panel at /admin address=127.0.0.1:8765
+```
+
+The other commands are for moving data and poking at a store: `import` (a backup, 6.x's or 7's), `export`, `stats`, `search`, `embed` and `rss` (one ingestion cycle by hand, or `--dry-run` to see what it would fetch). `hook` answers a Claude Code hook, reading the store directly rather than over MCP; see [the hooks guide](claude-code-hook.md). The [quick start](quick-start.md#the-other-commands) lists every command.
 
 ## Crates
 
@@ -57,16 +79,23 @@ The other commands are for moving data and poking at a store: `import` (a 6.x ba
 | `omnimem-scrub` | The scrub gate (7.2): gitleaks-format rules, the `RawText` and `CleanText` types that keep unscanned text from being printed or stored, fingerprints of secrets you name. No model, no network, no logging |
 | `omnimem-scrub-wasm` | The same gate as a `.wasm`, for the panel's in-browser scan of an upload |
 | `omnimem-transcripts` | Session logs from AI clients (7.2): one model of a session, and an adapter for each client that reads its files into it |
-| `omnimem-settings` | The settings panel's pages, rendered in-process. No HTTP routes |
+| `omnimem-settings` | The settings panel's pages, its routes, and the sign-in that guards them at `/admin` |
 | `omnimem-app` | What the server and the desktop app share: opening the engine, running the services, the data folder, the single-instance lock |
-| `omnimem-desktop` | The tray or menu bar icon, the settings panel, start at login |
+| `omnimem-desktop` | The tray or menu bar icon, opening the settings panel, start at login |
 | `omnimem` | The binary and its subcommands |
 
-The GUI crate sits outside the workspace's default members, so a plain `cargo build` needs no GTK or WebKitGTK.
+The GUI crate sits outside the workspace's default members, so a plain `cargo build` needs no GTK.
 
 ## Storage
 
-One SQLite file in WAL mode. By default that's `/var/lib/omnimem/omnimem.db` on a Linux server install, or `omnimem.db` in the desktop app's data folder for everything else, `omnimem serve` included; `OMNIMEM_DB` (or `--db`) points it anywhere. `feeds.yml` and the `backups/` folder live beside it.
+One SQLite file in WAL mode. `feeds.yml` and the `backups/` folder live beside it.
+
+| Install | Where the database is by default |
+|---|---|
+| A Linux server install | `/var/lib/omnimem/omnimem.db` |
+| Everything else, `omnimem serve` included | `omnimem.db` in the desktop app's data folder |
+
+`OMNIMEM_DB` (or `--db`) points it anywhere.
 
 | Table | What's in it |
 |---|---|
@@ -75,6 +104,9 @@ One SQLite file in WAL mode. By default that's `/var/lib/omnimem/omnimem.db` on 
 | `kv` | Everything that was a non-memory Valkey key: `meta:*` hashes, recall logs, suppressed topics, caches. Expiry is enforced on read |
 | `enrich_queue` | Fact extraction jobs. Durable, so a crash no longer loses one |
 | `oauth_clients`, `oauth_codes`, `oauth_tokens` | OAuth state. Codes and tokens are stored as SHA-256 hashes, so a copy of the database holds nothing a client could present |
+| `audit` | The [audit log](audit-log.md), one row per change |
+| `transcript_sources`, `transcript_sessions`, `daydream_signals` | [Daydream](daydream.md) (7.2): where session logs are and how far each was read, one row per session read, and what the detectors found. Never the conversation itself |
+| `scrub_rules`, `scrub_fingerprints` | The scrub gate (7.2): your own rule files and allowlist entries, and registered secrets as a salted SHA-256 and a length |
 
 Keys are unchanged from 6.x (`mem:episodic:{ULID}`, `mem:project:{name}`, `mem:knowledge:{id}`, `mem:preference:{ULID}`, `mem:skill:gen:{domain}-{user}`), and the [memory type specifications](memory-types.md) document every field.
 
@@ -111,12 +143,22 @@ The ranking formula:
 score = similarity x surface_score x recency x experience_weight x date_boost
 ```
 
-- **Surface score** comes from the lifecycle state: active 1.0, deprioritised 0.2 (`DEPRIORITISED_WEIGHT`), archived 0.
-- **Recency** declines steadily from the day a memory is written, reaching 0.9 at `RECENCY_DECAY_DAYS` (90), after which it loses 5% per 30 days and bottoms out at 0.3. Yesterday's memory outranks an identical one from three months ago, and an abandoned-approach warning never falls below 0.6 however old it is. 6.x stayed at 1.0 for the first 90 days, so past them the multiplier is 0.1 lower than it was; the floor and weak band below read raw similarity, so that reorders results without dropping or flagging any.
-- **Experience weight** rewards hard-won lessons, up to 1.8x for effort 5. [Features in depth](features.md#experience-scoring) has the table.
-- **Date boost** (up to 1.5x) applies when the query mentions a date and the memory has an `event_date` close to it.
+| Term | Where it comes from |
+|---|---|
+| Surface score | The lifecycle state: active 1.0, deprioritised 0.2 (`DEPRIORITISED_WEIGHT`), archived 0 |
+| Recency | Declines steadily from the day a memory is written, reaching 0.9 at `RECENCY_DECAY_DAYS` (90), after which it loses 5% per 30 days and bottoms out at 0.3. An abandoned-approach warning never falls below 0.6 however old it is |
+| Experience weight | Rewards hard-won lessons, up to 1.8x for effort 5. [Features in depth](features.md#experience-scoring) has the table |
+| Date boost | Up to 1.5x, when the query mentions a date and the memory has an `event_date` close to it |
 
-A deprioritised memory whose reinstate hints match the query comes back as a reinstate candidate with a fixed score of 0.6. Results whose raw similarity falls below `RECALL_MIN_SCORE` (0.15) are dropped, and ones under `RECALL_WEAK_SCORE` (0.40) are flagged `weak_match`, so `top_k` is a ceiling rather than a quota. When an extracted fact and its verbatim source both make the cut, the source wins.
+Recency means yesterday's memory outranks an identical one from three months ago. 6.x stayed at 1.0 for the first 90 days, so past them the multiplier is 0.1 lower than it was; the floor and weak band below read raw similarity, so that reorders results without dropping or flagging any.
+
+After the formula, three rules decide what you get back:
+
+- **Reinstate candidates.** A deprioritised memory whose reinstate hints match the query comes back as a reinstate candidate with a fixed score of 0.6.
+- **The floor and the weak band.** Results whose raw similarity falls below `RECALL_MIN_SCORE` (0.15) are dropped, and ones under `RECALL_WEAK_SCORE` (0.40) are flagged `weak_match`, so `top_k` is a ceiling rather than a quota.
+- **Facts fold into their sources.** When an extracted fact and its verbatim source both make the cut, the source wins.
+
+A memory's [trust](features.md#trust) weighs on the final score too, and so does [whether it's still true](bitemporal.md).
 
 ## Design decisions that still hold
 
@@ -130,8 +172,10 @@ A deprioritised memory whose reinstate hints match the query comes back as a rei
 
 ## Compared with 6.x
 
-What stays the same: the 48 tool names 6.x had (7.0.12 adds a 49th, `end_validity`), parameters and defaults, the JSON they return, the vectors, skill bodies, the backup file format, skill bundles, `feeds.yml`, and every environment variable apart from the Valkey and web UI ones. Three things changed on purpose: the tool descriptions were trimmed (the `Args:` blocks duplicated the schema; the full guidance moved to `docs/agent-guide.md`), recall scoring differs in recency, the abandoned weight and auto-suppression, all covered above, and project-namespace results carry their `tags`, which 6.x's project index never returned.
+| | What |
+|---|---|
+| Stays the same | The 48 tool names 6.x had (7.0.12 adds a 49th, `end_validity`, and 7.2 a 50th, `submit_session_log`), parameters and defaults, the JSON they return, the vectors, skill bodies, the backup file format, skill bundles, `feeds.yml`, and every environment variable apart from the Valkey and web UI ones |
+| Changed on purpose | Three things. The tool descriptions were trimmed (the `Args:` blocks duplicated the schema; the full guidance moved to `docs/agent-guide.md`). Recall scoring differs in recency, the abandoned weight and auto-suppression, all covered above. Project-namespace results carry their `tags`, which 6.x's project index never returned |
+| Gone | Valkey, the Compose stack, the web UI and `/metrics` over HTTP, the SSE transport (streamable HTTP, and from 7.2 [stdio](stdio.md) for a client that starts OmniMem itself) and the PyTorch backend |
 
-What's gone: Valkey, the Compose stack, the web UI and `/metrics` over HTTP, the SSE transport (streamable HTTP, and from 7.2 [stdio](stdio.md) for a client that starts OmniMem itself) and the PyTorch backend.
-
-To move across, run `dump_to_file` on 6.x and import the file with `omnimem import <file>` or the desktop app's Backups page. The full port plan, with the evidence for each phase, is in [rust-port-plan.md](rust-port-plan.md).
+To move across, run `dump_to_file` on 6.x and import the file with `omnimem import <file>` or the settings panel's Backups page. The full port plan, with the evidence for each phase, is in [rust-port-plan.md](rust-port-plan.md).

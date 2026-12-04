@@ -1,6 +1,8 @@
 # OmniMem Cloud
 
-OmniMem Cloud is for running OmniMem yourself and still having somewhere to see that it's there and healthy. Any OmniMem can enrol: the server package, the Docker image, the desktop app, or an instance in your own AWS account launched from AWS Marketplace. Your memories stay where they are. The cloud side is a control plane: it knows your instance exists, which version it runs and whether it has checked in lately, and for a Marketplace instance where it runs, which is what lets it give that one a name under `omnimem.cloud`. It never holds a memory, your MCP token, or anything that could read one.
+OmniMem Cloud is for running OmniMem yourself and still having somewhere to see that it's there and healthy. Any OmniMem can enrol: the server package, the Docker image, the desktop app, or an instance in your own AWS account launched from AWS Marketplace. Your memories stay where they are.
+
+The cloud side is a control plane: it knows your instance exists, which version it runs and whether it has checked in lately, and for a Marketplace instance where it runs, which is what lets it give that one a name under `omnimem.cloud`. It never holds a memory, your MCP token, or anything that could read one.
 
 It's off until you enrol an instance, and you can leave whenever you like.
 
@@ -19,25 +21,11 @@ On a server installed from the package, run it as OmniMem's user so the key ends
 
 That's it. A running OmniMem notices within a minute and starts reporting, then once an hour. No restart, no open ports: the instance only ever calls out.
 
-## The instance's name
-
-An instance launched from OmniMem on AWS Marketplace gets more than a place on the dashboard. Enrolling gives it a name, `<the name you chose>.<its region>.omnimem.cloud`, for example `team-memory.eu-west-1.omnimem.cloud`, and the command prints it. The control plane points that name at the address your instance's reports come from, so it follows the instance when a stop and start gives it a new address, within a minute or so of OmniMem starting.
-
-The name is yours to use or ignore. To serve HTTPS at it, with a certificate OmniMem fetches and renews itself:
-
-```bash
-sudo omnimem-https team-memory.eu-west-1.omnimem.cloud
-```
-
-An OmniMem running anywhere else enrols without a name, and the command says so. Whatever name was chosen with the code stays free.
-
-Two things to know. The address is the one the report arrived from, so the instance needs a public IPv4 address of its own; behind a NAT gateway the name would point at the gateway. And the name is public: anyone can look it up, as with any DNS record, though it tells them nothing but an address.
-
-## What enrolling does
+### What enrolling does
 
 - **It makes a key on your machine.** An Ed25519 key pair is generated there and the private half never leaves it. It's kept in `cloud/instance.json` in the data folder, readable only by OmniMem's user.
-- **On an EC2 instance, it says where it runs.** Every EC2 instance can read a document about itself from the metadata service: its region, account and instance id, and the Marketplace product it was launched from, with AWS's signature over it. Enrolling sends that document and the signature, once. It is how the control plane knows the instance came from the Marketplace listing, and which region its name belongs in. It is not a credential: it lets nobody into your account or your instance. From an EC2 instance that isn't a Marketplace one the document is checked and dropped, and nothing from it is kept. Anywhere else there is no such document, and nothing about where the machine runs is sent.
 - **It sends the public half with your code.** From then on the instance proves who it is by signing each request. There's no shared password that could leak from either end, and nothing the control plane holds lets it act as your instance.
+- **On an EC2 instance, it says where it runs.** Every EC2 instance can read a document about itself from the metadata service: its region, account and instance id, and the Marketplace product it was launched from, with AWS's signature over it. Enrolling sends that document and the signature, once. It is how the control plane knows the instance came from the Marketplace listing, and which region its name belongs in. It is not a credential: it lets nobody into your account or your instance. From an EC2 instance that isn't a Marketplace one the document is checked and dropped, and nothing from it is kept. Anywhere else there is no such document, and nothing about where the machine runs is sent.
 
 ## What is reported
 
@@ -58,17 +46,43 @@ Once an hour, this and nothing else:
 
 A version, some times and some counts. There is no field a memory's text, a project name or a tag could travel in, and the control plane refuses a report that has any field it doesn't know, so a later OmniMem can't quietly start sending more.
 
-You don't have to take that on trust:
+You don't have to take that on trust. This prints exactly what your instance would send, without sending it:
 
 ```bash
 omnimem cloud report
 ```
 
-prints exactly what your instance would send, without sending it.
+## Checking and leaving
+
+```bash
+omnimem cloud status     # whether this instance is enrolled, and as what
+omnimem cloud leave      # the control plane forgets it, and the key is deleted
+```
+
+After leaving, nothing more is sent. If the control plane can't be reached, `leave` keeps the key so you can try again; deleting `cloud/instance.json` by hand stops the reports as well.
+
+## The instance's name
+
+An instance launched from OmniMem on AWS Marketplace gets more than a place on the dashboard. Enrolling gives it a name, `<the name you chose>.<its region>.omnimem.cloud`, for example `team-memory.eu-west-1.omnimem.cloud`, and the command prints it. The control plane points that name at the address your instance's reports come from, so it follows the instance when a stop and start gives it a new address, within a minute or so of OmniMem starting.
+
+The name is yours to use or ignore. To serve HTTPS at it, with a certificate OmniMem fetches and renews itself:
+
+```bash
+sudo omnimem-https team-memory.eu-west-1.omnimem.cloud
+```
+
+An OmniMem running anywhere else enrols without a name, and the command says so. Whatever name was chosen with the code stays free.
+
+Two things to know:
+
+- **The instance needs a public IPv4 address of its own.** The address is the one the report arrived from, so behind a NAT gateway the name would point at the gateway.
+- **The name is public.** Anyone can look it up, as with any DNS record, though it tells them nothing but an address.
 
 ## A tunnel from the dashboard
 
 An enrolled instance on a Linux server can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance has joined OmniMem Cloud's WireGuard server and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the instance leaves.
+
+> The control plane can't offer a tunnel yet: this is the instance's half.
 
 It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
 
@@ -79,13 +93,13 @@ It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This i
 - **It never reroutes your machine**: only the tunnel's own network goes down it
 - **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
 
-A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's Tunnel page shows whichever is running. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
-
-> The control plane can't offer a tunnel yet: this is the instance's half.
+A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's **Tunnel** page shows whichever is running. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
 
 ## Backups
 
 For $3 a month an instance, OmniMem Cloud keeps a backup a day for two months. It can't read any of them: each one is sealed on your machine before it leaves, with a key that is made there and never sent. That is the whole point, and it has one consequence you can't get round: **the recovery code is yours to keep, and there is no reset.** Lose the machine and the code together and the backups are noise, to you, to us and to anyone else.
+
+### Switching them on
 
 Switch backups on for the instance in the dashboard, then make its key. In the instance's settings panel that is **Backups**, under OmniMem Cloud, **Make the backup key**; or on the machine:
 
@@ -97,15 +111,21 @@ Either way it makes the key and shows the recovery code, 14 groups of four chara
 
 The panel's Backups page then lists what OmniMem Cloud holds for your account, each to restore (with its settings, if you tick the box), download or delete, with **Back up now** and **Show the recovery code** above the list. The same from the command line:
 
-```bash
-omnimem cloud backup now       # one now, without waiting for the time
-omnimem cloud backup list      # what is held for your account, and until when
-omnimem cloud backup restore   # the newest one, or name one: restore bkp_…
-omnimem cloud backup download  # save one to a file, still sealed
-omnimem cloud backup delete bkp_…
-```
+| Command | What it does |
+|---|---|
+| `omnimem cloud backup setup` | Makes this instance's backup key and shows the recovery code. With `--code`, takes the key from a recovery code you kept |
+| `omnimem cloud backup code` | Prints the recovery code again |
+| `omnimem cloud backup now` | One now, without waiting for the time |
+| `omnimem cloud backup list` | What is held for your account, and until when |
+| `omnimem cloud backup restore` | The newest one, or name one: `restore bkp_…`. `--settings` puts settings back too, and `--file` restores a file you downloaded |
+| `omnimem cloud backup download` | Saves one to a file, still sealed |
+| `omnimem cloud backup open <file> --out <folder>` | Opens a backup file into plain files |
+| `omnimem cloud backup delete bkp_…` | Deletes one backup from OmniMem Cloud |
+| `omnimem cloud backup forget-key` | Deletes this instance's backup key. Its backups then open only with the recovery code |
 
-A backup holds three things:
+### What a backup holds
+
+Three things:
 
 - **every memory**, as `omnimem export` writes them
 - **your reading list** of RSS feeds
@@ -113,9 +133,17 @@ A backup holds three things:
 
 Left out are the few settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the address and port it listens on (`MCP_HOST`, `MCP_PORT`), and files on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `WIREGUARD_CONFIG_FILE`, `SCRUB_RULES_FILE`, `BACKUP_DIR`). The audit log is not in a backup either.
 
-**Restoring** fetches the backup, opens it with the key and merges it into the store, the same merge as restoring a backup file. What is there is backed up first, into the ordinary backups folder as `before_cloud_restore_….json`, so a restore can be undone. A restore puts back memories and the reading list. Settings are only put back when you say so, with `--settings`, on the machine itself: they go into its settings file, the command names each one it set (never its value), and they take effect when OmniMem is next started. You can also ask for a restore from the dashboard, and the instance does it the next time it asks, within a minute or so; that never touches settings. `CLOUD_RESTORE=false` refuses those, leaving the command on the machine as the only way.
+### Restoring
 
-**To set up a new machine from a lost one's backup**, install OmniMem somewhere new, start it, enrol it to the same account, and give it the code:
+Restoring fetches the backup, opens it with the key and merges it into the store, the same merge as restoring a backup file. What is there is backed up first, into the ordinary backups folder as `before_cloud_restore_….json`, so a restore can be undone.
+
+A restore puts back memories and the reading list. Settings are only put back when you say so, with `--settings`, on the machine itself: they go into its settings file, the command names each one it set (never its value), and they take effect when OmniMem is next started.
+
+You can also ask for a restore from the dashboard, and the instance does it the next time it asks, within a minute or so; that never touches settings. `CLOUD_RESTORE=false` refuses those, leaving the command on the machine as the only way.
+
+### A new machine from a lost one's backup
+
+Install OmniMem somewhere new, start it, enrol it to the same account, and give it the code:
 
 ```bash
 omnimem cloud enrol 7KQM-2XWP-9HRT
@@ -134,7 +162,7 @@ omnimem cloud backup restore --file omnimem-backup-20261130-0230.ombak --setting
 
 `omnimem cloud backup open <file> --out <folder>` opens one into `backup.json`, which `omnimem import` reads, and `settings.env`. Both are plain text with your secrets in them, readable only by you, and yours to delete when you are done.
 
-What we hold and what we don't:
+### What we hold and what we don't
 
 - **We hold sealed bytes, and facts about them**: when a backup was made, how big it is, how many records the instance said it holds, which OmniMem version made it, and a short id for the key that sealed it. The id is a hash that says two backups share a key; it says nothing about the key
 - **We never hold the key or the code.** Nothing here sends either, and the control plane has no field for them
@@ -142,16 +170,9 @@ What we hold and what we don't:
 - **Only your account reaches your backups.** Any instance enrolled to your account can list and fetch them, which is how a replacement gets them back; without the code they are no use to it either
 - **Two months means two months.** A backup is deleted for good 62 days after it was made, and one you delete is gone at once. Stop paying, or leave, and no new ones are taken, while those already held stay until their own two months are up
 
+### How big a backup can be
+
 A backup is built in memory before it is sent, so the instance needs free memory of a few times the backup's size for a moment each day. That is small: a store of 8,500 memories is under 10 MB before it is compressed. A backup larger than 100 MB sealed is refused, and one that is more than 100 MB as plain JSON can't be restored by a running OmniMem yet: `omnimem import` on the opened file is the way for a store that size.
-
-## Checking and leaving
-
-```bash
-omnimem cloud status     # whether this instance is enrolled, and as what
-omnimem cloud leave      # the control plane forgets it, and the key is deleted
-```
-
-After leaving, nothing more is sent. If the control plane can't be reached, `leave` keeps the key so you can try again; deleting `cloud/instance.json` by hand stops the reports just as well.
 
 ## Running a control plane of your own
 

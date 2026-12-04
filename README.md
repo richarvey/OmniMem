@@ -1,5 +1,10 @@
 <p align="center">
-  <a href="https://omnimem.org"><img src="docs/images/omnimem-logo.png" alt="OmniMem" width="420"></a>
+  <a href="https://omnimem.org">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/images/omnimem-logo-horizontal-dark.png">
+      <img src="docs/images/omnimem-logo-horizontal.png" alt="OmniMem" width="360">
+    </picture>
+  </a>
 </p>
 
 <p align="center"><a href="https://code.squarecows.com/ric/omnimem/actions?workflow=checks.yml"><img src="https://code.squarecows.com/ric/omnimem/raw/branch/badges/coverage-v7.svg" alt="Test coverage"></a> <a href="https://glama.ai/mcp/servers/richarvey/OmniMem"><img src="https://glama.ai/mcp/servers/richarvey/OmniMem/badges/score.svg" alt="OmniMem MCP server – quality and maintenance score on Glama"></a></p>

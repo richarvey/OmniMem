@@ -1,6 +1,13 @@
 # The Skill Compiler
 
-Memories tell an agent what happened. A skill tells it how you work.
+Memories tell an agent what happened. A skill tells it how you work. This page covers how OmniMem compiles a skill from your experience, who has to accept one before it's written, and the settings that tune it. Read it if you want your agent to load a `SKILL.md` built from your own record, or if you need to know what stops an agent writing one by itself.
+
+The whole thing is two calls and a yes from you:
+
+```python
+compile_skill("python")                 # propose: returns a draft, or a diff for a recompile
+compile_skill("python", mode="write")   # commit that draft, once you have accepted it
+```
 
 A skill in OmniMem isn't a list of instructions somebody wrote once, and it's never finished. It's built the way you build a skill yourself: by doing the work, failing at some of it, getting the rest right, and noticing which lessons keep coming back. OmniMem compiles skills from exactly that record. As new experience and new dead ends land, the skill evolves with them (with your say-so), so the agent gets quicker and more precise at helping you get where you're going.
 
@@ -8,10 +15,10 @@ A skill in OmniMem isn't a list of instructions somebody wrote once, and it's ne
 
 ## The write gate
 
-The premise is simple. A bad memory is noise: recall ranks it, dilutes it, and you move on. A bad skill is policy: the agent obeys it. So a bad lesson can't become policy quietly.
+The premise is that a bad memory is noise: recall ranks it, dilutes it, and you move on. A bad skill is policy: the agent obeys it. So a bad lesson can't become policy quietly.
 
 - **A pattern earns a rule, an episode doesn't.** A lesson has to recur across `min_reinforcement` memories (2 by default) before it compiles. One strong lesson can jump the queue if you `bless()` it.
-- **Nothing writes silently, and the agent can't accept for you.** `compile_skill` proposes a diff with a change summary sorted by risk. A person accepts it (see below), and then it commits exactly what was shown. Recompiles that rewrite or remove a rule are flagged loudly; simple additions stay cheap.
+- **Nothing writes silently, and the agent can't accept for you.** `compile_skill` proposes a diff with a change summary sorted by risk. A person accepts it (see below), and then it commits exactly what was shown. Recompiles that rewrite or remove a rule are flagged loudly; additions stay cheap.
 - **Derived, never hand-edited.** The memories are the source of truth and the skill is build output. Want different guidance? Update the memories and recompile.
 - **Suggested, never auto-loaded.** The briefing recommends skills. You and the agent decide what loads.
 - **Reference material is promoted, never absorbed.** Articles only reach a skill through `promote_knowledge(key, domain=...)`, a deliberate act that stands in for the reinforcement an article can't earn. Promoted articles compile into their own Reference section, each citing its source. An article with discrete guidance (a "5 things to avoid" list, say) can be promoted with `rules=[{kind, text}, ...]`: the agent drafts the items, you approve them, and each becomes its own bullet rather than one summary line. That extraction happens at promotion, under review, never at compile, so compiling stays deterministic. Volatile facts like version numbers belong in the knowledge namespace, looked up with `recall()`.
@@ -20,9 +27,21 @@ The premise is simple. A bad memory is noise: recall ranks it, dilutes it, and y
 
 Early versions treated `mode="write"` as the accept, which meant an agent could propose a skill and then approve it itself. From 7.0.6 it can't. `compile_skill(mode="propose")` is still open to the agent, but `mode="write"` over MCP is a request: OmniMem asks you, and only your answer commits it. This is the `HUMAN_APPROVAL` setting, and its default is `human`.
 
-- **Your client asks you.** If the client supports MCP elicitation, you get a question with the domain, the line counts, the rule counts and the start of the diff (or the draft, for a new skill), with Accept and Decline. Accept writes exactly the stashed draft. Decline or dismiss writes nothing and the call returns `declined` or `cancelled`; the proposal stays stashed, so you can still accept it from the settings panel. You get ten minutes to answer, or the proposal's lifetime if that's shorter.
-- **Your client can't ask.** The call returns `awaiting_approval` and the proposal waits. Open OmniMem's settings panel, go to Skills, and accept it under **Pending proposals**, which lists every stashed proposal with its diff or draft. The Skills link in the sidebar shows how many are waiting. A headless `omnimem serve` has no window, so there you need a client that supports elicitation.
-- **You'd rather not be asked.** `HUMAN_APPROVAL=agent` restores the 6.x behaviour, where the agent's `mode="write"` commits.
+| Your situation | What happens |
+|---|---|
+| **Your client asks you** | If the client supports MCP elicitation, you get a question with the domain, the line counts, the rule counts and the start of the diff (or the draft, for a new skill), with Accept and Decline. Accept writes exactly the stashed draft. Decline or dismiss writes nothing and the call returns `declined` or `cancelled`; the proposal stays stashed, so you can still accept it from the settings panel. You get ten minutes to answer, or the proposal's lifetime if that's shorter. |
+| **Your client can't ask** | The call returns `awaiting_approval` and the proposal waits. Open OmniMem's settings panel, go to Skills, and accept it under **Pending proposals**, which lists every stashed proposal with its diff or draft. The Skills link in the sidebar shows how many are waiting. |
+| **You'd rather not be asked** | `HUMAN_APPROVAL=agent` restores the 6.x behaviour, where the agent's `mode="write"` commits. |
+
+On a server with no desktop app the panel is still there, at `/admin` on the MCP port. Run `omnimem admin-link` on the server for a link that signs you in:
+
+```console
+$ omnimem admin-link
+http://127.0.0.1:8765/admin/sign-in?code=Jq7…
+Open it within 5 minutes; it works once.
+```
+
+[The settings panel](settings-panel.md#on-a-server) has the other ways in. Only an install with the panel turned off (`ADMIN_PANEL=false`) has nowhere to accept a proposal by hand, so there you need a client that supports elicitation.
 
 Either way the stale check still applies: if the stored skill changed after the proposal, nothing is written. And if the agent replaces the proposal while you're reading the old one, your yes doesn't carry over to the new one.
 
@@ -58,7 +77,7 @@ Every skill carries a fixed operating contract telling the agent to keep recordi
 
 Your RSS feeds double as an early warning system. The briefing's knowledge watch compares recent articles (the last `SKILL_KNOWLEDGE_WATCH_DAYS`, 14) against each skill and surfaces the relevant ones, flagging a possible contradiction when an article's language opposes one of the skill's rules. Nothing changes by itself. You review it, promote the article if it belongs, or ignore it and let it age out.
 
-The settings panel shows the same suggestions, on the dashboard under Requires your attention and on the Skills page under Suggested for your skills. **Add to skill** promotes the article to that skill's domain and drafts the skill with it, and the draft waits in Pending proposals until you accept it, so the skill only changes when you say so. **Dismiss** stops that article being suggested for that skill, in the panel and in the briefing alike.
+The settings panel shows the same suggestions, on the dashboard under **Requires your attention** and on the Skills page under **Suggested for your skills**. **Add to skill** promotes the article to that skill's domain and drafts the skill with it, and the draft waits in **Pending proposals** until you accept it, so the skill only changes when you say so. **Dismiss** stops that article being suggested for that skill, in the panel and in the briefing alike.
 
 ## Feed influence
 
@@ -67,28 +86,6 @@ Promotion is vetting one article at a time. Feed influence is the standing versi
 The write gate still applies. Feed watch items only arrive through a proposed, reviewed compile, the section is labelled as unvetted current signal rather than procedure, and its natural churn (articles arrive, articles expire) counts as low risk in the change summary, so rotations don't drown out real rule changes. Feeds don't bootstrap a skill either: a domain with no experience and no promoted references still won't compile from a feed alone.
 
 Exported skill bundles carry the influencing feeds (name, URL, topics, mode and score), so a skill stays fed wherever you import it. Feeds missing from the receiving reading list are added; feeds already there at most gain the influence entry they lacked. Nothing existing is rewritten.
-
-## Storage
-
-A skill is stored whole under `mem:skill:gen:{domain}-{user}`, where the user part is `OMNIMEM_USER` (`local` by default). Its discovery metadata (name, description, domain) is embedded for search; the body is kept intact and returned intact. `export_path` mirrors a copy to disk under `SKILL_EXPORT_DIR` (a `skills` folder in the backup folder by default).
-
-Domains are free-form, with a "did you mean" guard, so `py` resolves to `python` instead of scattering your lessons across tags that never reach the threshold.
-
-Compiling is deterministic: the same source memories render a byte-identical body apart from the `compiled_at` line. The Rust compiler is checked against a golden fixture the 6.7.1 Python wrote, so skills imported from 6.x recompile with no diff. (Until cut-over the banner in a compiled skill still says Valkey, because changing it would turn every recompile into a diff.)
-
-The field-by-field spec is in [memory-skill.md](memory-skill.md).
-
-## Tools
-
-| Tool | What it does |
-|---|---|
-| `compile_skill(domain, mode?, min_reinforcement?, include_graveyard?, export_path?, description?)` | Compile a domain's experience and graveyard into a `SKILL.md`. `propose` (default) returns a reviewable diff; `write` commits only a previously proposed and accepted draft. The description is yours: set it with `description`, and recompiles keep it |
-| `find_skills(query_or_domain)` | Ranked skills above `SKILL_MIN_SCORE` (0.25), each with a `high` or `low` confidence. An empty list is a real answer |
-| `get_skill(skill_id)` | The whole body, by key (`mem:skill:gen:python-ric`), name (`python-ric`) or bare domain (`python`) |
-| `bless(memory_key)` | Let one strong lesson past the reinforcement gate at the next compile |
-| `promote_knowledge(key, domain?, demote?, rules?)` | Feed an article into a domain's skill as reference material (see [RSS and knowledge](rss-knowledge.md)) |
-
-The settings panel's Skills page can also create a skill through the same propose-and-accept gate, delete one, and export or import bundles. See [the settings panel](settings-panel.md#skill-export-and-import).
 
 ## The auto skill scan
 
@@ -104,10 +101,32 @@ Ignoring a draft declines it. The proposal expires after `SKILL_PROPOSAL_TTL_SEC
 The Skills page's **Could become skills** section shows the scan's working. It lists the domains with no skill yet (up to ten, biggest first) that have at least one lesson, with how many of their memories carry one, how many rules clear the gate, and what each still needs before the scan would draft it. From there you can:
 
 - **Look for new skills**, which runs the scan now rather than waiting for an agent's next briefing. It restarts the 24-hour clock.
-- **Draft it anyway**, for a domain short of the scan's bar (fewer than three memories, say, or a rule from one project only). That's the same propose a New skill makes, so it still needs a rule that clears the gate.
+- **Draft it anyway**, for a domain short of the scan's bar (fewer than three memories, say, or a rule from one project only). That's the same propose a **New skill** makes, so it still needs a rule that clears the gate.
 - **Bless** a memory whose lesson has only been seen once, which carries that lesson over the gate on its own, as `bless()` does over MCP.
 
-Whatever you draft waits in Pending proposals like any other.
+Whatever you draft waits in **Pending proposals** like any other.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `compile_skill(domain, mode?, min_reinforcement?, include_graveyard?, export_path?, description?)` | Compile a domain's experience and graveyard into a `SKILL.md`. `propose` (default) returns a reviewable diff; `write` commits only a previously proposed and accepted draft. The description is yours: set it with `description`, and recompiles keep it |
+| `find_skills(query_or_domain)` | Ranked skills above `SKILL_MIN_SCORE` (0.25), each with a `high` or `low` confidence. An empty list is a real answer |
+| `get_skill(skill_id)` | The whole body, by key (`mem:skill:gen:python-ric`), name (`python-ric`) or bare domain (`python`) |
+| `bless(memory_key)` | Let one strong lesson past the reinforcement gate at the next compile |
+| `promote_knowledge(key, domain?, demote?, rules?)` | Feed an article into a domain's skill as reference material (see [RSS and knowledge](rss-knowledge.md)) |
+
+The settings panel's Skills page can also create a skill through the same propose-and-accept gate, delete one, and export or import bundles. See [the settings panel](settings-panel.md#skill-export-and-import).
+
+## Storage
+
+A skill is stored whole under `mem:skill:gen:{domain}-{user}`, where the user part is `OMNIMEM_USER` (`local` by default). Its discovery metadata (name, description, domain) is embedded for search; the body is kept intact and returned intact. `export_path` mirrors a copy to disk under `SKILL_EXPORT_DIR` (a `skills` folder in the backup folder by default).
+
+Domains are free-form, with a "did you mean" guard, so `py` resolves to `python` instead of scattering your lessons across tags that never reach the threshold.
+
+Compiling is deterministic: the same source memories render a byte-identical body apart from the `compiled_at` line. The Rust compiler is checked against a golden fixture the 6.7.1 Python wrote, so skills imported from 6.x recompile with no diff. (Until cut-over the banner in a compiled skill still says Valkey, because changing it would turn every recompile into a diff.)
+
+The field-by-field spec is in [memory-skill.md](memory-skill.md).
 
 ## Tuning
 
@@ -116,6 +135,7 @@ All of these are in the [configuration reference](configuration.md):
 | Variable | Default | What it does |
 |---|---|---|
 | `OMNIMEM_USER` | `local` | The user part of generated skill names |
+| `HUMAN_APPROVAL` | `human` | Who accepts a write: `human` asks a person, `agent` lets the agent's `mode="write"` commit. `HUMAN_APPROVAL_SKILLS` sets it for skills alone |
 | `SKILL_CLUSTER_THRESHOLD` | 0.80 | Similarity that makes two lessons the same rule |
 | `SKILL_DOMAIN_SUGGEST_THRESHOLD` | 0.60 | The "did you mean" guard for domains |
 | `SKILL_PROPOSAL_TTL_SECONDS` | 86400 | How long a proposal stays committable |

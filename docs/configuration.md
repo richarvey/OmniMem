@@ -1,37 +1,74 @@
 # Configuration
 
-OmniMem runs happily with no configuration at all: it listens on `127.0.0.1:8765`, keeps everything local, and turns the Claude Haiku features off until you give it an API key. This page covers everything you can change.
+OmniMem runs with no configuration at all: it listens on `127.0.0.1:8765`, keeps everything local, and leaves the Claude Haiku features off until you give it an API key. This page lists every setting you can change, with its default.
+
+Change a setting on the settings panel's **Configuration** page, in `omnimem.env`, or as an environment variable. Whichever you use, it applies the next time OmniMem starts.
 
 ## Where settings live
 
-**The settings panel** has a **Configuration** page (**Settings… → Configuration** on a desktop, `/admin/configuration` on a server; see [the settings panel](settings-panel.md)). On a desktop, ordinary settings are saved to `omnimem.env` in the [data folder](quick-start.md#install-the-desktop-app) and secrets go to your operating system's keychain (Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux). On a server, both go into the settings file it loaded, if OmniMem may write it. Secrets are never shown again once saved. Those are:
+| Install | Ordinary settings | Secrets |
+|---|---|---|
+| The desktop app | `omnimem.env` in the [data folder](quick-start.md#install-the-desktop-app) | Your operating system's keychain: Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux |
+| A server (`omnimem serve`, the packages, the Docker image) | Environment variables, and a settings file if there is one | The settings file it loaded, if OmniMem may write it |
+
+The secrets are these four. Once saved they are never shown again:
 
 - `MCP_AUTH_TOKEN`
 - `OAUTH_ADMIN_PASSWORD`
 - `ANTHROPIC_API_KEY`
 - `HF_TOKEN`
 
-Changes apply the next time OmniMem starts, and the page tells you so. Anything the page doesn't list can still go in `omnimem.env` by hand; the page keeps lines it doesn't recognise.
+### The Configuration page
 
-**Headless installs** (`omnimem serve`, the packages, the Docker image) read environment variables, and a settings file if there is one. The packages' file is `/etc/omnimem/omnimem.env`, which lists every setting on this page with the unused ones commented out; [`.env.example`](../.env.example) in the repo is the same list. OmniMem reads that file itself rather than through systemd, so a comment can follow a value (`MCP_PORT=8765  # the default`); quote a value that itself holds ` #`.
+The settings panel has a **Configuration** page: **Settings… → Configuration** on a desktop, `/admin/configuration` on a server ([the settings panel](settings-panel.md) says how to open it). It saves to the places in the table above.
 
-**The settings file** is the one `OMNIMEM_ENV_FILE` names. The service unit uses `/var/lib/omnimem/settings/omnimem.env`; a file named explicitly that can't be read stops OmniMem starting. Without it, OmniMem looks for `/etc/omnimem/omnimem.env` on Linux (the packages make this a link to the service's file), then `omnimem.env` in the desktop app's data folder. Run commands as the service user, for example `sudo -u omnimem omnimem stats`, to use the same private settings and database.
+![The Configuration page's MCP server card, with fields for the listen address, port, access token and public URL](images/guides/panel-configuration.webp)
 
-**Either way, a real environment variable wins.** If `MCP_PORT` is set in the environment, the desktop app uses it over whatever the Configuration page saved, and the page points that out.
+*The **MCP server** card: the listen address, the port, the **Access token** (`MCP_AUTH_TOKEN`) and the public URL.*
 
-Flags accept `true`, `1` or `yes` (any case); anything else, or leaving it unset, means off. A number that doesn't parse is logged and the default is used.
+Changes apply the next time OmniMem starts, and the page tells you so. Anything the page doesn't list can still go in `omnimem.env` by hand: the page keeps lines it doesn't recognise.
+
+### The settings file
+
+Headless installs (`omnimem serve`, the packages, the Docker image) read environment variables, and a settings file if there is one. OmniMem looks for it in this order:
+
+1. The file `OMNIMEM_ENV_FILE` names. The service unit uses `/var/lib/omnimem/settings/omnimem.env`. A file named explicitly that can't be read stops OmniMem starting.
+2. `/etc/omnimem/omnimem.env` on Linux. The packages make this a link to the service's file.
+3. `omnimem.env` in the desktop app's data folder.
+
+The packages' file, `/etc/omnimem/omnimem.env`, lists every setting on this page with the unused ones commented out. [`.env.example`](../.env.example) in the repo is the same list.
+
+OmniMem reads the file itself rather than through systemd, so a comment can follow a value:
+
+```bash
+MCP_PORT=8765  # the default
+```
+
+Quote a value that itself holds ` #`.
+
+Run commands as the service user to use the same private settings and database:
+
+```bash
+sudo -u omnimem omnimem stats
+```
+
+### What wins, and how values are read
+
+A real environment variable wins, on every kind of install. If `MCP_PORT` is set in the environment, the desktop app uses it over whatever the Configuration page saved, and the page points that out.
+
+Flags accept `true`, `1` or `yes` (any case). Anything else, or leaving it unset, means off. A number that doesn't parse is logged and the default is used.
 
 ## The database
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `OMNIMEM_DB` | `/var/lib/omnimem/omnimem.db` on Linux where the server package is installed, otherwise `omnimem.db` in the desktop app's data folder | The SQLite database. `feeds.yml` and `backups/` default to the folder it's in. Also available as `--db` on every command. Only `serve`, the desktop app and `import --create` start a new one; every other command stops and says where it looked |
-| `OMNIMEM_ENV_FILE` | *(unset)* | The settings file to read, as above. Set it in the environment, not in the file |
+| `OMNIMEM_ENV_FILE` | *(unset)* | The settings file to read, as [above](#the-settings-file). Set it in the environment, not in the file |
 | `OMNIMEM_LOG` | `info` for `serve` and the desktop app, `warn` for the other commands | Log level or filter, such as `debug` or `omnimem_mcp=debug,info` |
 
 ## MCP server
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `MCP_HOST` | `127.0.0.1` | Address to listen on. Anything other than loopback needs `MCP_AUTH_TOKEN` or OAuth, or OmniMem refuses to start. Use `0.0.0.0` inside Docker |
 | `MCP_PORT` | `8765` | Port. Clients connect to `http://address:port/mcp`, or `https://` with `MCP_ACME_DOMAIN` or `MCP_TLS_CERT` |
@@ -39,7 +76,7 @@ Flags accept `true`, `1` or `yes` (any case); anything else, or leaving it unset
 | `MCP_PUBLIC_URL` | *(unset)* | Where clients reach OmniMem through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted automatically. It only names addresses, so `*` here trusts nothing: use `MCP_ALLOWED_HOSTS=*` to accept any host. With OAuth on, `OAUTH_BASE_URL` does this job too |
 | `MCP_ALLOWED_HOSTS` | *(unset)* | Extra `Host` headers to accept, comma separated, on top of localhost, the bind address and the hosts of `MCP_PUBLIC_URL` and `OAUTH_BASE_URL`. A host without a port matches any port, `host:port` only that one, `*.example.com` any name under example.com, and `*` allows any host. A host that isn't allowed gets `421 Misdirected Request`, before any token check |
 | `MCP_ALLOWED_ORIGINS` | *(unset)* | Extra browser origins (`scheme://host[:port]`) to accept on `/mcp` and the login page, comma separated, and `*` for any. Mistral's Le Chat needs `https://chat.mistral.ai` |
-| `WIREGUARD_CONFIG_FILE` | *(unset)* | A WireGuard peer config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, on `MCP_PORT`, over plain HTTP, so a proxy at the far end can forward a public name to it. Needs `MCP_AUTH_TOKEN` or OAuth, and `CAP_NET_ADMIN`, which `sudo omnimem-tunnel` grants the service. A tunnel that is down is retried and stops nothing. The panel's Tunnel page writes this for you. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) |
+| `WIREGUARD_CONFIG_FILE` | *(unset)* | A WireGuard peer config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, on `MCP_PORT`, over plain HTTP, so a proxy at the far end can forward a public name to it. Needs `MCP_AUTH_TOKEN` or OAuth, and `CAP_NET_ADMIN`, which `sudo omnimem-tunnel` grants the service. A tunnel that is down is retried and stops nothing. The panel's **Tunnel** page writes this for you. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) |
 | `MCP_TLS_CERT` | *(unset)* | A PEM file holding the server's certificate, then any intermediates. Set with `MCP_TLS_KEY` and the port answers HTTPS and not HTTP, for a server with no proxy in front. The files are checked every minute, so a renewed certificate is served without a restart. See [HTTPS without a proxy](reverse-proxy.md#https-without-a-proxy) |
 | `MCP_TLS_KEY` | *(unset)* | The certificate's private key, a PEM file. Set both or neither: one without the other refuses to start |
 | `MCP_ACME_DOMAIN` | *(unset)* | The DNS name OmniMem fetches its own certificate for, from Let's Encrypt, comma separated for more than one. The port then answers HTTPS and not HTTP, and the name is accepted as a `Host` without listing it anywhere else. Let's Encrypt checks the name by connecting to it on port 443, so that port has to reach OmniMem, at first and at every renewal. Setting this agrees to the certificate authority's terms. Not with `MCP_TLS_CERT`, and no wildcards. See [HTTPS without a proxy](reverse-proxy.md#https-without-a-proxy) |
@@ -53,7 +90,7 @@ See [remote access](remote-access.md) for putting OmniMem behind a reverse proxy
 
 For claude.ai and other clients that sign in rather than send a token. The admin username and password also sign you in to the [settings panel](settings-panel.md), whether or not OAuth is on.
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `OAUTH_ENABLED` | off | Turn on the OAuth 2.1 authorisation server. If it's on but the three settings below aren't all set, OmniMem refuses to start and says which is missing |
 | `OAUTH_BASE_URL` | *(unset)* | The address clients reach OmniMem at, such as `https://mcp.example.com`. Must be https, except for localhost. List several, comma separated, and each request is answered with the one whose host it was made to (the first answers any other), so one server can sign clients in over a Tailscale name and a Cloudflare one at once. `*` answers any host `MCP_ALLOWED_HOSTS` lets in, with its own address. Listed hosts and origins are trusted; `*` trusts none |
@@ -66,15 +103,28 @@ For claude.ai and other clients that sign in rather than send a token. The admin
 
 Clients, codes and tokens are kept in the database, so a restart keeps clients signed in. Each code and token is bound to the advertised MCP URL for its host. [Staying signed in](remote-access.md#staying-signed-in) covers rotation and upgrading from older tokens.
 
+## Settings panel
+
+The pages at `/admin`. See [the settings panel](settings-panel.md) for how sign-in works.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ADMIN_PANEL` | `true` | Serve the settings panel at `/admin`. `false` leaves the HTTP surface as `/mcp`, the OAuth routes and `/healthz`, as OmniMem Cloud runs it. Turning it off from the panel closes the panel, so change it back in the settings file |
+| `ADMIN_SESSION_HOURS` | `12` | How long a browser stays signed in to the panel. 1 to 2160 |
+| `ADMIN_ALLOW_HTTP` | off | Open the panel over plain HTTP to other machines. It normally needs HTTPS (direct or through a trusted proxy) or a browser on the same machine. For a network that's private already, such as WireGuard, Tailscale or a container port published to localhost only |
+| `ADMIN_TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated IP addresses of the proxies that connect directly to OmniMem. Only these peers may report HTTPS using `X-Forwarded-Proto` or `Forwarded`. An explicit list replaces the default. Configure the proxy to strip incoming forwarding headers and report the browser's protocol itself |
+| `DASHBOARD_STATS_TTL` | `60` | Seconds the dashboard caches its counts. `0` recounts on every visit |
+| `TELEMETRY_COLD_DAYS` | `60` | Days without a recall before the **Telemetry** page calls a memory gone cold |
+
 ## Claude
 
 Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memories as written, recalls with the original query, confirms nothing as a contradiction, and truncates RSS articles instead of summarising them.
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | *(unset)* | Turns on fact extraction, query expansion, contradiction checks and RSS summaries |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | A different Messages API endpoint, such as a proxy |
-| `INGEST_MODE` | `full` | `full` stores a memory as written, then extracts atomic facts in the background (facts go to the knowledge namespace, preferences to the preference namespace). `raw` just stores it. Falls back to raw with no key |
+| `INGEST_MODE` | `full` | `full` stores a memory as written, then extracts atomic facts in the background (facts go to the knowledge namespace, preferences to the preference namespace). `raw` stores it and extracts nothing. Falls back to raw with no key |
 | `ENRICHMENT_BATCH_MODE` | off | Send a whole `remember_document()` to one extraction call instead of one per chunk. Faster for big documents, with a bigger prompt |
 | `FACT_EXTRACTION_MODEL` | `claude-haiku-5-5` | Model for fact extraction |
 | `RECALL_EXPAND_QUERIES` | off | Rephrase every recall query with Claude and merge the results, unless a call says otherwise. Needs `ANTHROPIC_API_KEY`: without it recall searches the original query alone, and the log says so once |
@@ -85,7 +135,7 @@ Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memorie
 
 ## Recall and maintenance
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `MEMORY_RECALL_TOP_K` | `5` | Default number of recall results. A ceiling, not a target |
 | `RECALL_MIN_SCORE` | `0.15` | Relevance floor on raw similarity. Anything below it is left out, so a short or empty result is a real answer. Abandoned-approach warnings and reinstate candidates are exempt. `0` keeps everything |
@@ -93,8 +143,6 @@ Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memorie
 | `RECALL_EXPERIENCE_SPAN` | `0` | How experience weight (from `record_experience`) moves a recall score. At `0` the score is multiplied by the weight, as in 6.x, so a weight of 1.8 lets a loose match at 0.45 (0.81) beat a close one at 0.75. Above `0` the weight is added instead, as `(weight - 1) × span`: with `0.05`, the strongest weight (2.0) is worth 0.05 of similarity and 1.8 is worth 0.04, enough to break a near-tie but not to outrank a clearly better match. Embedding models with a narrow score spread, such as bge-small-en-v1.5, need this most |
 | `RECENCY_DECAY_DAYS` | `90` | Where the gentle decay ends and the steeper one begins. Recency declines from day one, reaching 0.9 here, then 5% per 30 days down to a 0.3 floor. 6.x stayed at 1.0 until here, so past it the multiplier is 0.1 lower than it was. The floor and weak band read raw similarity, so they don't move with it |
 | `GRAVEYARD_SCOPE` | `project` | Whose dead ends warn. `project` keeps a `recall` or `recall_index` with a project filter, and the Claude Code hook, to dead ends recorded on that project (plus any recorded with no project). A recall with no project filter still sees them all, and so does `warn_if_abandoned`, which takes no project. `all` warns about any project's dead end and names the project it came from |
-| `AUDIT_LOG` | `lifecycle` | Keeps a record of who changed what, and when. `off` writes nothing. `lifecycle`, the default since 7.0.7, records state changes and deletes (deprioritise, archive, reinstate, forget, suppression, skill writes). `writes` adds every other write, such as new memories, tags, licences and restores, without their text. `full` also keeps the text of a memory before and after each change, so it is the one level that stores what your memories say: anyone who can read the database, or a backup made with the audit log, can read it too. See [the audit log](audit-log.md) |
-| `AUDIT_RETENTION_DAYS` | `0` | How long audit rows are kept, in days. `0`, the default since 7.0.11, keeps them for ever. With a number set, the maintenance pass and starting OmniMem remove older rows |
 | `DEPRIORITISED_WEIGHT` | `0.2` | How much a deprioritised memory still counts |
 | `TRUST_ENRICHMENT` | `candidate` | What a fact or preference the enrichment worker extracts from a memory starts as. `candidate` waits for a person to confirm it; `accepted` is your standing decision that extractions are believed from the start. Only new extractions follow it: to confirm ones already stored, see [trust](features.md#trust) |
 | `TRUST_CANDIDATE_WEIGHT` | `0.9` | How much an extracted fact or preference no person has confirmed (trust `candidate`) counts in recall. A multiplier on the final score, about what 90 days of recency costs; the relevance floor reads raw similarity, so nothing drops out. `1.0` ranks them like any other. See [trust](features.md#trust) |
@@ -106,7 +154,16 @@ Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memorie
 | `AUTO_MAINTENANCE_INTERVAL` | `10` | Briefings per project between maintenance runs (dedup, contradiction scan, article expiry). `0` turns it off |
 | `ABANDONED_CACHE_TTL_SECONDS` | `60` | How long recall caches the list of abandoned approaches. Experience writes clear it straight away. `0` rescans every time |
 | `PROJECT_DOMAIN_CACHE_TTL_SECONDS` | `60` | How long `recall(domain_filter=...)` caches which projects hold which domains. Project writes clear it. `0` rescans every time |
-| `BACKUP_DIR` | `backups/` beside the database | Where `dump_to_file()` and the Backups page write, and where restores are read from |
+| `BACKUP_DIR` | `backups/` beside the database | Where `dump_to_file()` and the **Backups** page write, and where restores are read from |
+
+## Audit log
+
+Who changed what, and when. [The audit log](audit-log.md) covers the levels in full, and how to read it.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `AUDIT_LOG` | `lifecycle` | Keeps a record of who changed what, and when. `off` writes nothing. `lifecycle`, the default since 7.0.7, records state changes and deletes (deprioritise, archive, reinstate, forget, suppression, skill writes). `writes` adds every other write, such as new memories, tags, licences and restores, without their text. `full` also keeps the text of a memory before and after each change, so it is the one level that stores what your memories say: anyone who can read the database, or a backup made with the audit log, can read it too. See [the audit log](audit-log.md) |
+| `AUDIT_RETENTION_DAYS` | `0` | How long audit rows are kept, in days. `0`, the default since 7.0.11, keeps them for ever. With a number set, the maintenance pass and starting OmniMem remove older rows |
 
 ## Session logs
 
@@ -114,25 +171,27 @@ A session log is where credentials turn up: a command that printed a token, a pa
 
 A secret is replaced by a placeholder that names the rule which found it, such as `[redacted:github-token#3f2a]`. The four characters after the `#` are a keyed hash, so the same secret reads as the same placeholder throughout a session, and the value can't be worked back from it. The values of OmniMem's own secrets (`MCP_AUTH_TOKEN`, `OAUTH_ADMIN_PASSWORD`, `ANTHROPIC_API_KEY`, `HF_TOKEN`) are taken out wherever they appear, whatever they look like.
 
-| Variable | Default | What it does |
+| Setting | Default | What it does |
 |---|---|---|
 | `DAYDREAM` | `manual` | When session logs are read. `manual` reads one only when you import it (`omnimem logs import`, the settings panel) or ask for a daydream. `hooks` also reads each session when its client says it has ended: Claude Code's SessionEnd hook, Cursor's `stop` hook and OpenCode's plugin put the log on a queue and return, and the running app reads it from there. `off` reads none, and the import commands refuse. Nothing runs on a timer in any mode. See [daydream](daydream.md) |
+| `DAYDREAM_SOURCES` | *(unset)* | The clients whose logs are read, by id and separated by commas (`claude-code,codex`). Unset is every client OmniMem finds. `omnimem logs sources` lists the ids. It applies to `--all` and to the hooks; naming a client or a file yourself always reads it |
 | `DAYDREAM_CURSOR_STORE` | `off` | `on` also reads Cursor's own chat store, `state.vscdb` in its `User/globalStorage` folder, which has what its transcript files leave out: a command's output, its exit code, whether it failed. Read-only, by key, only the 400 most recently changed conversations a pass, and never in a way that can make Cursor wait: in WAL mode through the log Cursor already has, otherwise without taking any lock and not while a write is under way. Off by default because it is Cursor's private file in a layout Cursor doesn't publish. OmniMem reads the layouts it knows (built from open-source readers of the file, not yet checked against a real install) and refuses any other. See [the Cursor guide](../guides/cursor.md#session-logs) |
-| `DAYDREAM_SOURCES` | unset | The clients whose logs are read, by id and separated by commas (`claude-code,codex`). Unset is every client OmniMem finds. `omnimem logs sources` lists the ids. It applies to `--all` and to the hooks; naming a client or a file yourself always reads it |
 | `DAYDREAM_MIN_SESSIONS` | `2` | How many distinct sessions a pattern has to turn up in before it is suggested, counted over everything ever read. A session an agent reported itself counts half |
 | `DAYDREAM_LLM` | `off` | `on` lets the configured model reword a suggestion that has already been made. It is sent the suggestion's scrubbed text and nothing else, and what it writes goes through the gate before it is used. Off, a suggestion's words are put together by rule, the same every time |
-| `DAYDREAM_CORRECTION_LEXICON` | unset | The path of a file with one phrase a line (`#` for a comment). A reply that starts with one is taken as you correcting the agent. Unset is a built-in English list |
-| `MAX_UPLOAD_MB` | `100` | The largest log the settings panel's Session logs page takes, in megabytes. A zip is also limited in what it may unpack to: 5,000 files, 128 MB for any one and 1 GB between them, counted as they unpack. Read at start |
-| `SCRUB_RULES_FILE` | unset | The path of a rule file in [gitleaks' format](https://github.com/gitleaks/gitleaks#configuration), read as well as the built-in rules. An existing `gitleaks.toml` works as it is: `regex`, `secretGroup`, `entropy`, `keywords` and the allowlists mean what they mean to gitleaks. A rule with a built-in rule's id replaces it. Rules that match on a file path alone are skipped, since a session log has no paths, and a `gitleaks:allow` comment is ignored, since text in a log mustn't be able to switch the gate off. If the file can't be read, or a rule in it doesn't compile, nothing from a session is recorded until it is fixed |
+| `DAYDREAM_CORRECTION_LEXICON` | *(unset)* | The path of a file with one phrase a line (`#` for a comment). A reply that starts with one is taken as you correcting the agent. Unset is a built-in English list |
+| `MAX_UPLOAD_MB` | `100` | The largest log the settings panel's **Session logs** page takes, in megabytes. A zip is also limited in what it may unpack to: 5,000 files, 128 MB for any one and 1 GB between them, counted as they unpack. Read at start |
+| `SCRUB_RULES_FILE` | *(unset)* | The path of a rule file in [gitleaks' format](https://github.com/gitleaks/gitleaks#configuration), read as well as the built-in rules. An existing `gitleaks.toml` works as it is: `regex`, `secretGroup`, `entropy`, `keywords` and the allowlists mean what they mean to gitleaks. A rule with a built-in rule's id replaces it. Rules that match on a file path alone are skipped, since a session log has no paths, and a `gitleaks:allow` comment is ignored, since text in a log mustn't be able to switch the gate off. If the file can't be read, or a rule in it doesn't compile, nothing from a session is recorded until it is fixed |
 | `SCRUB_PII` | `off` | Personal data to take out as well: any of `email`, `phone`, `ip` (private, link-local and Tailscale addresses) and `tailnet` (`*.ts.net` host names), separated by commas |
 | `TRANSCRIPT_RETENTION` | `none` | What is kept of a session log's text. `none` keeps none of it, on every kind of install: OmniMem stores an index of what it read (client, project, times, the gate's counts) and the signals it found, never the conversation. `scrubbed:<days>` (`scrubbed:30`) also keeps each session's turns, after the gate has taken the secrets out, for that many days, so they can be read again when a rule or a detector improves. Kept turns are dropped when their time is up, travel in a backup only until then, and go with their session when you delete it |
 | `SCRUB_QUARANTINE_BLOCKS` | `3` | A private key, or five or more secret-looking `KEY=value` lines in one output (a `.env` file printed whole), drops the turn or tool output it is in rather than redacting inside it. A session with this many dropped segments is held for a person to look at. `0` never holds one |
 
 ## RSS
 
-| Variable | Default | Description |
+[RSS feeds and the knowledge base](rss-knowledge.md) explains how feeds are read and what `feeds.yml` holds.
+
+| Setting | Default | What it does |
 |---|---|---|
-| `FEEDS_CONFIG_PATH` | `feeds.yml` beside the database | The reading list. The settings panel's Feeds page edits the same file |
+| `FEEDS_CONFIG_PATH` | `feeds.yml` beside the database | The reading list. The settings panel's **RSS feeds** page edits the same file |
 | `RSS_SCHEDULE_HOURS` | `6` | How often feeds are checked. Feeds are also checked at start and whenever `feeds.yml` changes. `0` means only those two |
 | `FEEDS_WATCH_INTERVAL` | `10` | Seconds between checks for a changed `feeds.yml` |
 | `RSS_MAX_ARTICLES_PER_FEED` | `20` | Articles per feed per check |
@@ -144,9 +203,9 @@ A secret is replaced by a placeholder that names the rule which found it, such a
 
 ## Skills
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
-| `HUMAN_APPROVAL` | `human` | Who accepts a skill write, or an agent's resolution of a contradiction (`check_contradictions(mode='resolve')`). `human`: a person does, through the client (MCP elicitation) or the settings panel's Pending proposals; the agent's `compile_skill(mode='write')` alone writes nothing. `agent`: the agent's call commits, as in 6.x. Anything else falls back to `human`. See [who accepts](skill-compiler.md#who-accepts) |
+| `HUMAN_APPROVAL` | `human` | Who accepts a skill write, or an agent's resolution of a contradiction (`check_contradictions(mode='resolve')`). `human`: a person does, through the client (MCP elicitation) or the settings panel (**Pending proposals** on the Skills page, **Proposed by an agent** on the Contradictions page); the agent's `compile_skill(mode='write')` alone writes nothing. `agent`: the agent's call commits, as in 6.x. Anything else falls back to `human`. See [who accepts](skill-compiler.md#who-accepts) |
 | `HUMAN_APPROVAL_SKILLS` | *(unset)* | The skill gate on its own: `human` or `agent`. Unset follows `HUMAN_APPROVAL`; anything else asks a person. Since 7.0.12 |
 | `HUMAN_APPROVAL_CONTRADICTIONS` | *(unset)* | The contradiction gate on its own, the same way. Set `HUMAN_APPROVAL=agent` and `HUMAN_APPROVAL_CONTRADICTIONS=human`, say, to let agents write skills but still have you settle every contradiction |
 | `OMNIMEM_USER` | `local` | The user part of generated skill names (`{domain}-{user}`) |
@@ -168,7 +227,7 @@ A secret is replaced by a placeholder that names the rule which found it, such a
 
 The default model is all-MiniLM-L6-v2 on ONNX Runtime, pinned to the same revision 6.7 used, so the vectors match a 6.x store exactly.
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | A bare name is looked up under `sentence-transformers/`; give `owner/name` for anything else, or a path to a folder holding `onnx/model.onnx` and `tokenizer.json` to load with no network at all. The model must produce 384-dimensional vectors |
 | `EMBEDDING_MODEL_REVISION` | pinned for the default model, `main` otherwise | Which commit of the model repo to fetch |
@@ -184,26 +243,20 @@ The default model is all-MiniLM-L6-v2 on ONNX Runtime, pinned to the same revisi
 
 ## Updates
 
-| Variable | Default | Description |
+| Setting | Default | What it does |
 |---|---|---|
 | `UPDATE_CHECK` | `true` | Look at code.squarecows.com for a newer release a little after start and every 12 hours, and say so in the tray, the settings panel's sidebar and `briefing()` (as `update_available`). The request sends nothing but itself. `false` stops every update check. A development build never shows a notice either way |
+
+## OmniMem Cloud
+
+For an instance enrolled with OmniMem Cloud. Nothing is sent to it until a person runs `omnimem cloud enrol`.
+
+| Setting | Default | What it does |
+|---|---|---|
 | `CLOUD_URL` | `https://api.omnimem.cloud` | The OmniMem Cloud control plane an enrolled instance reports to. Nothing is sent to it until a person runs `omnimem cloud enrol`, and it only matters before that. Set it only to run a control plane of your own; it has to be `https://`. See [OmniMem Cloud](cloud.md) |
 | `CLOUD_TUNNEL` | `true` | An enrolled instance on a Linux server asks OmniMem Cloud whether a tunnel has been switched on for it, joins the one it is offered and leaves it when the offer is withdrawn, with no restart. The instance makes its own WireGuard key, an offer has to be signed by the control plane, and nothing is asked before enrolment. `false` stops it asking and takes down a tunnel it had. Not used when `WIREGUARD_CONFIG_FILE` is set, and never without `MCP_AUTH_TOKEN` or OAuth. See [OmniMem Cloud](cloud.md#a-tunnel-from-the-dashboard) |
 | `CLOUD_BACKUP` | `true` | An enrolled instance whose owner pays for backups sends OmniMem Cloud one a day, at the time set in the dashboard, and whenever `omnimem cloud backup now` asks. Each is sealed on this machine with a key that is never sent, so OmniMem Cloud keeps two months of backups it can't read. Nothing is sent until `omnimem cloud backup setup` has made that key. `false` stops it asking. See [OmniMem Cloud](cloud.md#backups) |
 | `CLOUD_RESTORE` | `true` | Lets the OmniMem Cloud dashboard ask this instance to restore one of its account's backups. Only a backup sealed with this instance's key opens, and what is here is backed up first, into the backups folder. `false` refuses, and `omnimem cloud backup restore` on the machine itself still works |
-
-## Settings panel
-
-The pages at `/admin`. See [the settings panel](settings-panel.md) for how sign-in works.
-
-| Variable | Default | Description |
-|---|---|---|
-| `ADMIN_PANEL` | `true` | Serve the settings panel at `/admin`. `false` leaves the HTTP surface as `/mcp`, the OAuth routes and `/healthz`, as OmniMem Cloud runs it. Turning it off from the panel closes the panel, so change it back in the settings file |
-| `ADMIN_SESSION_HOURS` | `12` | How long a browser stays signed in to the panel. 1 to 2160 |
-| `ADMIN_ALLOW_HTTP` | off | Open the panel over plain HTTP to other machines. It normally needs HTTPS (direct or through a trusted proxy) or a browser on the same machine. For a network that's private already, such as WireGuard, Tailscale or a container port published to localhost only |
-| `ADMIN_TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated IP addresses of the proxies that connect directly to OmniMem. Only these peers may report HTTPS using `X-Forwarded-Proto` or `Forwarded`. An explicit list replaces the default. Configure the proxy to strip incoming forwarding headers and report the browser's protocol itself |
-| `DASHBOARD_STATS_TTL` | `60` | Seconds the dashboard caches its counts. `0` recounts on every visit |
-| `TELEMETRY_COLD_DAYS` | `60` | Days without a recall before the Telemetry page calls a memory gone cold |
 
 ## Gone since 6.x
 

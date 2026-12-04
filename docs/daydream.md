@@ -1,27 +1,20 @@
 # Daydream
 
-Daydream is OmniMem learning from the sessions you actually had, not only from what an agent chose to `remember()`. It reads your agents' session logs, takes the secrets out, and looks for the things worth keeping: what failed, what put it right, and where you had to correct the agent.
+Daydream is OmniMem learning from the sessions you actually had, not only from what an agent chose to `remember()`. It reads your agents' session logs, takes the secrets out, and looks for the things worth keeping: what failed, what put it right, and where you had to correct the agent. To run one, press **Daydream now** on the settings panel's **Session logs** page, or:
+
+```bash
+omnimem logs daydream
+```
+
+What it suggests waits under **Unconfirmed** until you accept or reject it.
 
 The name is deliberate. Other memory tools "dream": they rewrite memory unattended, in the background, while you're away. OmniMem daydreams, which is different in three ways:
 
-- **It happens while you're there.** A log is read when you import it, when a client's hook says a session has ended (if you've asked for that), or when you ask for a daydream (`omnimem logs daydream`). Nothing runs on a timer.
+- **It happens while you're there.** A log is read when you import it, when a client's hook says a session has ended (if you've asked for that), or when you ask for a daydream. Nothing runs on a timer.
 - **Secrets come out first.** Every log goes through the scrub gate before it is stored, embedded, logged or shown to a model. The gate is a fixed set of rules with no model in it.
 - **Nothing is believed without you.** What daydream finds is only a suggestion until a person accepts it, and no agent can accept one.
 
 This page covers what 7.2 has so far. The parts still being built are listed at the end.
-
-## What is kept, and what isn't
-
-By default OmniMem keeps **no text from a session log**. It keeps an index of what it read and what it found:
-
-- which sessions it has read: the client, the project, the times, how many turns
-- what the scrub gate took out, as a count for each rule. Never the value, and never the text around it
-- a digest of each turn with no words in it: who spoke, which tools were called, how each call ended, and hashes of the things that have to be compared (a command, an error, a file's content)
-- the signals it found, each with a short scrubbed excerpt: the command and the error line, or the words you corrected the agent with
-
-The digest is what lets OmniMem notice that the same command failed three times, or that a file was put back the way it was, without holding on to the conversation.
-
-If you'd rather keep the scrubbed turns for a while, so they can be read again when a rule or a detector improves, set `TRANSCRIPT_RETENTION=scrubbed:30` (any number of days). They are dropped when the time is up. Restoring a backup honours the destination's setting: `none` drops the turns, and a shorter local retention period shortens their deadline. A restore never extends it.
 
 ## Reading logs in
 
@@ -35,28 +28,55 @@ omnimem logs daydream                     # read what's new, then suggest what's
 omnimem logs signals                      # what has been noticed so far, as counts
 ```
 
-`scan` imports nothing and opens no database. It shows a count for each rule and never what it found, so it is safe to run over real logs and paste the result somewhere. It uses the built-in rules and your settings; rules added in the settings panel apply when a log is imported.
-
-`import` is safe to run as often as you like. A log that hasn't grown isn't opened. One that has is carried on from where it was left, so re-reading a busy folder costs only the new lines. A session still being written is read as far as a point it can be carried on from, and the rest is picked up next time.
+| Command | What to know |
+|---|---|
+| `sources` | Lists every client by its id, the folders it looks in and how many sessions have been read. Start here |
+| `scan` | Imports nothing and opens no database. It shows a count for each rule and never what it found, so it is safe to run over real logs and paste the result somewhere. It uses the built-in rules and your settings; rules added in the settings panel apply when a log is imported |
+| `import` | Safe to run as often as you like. A log that hasn't grown isn't opened. One that has is carried on from where it was left, so re-reading a busy folder costs only the new lines. A session still being written is read as far as a point it can be carried on from, and the rest is picked up next time |
+| `daydream` | Reads what is new from every client, then suggests |
+| `signals` | Counts only. See [what it looks for](#what-it-looks-for) |
 
 Sessions are filed under the name of the folder they were run in. `--project <name>` (or `OMNIMEM_PROJECT`) files them under a name you choose.
 
 Add `--json` to any of them for one JSON object.
 
+`sources` on a machine with a couple of Claude Code logs and not much else looks like this:
+
+```text
+$ omnimem logs sources
+claude-code      Claude Code        0 sessions recorded
+    /home/alex/.claude/projects  (2 logs)
+claude-desktop   Claude Desktop     1 session recorded  (no files to read: by upload, or from the agent itself)
+claude-ai        claude.ai          0 sessions recorded  (no files to read: by upload, or from the agent itself)
+codex            Codex              0 sessions recorded
+    /home/alex/.codex/sessions  (0 logs)
+    /home/alex/.codex/archived_sessions  (not there)
+cursor           Cursor             0 sessions recorded
+    /home/alex/.cursor/projects  (not there)
+…
+hermes           Hermes Agent       0 sessions recorded
+    /home/alex/.hermes  (0 logs)
+…
+```
+
 ## In the settings panel
 
-**Session logs** in the sidebar does all of the above without a terminal.
+**Session logs** in the sidebar does all of the above without a terminal. **Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
 
-- **Sources**: every client, where it keeps its sessions and what has been read. **Read now** reads one client's logs, and each folder has a switch. A client with no files to read shows the lines to give its agent.
-- **Upload**: a log, or a zip of them. When you choose a file it is scanned in your browser first, by the same rules compiled to WebAssembly, and you see what the gate finds (a count for each rule, never what it found) before anything is sent. It is scanned again when it arrives, and the upload itself is never kept.
-- **Scrub rules**: the rules in force and how often each fired in the last 30 days, your own rule files and allowlist, your own secrets, and a box to try some text against the rules.
-- **History**: the sessions read. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too.
+![The Session logs page, with the Daydream now button and the Sources tab listing each client and where its sessions are](images/guides/panel-session-logs.webp)
+
+*The **Sources** tab: one row for each client, the folder its sessions are in, and **Read now**.*
+
+| Tab | What it does |
+|---|---|
+| **Sources** | Every client, where it keeps its sessions and what has been read. **Read now** reads one client's logs, and each folder has a switch. A client with no files to read shows the lines to give its agent |
+| **Upload** | A log, or a zip of them. When you choose a file it is scanned in your browser first, by the same rules compiled to WebAssembly, and you see what the gate finds (a count for each rule, never what it found) before anything is sent. It is scanned again when it arrives, and the upload itself is never kept |
+| **Scrub rules** | The rules in force and how often each fired in the last 30 days, your own rule files and allowlist, your own secrets, and a box to try some text against the rules |
+| **History** | The sessions read. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too |
 
 On a server, **Sources** shows no folders and no **Read now**: OmniMem looks under the home of the user it runs as (`/var/lib/omnimem` for the package), the service's sandbox can't see `/home` at all, and your sessions are on the machine you work on. They reach a server by **Upload**, or by the agent reporting its own session with `submit_session_log`, and the page says so.
 
 To see what daydream has made, open **Memories**, then **More filters**, and pick **Daydreamed from session logs** under *Where it came from* (the History tab links there). Each such row is marked *daydreamed*, with *unconfirmed* until you have accepted it. A suggestion comes from a pattern across several sessions, so it isn't tied to one log.
-
-**Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
 
 ## In the tray menu
 
@@ -90,20 +110,36 @@ Set `DAYDREAM=hooks` and each session is read when its client says it has ended.
 | Claude Code | The SessionEnd hook hands over the transcript's path | `omnimem install-hooks` (see [the Claude Code hooks](claude-code-hook.md)) |
 | Cursor | A `stop` hook hands over `transcript_path`. Cursor can fire it before the file is finished, so OmniMem waits for the file to stop growing. Cursor's transcripts must be on | `omnimem install-hooks --cursor` |
 | OpenCode | The plugin tells OmniMem when a session goes idle | `omnimem install-hooks --opencode` |
+| Hermes Agent | The `on_session_finalize` hook tells OmniMem a session has finished, and OmniMem reads it from Hermes's `state.db` | `omnimem install-hooks --hermes` (see [the Hermes guide](../guides/hermes.md#daydream)) |
 
 With the default, `DAYDREAM=manual`, those hooks hand nothing over. `DAYDREAM_SOURCES` narrows the clients (`claude-code,cursor`).
 
-Each of those three clients also has a switch of its own, on until you turn it off: **Read after each session** in the tray, or the button on the panel's Sources tab. Off, that client's sessions are read only when you ask, while the others carry on. Switching a folder off on the Sources tab goes further: nothing under it is read by any route, a session a hook reports included.
+Each of those four clients also has a switch of its own, on until you turn it off. In the panel it is a button on the Sources tab: **Not after sessions** stops reading that client's sessions as they end, and **After each session** starts again. For Claude Code, Cursor and OpenCode it is also **Read after each session** in the tray. Off, that client's sessions are read only when you ask, while the others carry on. Switching a folder off on the Sources tab goes further: nothing under it is read by any route, a session a hook reports included.
+
+## What is kept, and what isn't
+
+By default OmniMem keeps **no text from a session log**. It keeps an index of what it read and what it found:
+
+- which sessions it has read: the client, the project, the times, how many turns
+- what the scrub gate took out, as a count for each rule. Never the value, and never the text around it
+- a digest of each turn with no words in it: who spoke, which tools were called, how each call ended, and hashes of the things that have to be compared (a command, an error, a file's content)
+- the signals it found, each with a short scrubbed excerpt: the command and the error line, or the words you corrected the agent with
+
+The digest is what lets OmniMem notice that the same command failed three times, or that a file was put back the way it was, without holding on to the conversation.
+
+If you'd rather keep the scrubbed turns for a while, so they can be read again when a rule or a detector improves, set `TRANSCRIPT_RETENTION=scrubbed:30` (any number of days). They are dropped when the time is up. Restoring a backup honours the destination's setting: `none` drops the turns, and a shorter local retention period shortens their deadline. A restore never extends it.
 
 ## The scrub gate
 
 A session log is where credentials turn up: a command that printed a token, a pasted `.env`, a URL with a password in it. So every log passes through the gate before anything else sees it.
 
-- **Known token formats**: Anthropic, OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Tailscale, Cloudflare, Hugging Face, npm, PyPI, private keys and JWTs.
-- **Credentials in structure**: a password in a URL, `Authorization` and `Cookie` headers, `.env` lines whose name says they hold a secret, and `--password` style flags.
-- **A random-looking value beside a secret's name**: `api_key`, `token`, `client_secret` and the like.
-- **Your own secrets**: OmniMem's token and API key are taken out wherever they appear, and you can register others. Only a salted hash and the length are kept, never the value.
-- **Personal data, if you ask**: `SCRUB_PII` takes out email addresses, phone numbers, private IP addresses and tailnet host names.
+| What it takes out | Which means |
+|---|---|
+| Known token formats | Anthropic, OpenAI, AWS, GitHub, GitLab, Slack, Stripe, Google, Tailscale, Cloudflare, Hugging Face, npm, PyPI, private keys and JWTs |
+| Credentials in structure | A password in a URL, `Authorization` and `Cookie` headers, `.env` lines whose name says they hold a secret, and `--password` style flags |
+| A random-looking value beside a secret's name | `api_key`, `token`, `client_secret` and the like |
+| Your own secrets | OmniMem's token and API key are taken out wherever they appear, and you can register others. Only a salted hash and the length are kept, never the value |
+| Personal data, if you ask | `SCRUB_PII` takes out email addresses, phone numbers, private IP addresses and tailnet host names |
 
 A secret becomes a placeholder that names the rule which found it: `[redacted:github-token#3f2a]`. The same secret reads as the same placeholder all through a session, so "the key that failed" still makes sense, and the value can't be worked back from it. A private key, or a `.env` file printed whole, drops the turn it is in. A session with several of those is held for you to look at before anything is learned from it.
 
@@ -145,7 +181,7 @@ Either way the signal is marked as read from the output, and a suggestion built 
 
 Both rules are new in 7.2 and judged on fixtures, not yet on a week of real sessions. `omnimem logs signals` shows what they are finding, as counts and nothing else:
 
-```
+```text
 212 sessions read, 61 with something noticed in them. 4 suggestions made, 3 waiting for you.
 
 noticed          why it failed      known from    signals  sessions
@@ -159,7 +195,7 @@ tool_error       test_failure       the log            58        27
 
 ## From signals to suggestions
 
-One failure in one session is an accident. The same failure in several is worth remembering. So a pattern is only suggested once it has turned up in `DAYDREAM_MIN_SESSIONS` distinct sessions (2 by default), counted over everything ever read and not just the latest batch. A subagent's log counts as part of the session that started it, and a session an agent reported itself counts half, since the model chose what to say.
+One failure in one session is an accident. The same failure in several is worth remembering. So a pattern is only suggested once it has turned up in `DAYDREAM_MIN_SESSIONS` distinct sessions (2 by default), counted over everything ever read and not only the latest batch. A subagent's log counts as part of the session that started it, and a session an agent reported itself counts half, since the model chose what to say.
 
 Three kinds of thing get suggested:
 
@@ -180,7 +216,15 @@ A suggestion's words are put together by rule, so the same sessions always sugge
 
 A suggestion is a memory with `trust: candidate`, `provenance: concluded` and `origin: daydream`. It carries the client and model it was seen with and the sessions and turns it came from. Seen in one client, it is filed under that client (`client:claude-code`); seen in several, under the project.
 
-You confirm or reject it where you confirm anything OmniMem concluded: the settings panel, or `omnimem trust list`, `omnimem trust confirm <key>` and `omnimem trust reject <key>`. Until you do:
+You confirm or reject it where you confirm anything OmniMem concluded: the settings panel's **Unconfirmed** page, or from a terminal:
+
+```bash
+omnimem trust list
+omnimem trust confirm <key>
+omnimem trust reject <key>
+```
+
+Until you do:
 
 - recall can return it, ranked a little lower as it does an extracted fact, and saying what it is: the hit carries `trust: candidate` and a `caveat`, "Suggested by daydream from session logs, and not yet confirmed by a person. A lead to check, not something established." An agent handed one knows not to build on it
 - one that rests only on sessions an agent reported itself says so, in the caveat and on the **Unconfirmed** page ("reported by an agent, not read from a log"). An agent can be told what to report, by a web page it read as easily as by you, so look harder at those before confirming
@@ -191,6 +235,8 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 
 ## Which clients
 
+Fourteen: nine whose sessions OmniMem reads from disk, and five whose agent reports the session itself.
+
 | Client | How its sessions are read | Checked against a real install |
 |---|---|---|
 | Claude Code | `~/.claude/projects`, subagents included | Yes: built from real session files |
@@ -199,14 +245,14 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 | Mistral Vibe | `~/.vibe/logs/session`, all three formats it has used | Not yet. Built from Vibe's source |
 | GitHub Copilot | VS Code's `chatSessions`, stable and Insiders, and an exported chat | Not yet. Built from VS Code's source |
 | Kiro | The CLI's `data.sqlite3`. Not the IDE's history, which has no published format | Not yet. Built from the Amazon Q CLI's source |
-| Hermes Agent | `state.db` in `~/.hermes` (or `$HERMES_HOME`), and each profile's, read beside Hermes while it runs. With OmniMem as its memory provider and OmniMem on another machine, the provider sends each finished session instead | Not yet. Built from Hermes's source |
+| Hermes Agent | `state.db` in `~/.hermes` (or `$HERMES_HOME`), and each profile's, read beside Hermes while it runs. With OmniMem as its memory provider and OmniMem on another machine, the provider sends each finished session instead ([the guide](../guides/hermes.md#daydream) has both) | Not yet. Built from Hermes's source |
 | Cursor | Transcripts in `~/.cursor/projects`. No tool results: Cursor doesn't record them there. With `DAYDREAM_CURSOR_STORE=on`, its own `state.vscdb` as well, which has them ([the guide](../guides/cursor.md#session-logs) says what that involves) | Not yet, and the least certain: Cursor publishes no format. The transcript reader is from reports, the store reader from the source of open-source tools that read real stores |
 | Open Design | Its own `app.sqlite`, for conversations answered by an agent OmniMem doesn't already read; and a project's `.transcript.jsonl` | Not yet. Built from Open Design's source |
 | claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo | The agent reports the session itself, with the `submit_session_log` tool. Each guide has the lines to give it | n/a |
 
 A database is always opened read-only, and nothing is written to it or beside it. Reading a claude.ai or Le Chat account export isn't built yet.
 
-"Not yet" means what it says: those seven adapters pass their own tests against files made from each client's source, and none has read a real session. If one reads yours wrongly, or not at all, please open an issue.
+"Not yet" means what it says: those eight adapters pass their own tests against files made from each client's source, and none has read a real session. If one reads yours wrongly, or not at all, please open an issue.
 
 ## Still to come in 7.2
 
