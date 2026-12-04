@@ -134,11 +134,13 @@ Run it on one machine and put it behind a reverse proxy, and every laptop and ag
 ```mermaid
 flowchart LR
     agent["AI agent<br/>Claude Code · claude.ai · Cursor · ..."]
+    logs[("Session logs<br/>the agent's own, on disk")]
     user["You, in the settings panel"]
 
     subgraph omnimem["omnimem (one process)"]
         mcp["MCP server<br/>streamable HTTP · token · OAuth 2.1"]
-        panel["Settings panel<br/>desktop app only, never on the network"]
+        panel["Settings panel<br/>/admin · its own sign-in"]
+        daydream["Daydream<br/>scrub gate · failure and recovery patterns"]
         rss["RSS scheduler"]
         enrich["Enrichment worker"]
         engine["Memory engine<br/>recall · lifecycle · skills"]
@@ -147,7 +149,10 @@ flowchart LR
     end
 
     agent -- ":8765/mcp" --> mcp
-    user --> panel
+    agent -. "writes" .-> logs
+    logs -- "read when you ask,<br/>or as a session ends" --> daydream
+    daydream -- "suggestions, unconfirmed" --> engine
+    user -- "accept or reject" --> panel
     mcp --> engine
     panel --> engine
     rss --> engine
@@ -155,6 +160,8 @@ flowchart LR
     engine --> embed
     engine --> store
 ```
+
+Daydream reads the session logs your agents already keep, takes the secrets out before anything else sees them, and looks for what kept going wrong and what fixed it. Nothing it finds is believed until you accept it in the panel. See [daydream](docs/daydream.md).
 
 Over the network it answers `/mcp`, the OAuth routes, `/healthz` and the settings panel at `/admin`, and that's the whole list. The panel signs people in itself (an MCP token never opens it), wants HTTPS from anywhere but the same machine, and `ADMIN_PANEL=false` turns it off. More in [the architecture doc](docs/architecture.md) and [the settings panel](docs/settings-panel.md).
 
