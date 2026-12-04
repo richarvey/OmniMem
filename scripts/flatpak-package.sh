@@ -29,7 +29,8 @@ case "$(uname -m)" in
         ;;
 esac
 bundle="omnimem-desktop-$version-linux-$arch.flatpak"
-gnome="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$repo/packaging/flatpak/com.squarecows.OmniMem.yml")"# flathub/shared-modules, 2026-10-16.
+gnome="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$repo/packaging/flatpak/com.squarecows.OmniMem.yml")"
+# flathub/shared-modules, 2026-10-16.
 shared_modules=a58e654b9113feffaee113cc7167ebbbdb406bee
 
 mkdir -p "$cache/home" "$cache/flatpak-cargo" "$dist"
