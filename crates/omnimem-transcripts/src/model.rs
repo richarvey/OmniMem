@@ -32,6 +32,7 @@ pub enum Client {
     Cursor,
     Copilot,
     GitlabDuo,
+    Hermes,
     Kiro,
     LeChat,
     Lumo,
@@ -41,7 +42,7 @@ pub enum Client {
 }
 
 impl Client {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::ClaudeCode,
         Self::ClaudeDesktop,
         Self::ClaudeAi,
@@ -49,6 +50,7 @@ impl Client {
         Self::Cursor,
         Self::Copilot,
         Self::GitlabDuo,
+        Self::Hermes,
         Self::Kiro,
         Self::LeChat,
         Self::Lumo,
@@ -67,6 +69,7 @@ impl Client {
             Self::Cursor => "cursor",
             Self::Copilot => "copilot",
             Self::GitlabDuo => "gitlab-duo",
+            Self::Hermes => "hermes",
             Self::Kiro => "kiro",
             Self::LeChat => "le-chat",
             Self::Lumo => "lumo",
@@ -86,6 +89,7 @@ impl Client {
             Self::Cursor => "Cursor",
             Self::Copilot => "GitHub Copilot",
             Self::GitlabDuo => "GitLab Duo",
+            Self::Hermes => "Hermes Agent",
             Self::Kiro => "Kiro",
             Self::LeChat => "Mistral Le Chat",
             Self::Lumo => "Lumo",

@@ -84,6 +84,13 @@ const KIRO_GUARDED: [&str; 8] = [
     "strReplace",
 ];
 
+/// The same tools as Hermes Agent names them: its shell is `terminal`, a
+/// whole-file write `write_file` (`content`), and an edit `patch`, which
+/// carries a replacement's `new_string` or, in its patch mode, a `*** Begin
+/// Patch` document in `patch`. The `matcher` of the hook Hermes is given
+/// (`omnimem_app::hermes::HOOKS`) names the same tools.
+const HERMES_GUARDED: [&str; 3] = ["terminal", "write_file", "patch"];
+
 /// Shell fragments that mean a command changes something rather than looks.
 const MUTATING: [&str; 11] = [
     "cargo add",
@@ -146,6 +153,9 @@ pub(crate) enum Agent {
     /// OpenCode telling OmniMem a session has gone idle, for the same.
     #[value(name = "opencode")]
     OpenCode,
+    /// Hermes Agent, whose shell hooks read `decision: block` for a tool
+    /// call and `context` for what a turn should start with.
+    Hermes,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -361,7 +371,7 @@ pub(crate) fn proposal_text(tool: &str, input: &Value) -> String {
     let text = match tool {
         "Edit" | "file_system.edit" => field("new_string").to_owned(),
         "edit" => field("newString").to_owned(),
-        "Write" | "file_system.write_file" => field("content").to_owned(),
+        "Write" | "file_system.write_file" | "write_file" => field("content").to_owned(),
         // OpenCode's `write` has `content`; Kiro's, like `fs_write`, has
         // `file_text` for a whole file and `new_str` for a replacement.
         "write" | "fs_write" => [field("content"), field("file_text"), field("new_str")]
@@ -372,11 +382,20 @@ pub(crate) fn proposal_text(tool: &str, input: &Value) -> String {
         "fsWrite" | "fsAppend" => field("text").to_owned(),
         "strReplace" => field("newStr").to_owned(),
         "NotebookEdit" => field("new_source").to_owned(),
-        // OpenCode puts the patch in `patchText`, Codex in `command`.
-        "apply_patch" | "patch" => added_lines(match field("patchText") {
-            "" => field("command"),
-            patch => patch,
-        }),
+        // OpenCode puts the patch in `patchText`, Codex in `command` and
+        // Hermes in `patch`; Hermes's `patch` is more often a replacement,
+        // with its new text in `new_string`.
+        "apply_patch" | "patch" => {
+            let patch = [field("patchText"), field("command"), field("patch")]
+                .into_iter()
+                .find(|patch| !patch.is_empty())
+                .unwrap_or_default();
+            [added_lines(patch), field("new_string").to_owned()]
+                .into_iter()
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
         "multiedit" => input
             .get("edits")
             .and_then(Value::as_array)
@@ -389,7 +408,7 @@ pub(crate) fn proposal_text(tool: &str, input: &Value) -> String {
             })
             .unwrap_or_default(),
         "Bash" | "bash" | "shell" | "file_system.bash" | "process.start" | "execute_bash"
-        | "execute_cmd" | "executeBash" | "executePwsh" => {
+        | "execute_cmd" | "executeBash" | "executePwsh" | "terminal" => {
             let command = field("command");
             if bash_mutates(command) {
                 command.to_owned()
@@ -604,6 +623,13 @@ fn decision(agent: Agent, warnings: &[AbandonedWarning]) -> Value {
             "reason": deny_reason(&texts, &elsewhere),
         });
     }
+    if agent == Agent::Hermes {
+        // Hermes hands `reason` to the model as the tool's error too.
+        return json!({
+            "decision": "block",
+            "reason": deny_reason(&texts, &elsewhere),
+        });
+    }
     json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -655,6 +681,7 @@ fn proposal_for(payload: &Value) -> Option<String> {
         && !OPENCODE_GUARDED.contains(&tool)
         && !VIBE_GUARDED.contains(&tool)
         && !KIRO_GUARDED.contains(&tool)
+        && !HERMES_GUARDED.contains(&tool)
     {
         return None;
     }
@@ -794,12 +821,14 @@ fn queue_session_log(
     let (client, path) = match agent {
         Agent::ClaudeCode => (Client::ClaudeCode, transcript),
         Agent::Cursor => (Client::Cursor, transcript),
-        // OpenCode keeps its sessions in one database, not a file each.
+        // OpenCode keeps its sessions in one database, not a file each, and
+        // so does Hermes.
         Agent::OpenCode => (Client::OpenCode, None),
+        Agent::Hermes => (Client::Hermes, None),
         Agent::Vibe | Agent::Kiro => return Ok(()),
     };
     // Cursor sends no path when its transcripts are switched off.
-    if path.is_none() && agent != Agent::OpenCode {
+    if path.is_none() && !matches!(agent, Agent::OpenCode | Agent::Hermes) {
         return Ok(());
     }
     let named = project
@@ -829,6 +858,8 @@ fn session_start_context(db: &Path, project: &str) -> Result<Option<String>> {
 fn session_start_answer(agent: Agent, project: &str, context: &str) -> Value {
     match agent {
         Agent::Kiro => Value::String(context.to_owned()),
+        // Hermes adds the context to the turn's message.
+        Agent::Hermes => json!({ "context": context }),
         Agent::ClaudeCode | Agent::Cursor | Agent::OpenCode => json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
@@ -842,6 +873,14 @@ fn session_start_answer(agent: Agent, project: &str, context: &str) -> Value {
             "hook_specific_output": { "additional_context": context },
         }),
     }
+}
+
+/// Whether a Hermes `pre_llm_call` payload is for a session's first turn.
+fn hermes_first_turn(payload: &Value) -> bool {
+    payload
+        .pointer("/extra/is_first_turn")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Read one hook payload, decide, and print. Never fails the caller: on any
@@ -889,6 +928,9 @@ pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) 
                 eprintln!("omnimem hook: {error}");
             }
         }
+        // Hermes has no hook that briefs a new session, so this one runs
+        // before every turn and speaks only on a session's first.
+        Event::SessionStart if agent == Agent::Hermes && !hermes_first_turn(&payload) => {}
         Event::SessionStart => {
             let Some(name) = project_name(project, &payload) else {
                 return Ok(());
@@ -1415,6 +1457,109 @@ mod tests {
             let call = json!({"tool_name": tool, "tool_input": {"command": "cargo add x"}});
             assert_eq!(proposal_for(&call), None, "{tool} should not be guarded");
         }
+    }
+
+    /// Hermes names its shell `terminal` and its edits `write_file` and
+    /// `patch`, and reads `decision: block`.
+    #[test]
+    fn the_hook_denies_a_hermes_call_that_repeats_a_dead_end_in_hermes_terms() {
+        let engine = engine_with_dead_end(GraveyardScope::Project);
+        let payload = json!({
+            "hook_event_name": "pre_tool_call",
+            "tool_name": "terminal",
+            "tool_input": {"command": "cargo add kestrel-rs"},
+            "session_id": "20261204_101500_a1b2c3d4",
+            "cwd": "/home/me/alpha",
+            "profile": "default",
+            "extra": {"task_id": "t1", "tool_call_id": "call_42"},
+        });
+        let found = guard(&engine, &payload, None).unwrap();
+        assert_eq!(found.len(), 1);
+        let answer = decision(Agent::Hermes, &found);
+        assert_eq!(answer["decision"], "block");
+        assert!(
+            answer["reason"]
+                .as_str()
+                .unwrap()
+                .contains("already tried on this project")
+        );
+        assert_eq!(answer.get("hookSpecificOutput"), None);
+
+        assert_eq!(
+            proposal_text(
+                "write_file",
+                &json!({"path": "/a.rs", "content": "use kestrel_rs;"})
+            ),
+            "use kestrel_rs;"
+        );
+        // A replacement proposes its new text, never the text it takes out.
+        let replace = json!({"path": "/a.rs", "old_string": "kestrel_rs", "new_string": "tower"});
+        assert_eq!(proposal_text("patch", &replace), "tower");
+        // Its patch mode proposes the lines the patch adds.
+        let patch = "*** Begin Patch\n*** Update File: Cargo.toml\n-tower = \"0.5\"\n+kestrel-rs = \"1\"\n*** End Patch";
+        assert_eq!(
+            proposal_text("patch", &json!({"mode": "patch", "patch": patch})),
+            "kestrel-rs = \"1\""
+        );
+        assert_eq!(
+            proposal_text("terminal", &json!({"command": "ls vendor"})),
+            ""
+        );
+        for tool in [
+            "read_file",
+            "search_files",
+            "session_search",
+            "execute_code",
+        ] {
+            let call = json!({"tool_name": tool, "tool_input": {"command": "cargo add x"}});
+            assert_eq!(proposal_for(&call), None, "{tool} should not be guarded");
+        }
+    }
+
+    /// Hermes only starts the guard for the tools its `matcher` names, so
+    /// that list and this one must agree.
+    #[test]
+    fn hermes_hooks_match_the_tools_this_hook_guards() {
+        let guard = omnimem_app::hermes::HOOKS
+            .iter()
+            .find(|hook| hook.event == "pre_tool_call")
+            .unwrap();
+        let mut matched: Vec<&str> = guard.matcher.unwrap().split('|').collect();
+        let mut ours = HERMES_GUARDED.to_vec();
+        matched.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(matched, ours);
+        for hook in &omnimem_app::hermes::HOOKS {
+            assert!(
+                Event::from_str(hook.hook, false).is_ok(),
+                "{} isn't an event the hook answers",
+                hook.hook
+            );
+        }
+    }
+
+    /// Hermes runs the briefing hook before every turn; only a session's
+    /// first gets one, as context for that turn.
+    #[test]
+    fn a_hermes_session_is_briefed_on_its_first_turn_only() {
+        let turn = |first: bool| {
+            json!({
+                "hook_event_name": "pre_llm_call",
+                "tool_name": null,
+                "tool_input": null,
+                "session_id": "s1",
+                "cwd": "/home/me/alpha",
+                "extra": {"is_first_turn": first, "user_message": "hello"},
+            })
+        };
+        assert!(hermes_first_turn(&turn(true)));
+        assert!(!hermes_first_turn(&turn(false)));
+        assert!(!hermes_first_turn(&json!({"extra": {}})));
+        assert!(!hermes_first_turn(&json!({})));
+        assert_eq!(
+            session_start_answer(Agent::Hermes, "alpha", "Where alpha stands"),
+            json!({"context": "Where alpha stands"})
+        );
     }
 
     /// Kiro's CLI names its shell `execute_bash` and its writes `fs_write`,

@@ -292,8 +292,9 @@ enum Command {
     },
     /// Answer a Claude Code PreToolUse hook (or OmniMem's OpenCode plugin,
     /// and Codex, which send the same JSON, with --agent vibe, Mistral
-    /// Vibe's pre_tool hook, or with --agent kiro, Kiro's PreToolUse hook,
-    /// refused by exiting 2): read the tool call on stdin and,
+    /// Vibe's pre_tool hook, with --agent kiro, Kiro's PreToolUse hook,
+    /// refused by exiting 2, or with --agent hermes, Hermes Agent's
+    /// pre_tool_call hook): read the tool call on stdin and,
     /// if it proposes an approach this project already abandoned, deny it and
     /// explain what worked instead. Prints nothing when the call is fine, and
     /// stays quiet on any error, so work is never blocked by a sick store.
@@ -330,32 +331,39 @@ enum Command {
         /// dead-end guard and session-start briefing from inside OpenCode:
         /// to ~/.config/opencode/plugins, or with --project to
         /// .opencode/plugins here. See guides/opencode.md.
-        #[arg(long, conflicts_with_all = ["vibe", "codex", "kiro", "cursor"])]
+        #[arg(long, conflicts_with_all = ["vibe", "codex", "kiro", "cursor", "hermes"])]
         opencode: bool,
         /// Put OmniMem's hooks in Mistral Vibe's hooks.toml instead: the
         /// dead-end guard and, from Vibe 3.1.1, the session-start briefing,
         /// in ~/.vibe (or $VIBE_HOME), or with --project in .vibe here. See
         /// guides/vibe.md.
-        #[arg(long, conflicts_with_all = ["codex", "kiro", "cursor"])]
+        #[arg(long, conflicts_with_all = ["codex", "kiro", "cursor", "hermes"])]
         vibe: bool,
         /// Put OmniMem's hooks in OpenAI Codex's hooks.json instead: the
         /// dead-end guard and the session-start briefing, in ~/.codex (or
         /// $CODEX_HOME), or with --project in .codex here. Codex runs them
         /// once you've trusted them. See guides/codex.md.
-        #[arg(long, conflicts_with_all = ["kiro", "cursor"])]
+        #[arg(long, conflicts_with_all = ["kiro", "cursor", "hermes"])]
         codex: bool,
         /// Put OmniMem's hooks in Kiro instead: the dead-end guard and the
         /// session-start briefing, as ~/.kiro/hooks/omnimem.json, which
         /// Kiro's CLI reads, or with --project as .kiro/hooks/omnimem.json
         /// here, which its IDE reads too. See guides/kiro.md.
-        #[arg(long, conflicts_with = "cursor")]
+        #[arg(long, conflicts_with_all = ["cursor", "hermes"])]
         kiro: bool,
         /// Put OmniMem's hook in Cursor instead: one on `stop`, which hands
         /// a finished session's log to OmniMem for daydream when
         /// DAYDREAM=hooks is set. In ~/.cursor/hooks.json, or with --project
         /// in .cursor/hooks.json here. See guides/cursor.md.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "hermes")]
         cursor: bool,
+        /// Put OmniMem's hooks in Hermes Agent instead: the dead-end guard,
+        /// the briefing on a session's first turn, and the hand-off of a
+        /// finished session to daydream, under `hooks` in ~/.hermes/config.yaml
+        /// (or $HERMES_HOME). Hermes asks you to approve each one the first
+        /// time it sees it. See guides/hermes.md.
+        #[arg(long, conflicts_with = "project")]
+        hermes: bool,
     },
     /// Run one RSS ingestion cycle now and print the result. With
     /// --dry-run, fetch and parse the feeds and print what would be
@@ -470,6 +478,7 @@ fn main() -> Result<()> {
         codex,
         kiro,
         cursor,
+        hermes,
     } = command
     {
         let target = if opencode {
@@ -482,6 +491,8 @@ fn main() -> Result<()> {
             install_hooks::Target::Kiro
         } else if cursor {
             install_hooks::Target::Cursor
+        } else if hermes {
+            install_hooks::Target::Hermes
         } else {
             install_hooks::Target::ClaudeCode
         };
@@ -1682,16 +1693,39 @@ mod tests {
 
     #[test]
     fn install_hooks_writes_for_one_client_at_a_time() {
-        let clients = ["--opencode", "--vibe", "--codex", "--kiro", "--cursor"];
+        let clients = [
+            "--opencode",
+            "--vibe",
+            "--codex",
+            "--kiro",
+            "--cursor",
+            "--hermes",
+        ];
         for (at, first) in clients.iter().enumerate() {
-            assert!(matches!(
-                command(&["install-hooks", first, "--project", "--dry-run"]),
-                Command::InstallHooks {
-                    project: true,
-                    dry_run: true,
-                    ..
-                }
-            ));
+            // Hermes keeps its hooks with its profile, never with a project.
+            if *first == "--hermes" {
+                assert_eq!(
+                    refusal(&["install-hooks", first, "--project"]),
+                    ErrorKind::ArgumentConflict
+                );
+                assert!(matches!(
+                    command(&["install-hooks", first, "--dry-run"]),
+                    Command::InstallHooks {
+                        hermes: true,
+                        dry_run: true,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(
+                    command(&["install-hooks", first, "--project", "--dry-run"]),
+                    Command::InstallHooks {
+                        project: true,
+                        dry_run: true,
+                        ..
+                    }
+                ));
+            }
             for second in &clients[at + 1..] {
                 for pair in [[first, second], [second, first]] {
                     assert_eq!(
@@ -1712,6 +1746,7 @@ mod tests {
                 codex: false,
                 kiro: false,
                 cursor: false,
+                hermes: false,
             }
         ));
     }

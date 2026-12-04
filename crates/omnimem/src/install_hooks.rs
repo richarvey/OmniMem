@@ -4,7 +4,9 @@
 //! instead (guides/opencode.md), which runs the same hooks, and with
 //! `--vibe`, put them in Mistral Vibe's `hooks.toml` (guides/vibe.md), and
 //! with `--codex`, in Codex's `hooks.json` (guides/codex.md), and with
-//! `--kiro`, as Kiro's `hooks/omnimem.json` (guides/kiro.md).
+//! `--kiro`, as Kiro's `hooks/omnimem.json` (guides/kiro.md), and with
+//! `--hermes`, under `hooks` in Hermes Agent's `config.yaml`
+//! (guides/hermes.md).
 
 use std::path::Path;
 
@@ -12,6 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use omnimem_app::client_files::HooksState;
 use omnimem_app::codex;
 use omnimem_app::cursor;
+use omnimem_app::hermes;
 use omnimem_app::kiro;
 use omnimem_app::opencode::{self, PluginState, without_verbatim};
 use omnimem_app::vibe;
@@ -43,6 +46,7 @@ pub(crate) enum Target {
     Codex,
     Kiro,
     Cursor,
+    Hermes,
 }
 
 pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Target) -> Result<()> {
@@ -64,6 +68,9 @@ pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Targe
             Target::Cursor =>
                 "the Flatpak's sandbox can't write Cursor's hooks, and Cursor outside it can't \
                  run the Flatpak's omnimem. Install OmniMem's package to use the Cursor hook",
+            Target::Hermes =>
+                "the Flatpak's sandbox can't reach Hermes's folder, and Hermes outside it can't \
+                 run the Flatpak's omnimem. Install OmniMem's package to use the Hermes hooks",
             Target::ClaudeCode =>
                 "the Flatpak's sandbox can't reach Claude Code's settings. Add the hooks by hand: \
                  see docs/claude-code-hook.md",
@@ -75,6 +82,7 @@ pub(crate) fn run(db: Option<&Path>, project: bool, dry_run: bool, target: Targe
         Target::Codex => return run_codex(db, project, dry_run),
         Target::Kiro => return run_kiro(db, project, dry_run),
         Target::Cursor => return run_cursor(db, project, dry_run),
+        Target::Hermes => return run_hermes(db, dry_run),
         Target::ClaudeCode => {}
     }
     let path = if project {
@@ -268,6 +276,36 @@ fn run_kiro(db: Option<&Path>, project: bool, dry_run: bool) -> Result<()> {
     println!(
         "Kiro uses them from its next session. Kiro's CLI reads ~/.kiro/hooks; its IDE reads a \
          project's .kiro/hooks, which --project writes. See guides/kiro.md."
+    );
+    Ok(())
+}
+
+/// Put OmniMem's hooks under `hooks` in Hermes Agent's config.yaml. Hermes
+/// has no settings of a project's own, so there is no `--project`.
+fn run_hermes(db: Option<&Path>, dry_run: bool) -> Result<()> {
+    let path =
+        hermes::config_path().ok_or_else(|| anyhow!("no home folder to find Hermes's in"))?;
+    let base = hermes::hook_base(&opencode::this_program()?, db);
+    println!("{}", path.display());
+    let Some(verb) = verb_for(hermes::hooks_state(&path, &base), &path, dry_run)? else {
+        return Ok(());
+    };
+    for hook in &hermes::HOOKS {
+        println!(
+            "  {verb:<12} {:<19} {}",
+            hook.event,
+            hermes::hook_command(&base, hook)
+        );
+    }
+    if dry_run {
+        println!("Nothing written (--dry-run).");
+        return Ok(());
+    }
+    hermes::write_hooks(&path, &base)?;
+    println!(
+        "Hermes asks you to approve each one the first time `hermes chat` sees it; they run \
+         once you have (`hermes hooks list` shows where each stands). The last hands a \
+         finished session to OmniMem only when DAYDREAM=hooks is set. See guides/hermes.md."
     );
     Ok(())
 }

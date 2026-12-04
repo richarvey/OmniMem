@@ -59,6 +59,8 @@ impl Scratch {
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
             "VIBE_HOME",
+            "HERMES_HOME",
+            "LOCALAPPDATA",
             "FLATPAK_ID",
         ] {
             command.env_remove(name);
@@ -765,6 +767,98 @@ fn kiros_hooks_are_a_file_of_their_own() {
         said.contains(&format!("couldn't use {}", hooks.display())),
         "{said}"
     );
+}
+
+#[test]
+fn hermes_hooks_go_into_its_settings_beside_whatever_is_there() {
+    use omnimem_app::hermes::{HOOKS, hooks_state, hooks_yaml};
+
+    let scratch = Scratch::new("hermes");
+    let config = scratch.home().join(".hermes/config.yaml");
+    let base = scratch.base(&scratch.db());
+
+    let dry = done(&scratch.install(&["--hermes", "--dry-run"], &[]));
+    assert_eq!(first_line(&dry), config.to_str().unwrap());
+    for (event, hook) in [
+        ("pre_tool_call      ", "pre-tool-use"),
+        ("pre_llm_call       ", "session-start"),
+        ("on_session_finalize", "session-end"),
+    ] {
+        assert!(
+            dry.contains(&format!(
+                "  would add    {event} {base} hook {hook} --agent hermes\n"
+            )),
+            "{dry}"
+        );
+    }
+    assert!(!scratch.home().join(".hermes").exists());
+
+    // With nothing there, the file is OmniMem's hooks and nothing else.
+    let wrote = done(&scratch.install(&["--hermes"], &[]));
+    assert_eq!(wrote.matches("  added ").count(), HOOKS.len(), "{wrote}");
+    assert!(wrote.contains("approve each one"), "{wrote}");
+    assert!(wrote.contains("See guides/hermes.md."), "{wrote}");
+    assert_eq!(read(&config), hooks_yaml(&base));
+    // Approving a hook is the person's to do, in Hermes.
+    assert!(
+        !scratch
+            .home()
+            .join(".hermes/shell-hooks-allowlist.json")
+            .exists()
+    );
+
+    let again = done(&scratch.install(&["--hermes"], &[]));
+    assert!(
+        again.ends_with("OmniMem's hooks are already there; nothing changed.\n"),
+        "{again}"
+    );
+
+    // A person's own settings, comments and hooks stay where they are, and
+    // hooks written for another database are replaced, not added to.
+    let theirs = "# mine\nmodel:\n  default: some/model\nhooks:\n  pre_tool_call:\n    - \
+                  matcher: \"terminal\"\n      command: \"~/.hermes/agent-hooks/mine.sh\"\n";
+    std::fs::write(&config, theirs).unwrap();
+    let other = scratch.0.join("other.db");
+    done(&scratch.install_for(&other, &["--hermes"], &[]));
+    assert_eq!(
+        hooks_state(&config, &scratch.base(&other)),
+        HooksState::Current
+    );
+    let dry = done(&scratch.install(&["--hermes", "--dry-run"], &[]));
+    assert_eq!(dry.matches("  would update ").count(), HOOKS.len(), "{dry}");
+    let wrote = done(&scratch.install(&["--hermes"], &[]));
+    assert_eq!(wrote.matches("  updated ").count(), HOOKS.len(), "{wrote}");
+    let text = read(&config);
+    assert!(text.starts_with(theirs), "{text}");
+    assert_eq!(
+        text.matches("--agent hermes").count(),
+        HOOKS.len(),
+        "{text}"
+    );
+    assert!(!text.contains("other.db"), "{text}");
+    assert_eq!(hooks_state(&config, &base), HooksState::Current);
+    assert!(read(&backup_of(&config)).contains("other.db"));
+
+    // $HERMES_HOME moves the folder, as it moves Hermes's.
+    let moved = scratch.0.join("elsewhere");
+    let shown = done(&scratch.install(&["--hermes"], &[("HERMES_HOME", moved.to_str().unwrap())]));
+    assert_eq!(
+        first_line(&shown),
+        moved.join("config.yaml").to_str().unwrap()
+    );
+    assert_eq!(read(&moved.join("config.yaml")), hooks_yaml(&base));
+
+    // Settings this can't follow are left alone, with the lines to add.
+    let flow = "hooks: {pre_tool_call: [{command: \"x.sh\"}]}\n";
+    std::fs::write(&config, flow).unwrap();
+    let said = refused(&scratch.install(&["--hermes"], &[]));
+    assert!(said.contains("Add this to it by hand"), "{said}");
+    assert!(said.contains("hook session-end --agent hermes"), "{said}");
+    assert_eq!(read(&config), flow);
+
+    // And Hermes has no settings of a project's own.
+    let said = refused(&scratch.install(&["--hermes", "--project"], &[]));
+    assert!(said.contains("cannot be used with"), "{said}");
 }
 
 #[test]

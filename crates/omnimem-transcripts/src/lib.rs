@@ -21,6 +21,7 @@ mod codex;
 mod copilot;
 mod cursor;
 mod cursor_store;
+mod hermes;
 mod jsonl;
 mod kiro;
 mod model;
@@ -40,6 +41,7 @@ pub use claude_code::ClaudeCode;
 pub use codex::Codex;
 pub use copilot::Copilot;
 pub use cursor::{Cursor, STORE_SETTING as CURSOR_STORE_SETTING};
+pub use hermes::Hermes;
 pub use kiro::Kiro;
 pub use model::{
     CiOutcome, Client, ErrorClass, FileChange, RawFileChange, RawSession, RawToolCall, RawTurn,
@@ -71,6 +73,7 @@ pub fn adapters() -> Vec<&'static dyn Adapter> {
         &Copilot,
         &Cursor,
         &Kiro,
+        &Hermes,
         &OpenDesign,
     ]
 }

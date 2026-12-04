@@ -274,6 +274,41 @@ fn a_call_that_repeats_a_dead_end_is_refused_in_each_agents_terms() {
         "{}",
         stderr(&kiro)
     );
+
+    // Hermes reads `decision: block`, with the reason for the model.
+    let hermes = scratch.hook(
+        &["pre-tool-use", "--agent", "hermes"],
+        &json!({
+            "hook_event_name": "pre_tool_call",
+            "tool_name": "patch",
+            "tool_input": {"path": "/a.rs", "old_string": "tower", "new_string": "use kestrel_rs::Governor;"},
+            "session_id": "20261204_101500_a1b2c3d4",
+            "cwd": "/home/me/alpha",
+            "profile": "default",
+            "extra": {"task_id": "t1", "tool_call_id": "call_1"},
+        }),
+        &[],
+    );
+    assert!(hermes.status.success(), "{}", stderr(&hermes));
+    let answer: Value = serde_json::from_slice(&hermes.stdout).unwrap();
+    assert_eq!(answer["decision"], "block");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("kestrel-rs"),
+        "{answer}"
+    );
+    assert_eq!(answer.get("hookSpecificOutput"), None);
+    // And a Hermes call that is fine is answered with nothing.
+    let fine = scratch.hook(
+        &["pre-tool-use", "--agent", "hermes"],
+        &json!({
+            "hook_event_name": "pre_tool_call",
+            "tool_name": "terminal",
+            "tool_input": {"command": "ls vendor/kestrel-rs"},
+            "cwd": "/home/me/alpha",
+        }),
+        &[],
+    );
+    assert_silent(&fine, "hermes looking");
 }
 
 #[test]
@@ -475,6 +510,27 @@ fn a_session_starts_with_the_briefing_in_each_agents_terms() {
     assert!(kiro.status.success(), "{}", stderr(&kiro));
     briefed(&stdout(&kiro));
     assert!(serde_json::from_slice::<Value>(&kiro.stdout).is_err());
+
+    // Hermes runs this before every turn: the briefing is the first turn's
+    // context, and every later turn is answered with nothing.
+    let turn = |first: bool| {
+        json!({
+            "hook_event_name": "pre_llm_call",
+            "tool_name": null,
+            "tool_input": null,
+            "session_id": "20261204_101500_a1b2c3d4",
+            "cwd": "/home/me/alpha",
+            "profile": "default",
+            "extra": {"is_first_turn": first, "user_message": "carry on", "conversation_history": []},
+        })
+    };
+    let hermes = scratch.hook(&["session-start", "--agent", "hermes"], &turn(true), &[]);
+    assert!(hermes.status.success(), "{}", stderr(&hermes));
+    let answer: Value = serde_json::from_slice(&hermes.stdout).unwrap();
+    briefed(answer["context"].as_str().unwrap());
+    assert_eq!(answer.as_object().unwrap().len(), 1, "{answer}");
+    let later = scratch.hook(&["session-start", "--agent", "hermes"], &turn(false), &[]);
+    assert_silent(&later, "a later turn");
 
     // With no payload at all, the folder the hook was started in is enough.
     let cwd = scratch.0.join("alpha");
