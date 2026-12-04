@@ -4,7 +4,14 @@
   </a>
 </p>
 
-<p align="center"><a href="https://code.squarecows.com/ric/omnimem/actions?workflow=checks.yml"><img src="https://code.squarecows.com/ric/omnimem/raw/branch/badges/coverage-v7.svg" alt="Test coverage"></a> <a href="https://glama.ai/mcp/servers/richarvey/OmniMem"><img src="https://glama.ai/mcp/servers/richarvey/OmniMem/badges/score.svg" alt="OmniMem MCP server – quality and maintenance score on Glama"></a></p>
+<p align="center">
+  <a href="https://github.com/richarvey/OmniMem/stargazers"><img src="https://img.shields.io/github/stars/richarvey/OmniMem?style=flat" alt="GitHub stars"></a>
+  <a href="https://github.com/richarvey/OmniMem/releases/latest"><img src="https://img.shields.io/github/v/release/richarvey/OmniMem" alt="Latest release"></a>
+  <a href="https://hub.docker.com/r/richarvey/omnimem"><img src="https://img.shields.io/docker/pulls/richarvey/omnimem" alt="Docker pulls"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-green" alt="MIT licence"></a>
+  <a href="https://code.squarecows.com/ric/omnimem/actions?workflow=checks.yml"><img src="https://code.squarecows.com/ric/omnimem/raw/branch/badges/coverage-v7.svg" alt="Test coverage"></a>
+  <a href="https://glama.ai/mcp/servers/richarvey/OmniMem"><img src="https://glama.ai/mcp/servers/richarvey/OmniMem/badges/score.svg" alt="OmniMem MCP server – quality and maintenance score on Glama"></a>
+</p>
 
 <p align="center"><sub><a href="https://omnimem.org">omnimem.org</a> · Developed on <a href="https://code.squarecows.com/ric/omnimem">Squarecows</a>, mirrored to <a href="https://github.com/richarvey/OmniMem">GitHub</a> · <a href="https://github.com/richarvey/OmniMem/issues">Issues on GitHub</a></sub></p>
 
