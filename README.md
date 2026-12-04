@@ -1,9 +1,6 @@
 <p align="center">
   <a href="https://omnimem.org">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/images/omnimem-logo-horizontal-dark.png">
-      <img src="docs/images/omnimem-logo-horizontal.png" alt="OmniMem" width="360">
-    </picture>
+    <img src="docs/images/omnimem-logo-horizontal-outline.png" alt="OmniMem" width="366">
   </a>
 </p>
 
