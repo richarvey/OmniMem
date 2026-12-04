@@ -205,18 +205,18 @@ All settings go through `omnimem_core::env`, so `omnimem.env`, the Configuration
 
 ## Testing and acceptance criteria
 
-7.2.0 ships when every box below is ticked, on top of the usual suite, clippy and `cargo audit` run before the release push (the 7.0.6 lesson).
+7.2.0 ships when every box below is ticked, on top of the usual suite, clippy and `cargo audit` run before the release push (the 7.0.6 lesson). Checked against the code on 4 December 2026; each box says where the evidence is.
 
-- [ ] **Canary test.** Fixtures for every adapter carry planted fake secrets of every built-in rule type. After a full import and daydream, a byte search of `omnimem.db`, the WAL, the audit log, captured `tracing` output, the embedder's inputs and a mocked LLM's request log finds none of them.
-- [ ] **Gate property tests** (proptest): for any input, no span matched by any rule survives `scan()`; `scan()` is idempotent; output length is bounded.
-- [ ] **Fuzzing** (`cargo-fuzz`) on every adapter's parser and on the gate, 1 hour each in CI nightly. No panics, no unbounded allocation.
-- [ ] **False-positive corpus**: real-looking non-secrets (git SHAs, UUIDs, base64 images, lockfile hashes) stay under a set redaction rate, so transcripts stay readable.
-- [ ] **gitleaks compatibility**: the upstream gitleaks rule file loads, and its own test cases pass for the rules OmniMem supports.
-- [ ] **Golden tests per adapter**, from real sessions scrubbed by hand: Claude Code, Codex (plain and `.zst`), Cursor (JSONL and legacy `.txt`), Copilot (JSON and JSONL), Kiro (IDE and CLI), Vibe, OpenCode (SQLite and JSON), claude.ai export, Le Chat export.
-- [ ] **Detector golden tests**: a fixed corpus gives byte-identical `daydream_signals` across runs and platforms.
-- [ ] **Upload hardening**: zip bomb, path traversal in zip entries, oversize, wrong content type and a truncated `.zst` are all refused cleanly. The 7.0 security review's method (split by attack surface) runs over the new routes.
-- [ ] **End to end on Ric's machine**: one week of real sessions from at least 4 clients gives proposals that Ric accepts at a rate he's happy with. Record the number in the release notes.
-- [ ] **Docs**: `docs/daydream.md`, a "Session logs" section in each of the 13 guides, `docs/configuration.md`, `docs/mcp-tools.md` (50 tools) and a CHANGELOG security section for the gate.
+- [ ] **Canary test.** Fixtures for every adapter carry planted fake secrets of every built-in rule type. After a full import and daydream, a byte search of `omnimem.db`, the WAL, the audit log, captured `tracing` output, the embedder's inputs and a mocked LLM's request log finds none of them. *Built in `crates/omnimem-engine/tests/canary.rs`, over every adapter's fixture with `AUDIT_LOG=full`, `TRANSCRIPT_RETENTION=scrubbed:30` and `DAYDREAM_LLM` on, except Hermes Agent's, which was added after it. Ticked once Hermes's fixture is in it.*
+- [x] **Gate property tests** (proptest): for any input, no span matched by any rule survives `scan()`; `scan()` is idempotent; output length is bounded. *`crates/omnimem-scrub/tests/properties.rs`, which also checks scanning is deterministic and the report never quotes a secret.*
+- [ ] **Fuzzing** (`cargo-fuzz`) on every adapter's parser and on the gate, 1 hour each in CI nightly. No panics, no unbounded allocation. *Ten targets in `fuzz/` (the gate and every adapter but Hermes Agent's), an hour each by default, from `.forgejo/workflows/fuzz.yml` at 01:17. Forgejo runs a schedule from the default branch, so the nightly run starts once this is on `main`; until then it runs by hand. Ticked once Hermes has a target.*
+- [x] **False-positive corpus**: real-looking non-secrets (git SHAs, UUIDs, base64 images, lockfile hashes) stay under a set redaction rate, so transcripts stay readable. *`crates/omnimem-scrub/tests/corpus.rs`, at most 3%.*
+- [x] **gitleaks compatibility**: the upstream gitleaks rule file loads, and its own test cases pass for the rules OmniMem supports. *`crates/omnimem-scrub/tests/gitleaks.rs`, against gitleaks' default configuration and every true and false positive its rules' tests list.*
+- [ ] **Golden tests per adapter**, from real sessions scrubbed by hand: Claude Code, Codex (plain and `.zst`), Cursor (JSONL and legacy `.txt`), Copilot (JSON and JSONL), Kiro (IDE and CLI), Vibe, OpenCode (SQLite and JSON), claude.ai export, Le Chat export. *Every adapter has golden tests (`crates/omnimem-transcripts/tests/`), but only Claude Code's come from real sessions; the rest are built from each client's source. Ric has run OpenCode's against a real install. The Kiro IDE has no adapter (it has no published format), and claude.ai and Le Chat exports none yet (#53, #54).*
+- [x] **Detector golden tests**: a fixed corpus gives byte-identical `daydream_signals` across runs and platforms. *`the_same_sessions_give_the_same_signals_every_time` in `crates/omnimem-engine/tests/daydream.rs`, run on all three CI platforms.*
+- [x] **Upload hardening**: zip bomb, path traversal in zip entries, oversize, wrong content type and a truncated `.zst` are all refused cleanly. The 7.0 security review's method (split by attack surface) runs over the new routes. *A zip is read in memory and nothing in it is written out, so an entry's name never reaches the filesystem; entry count, entry size (checked, then not trusted) and total are bounded, and a bad checksum is refused (`crates/omnimem-engine/src/logs.rs`, tests in `tests/logs.rs`). An oversized log is refused unread; a file in no known format is refused as one; a torn `.zst` costs its own data only (`tests/codex.rs`). The review by attack surface is in the CHANGELOG's Security section.*
+- [ ] **End to end on Ric's machine**: one week of real sessions from at least 4 clients gives proposals that Ric accepts at a rate he's happy with. Record the number in the release notes. *Under way: Ric has read real sessions in on a second machine, and daydream is finding signals. The acceptance rate still to record.*
+- [x] **Docs**: `docs/daydream.md`, a "Session logs" section in each of the 13 guides, `docs/configuration.md`, `docs/mcp-tools.md` (50 tools) and a CHANGELOG security section for the gate. *All there, and the guides are now 14 with Hermes Agent's.*
 
 ## Delivery plan on v7.2.x
 
@@ -233,7 +233,7 @@ The gate lands first and can ship alone. It improves the existing SessionEnd rec
 9. **Daydream** (#59): detectors, reinforcement gate, proposals into Pending, the dashboard tile.
 10. **Hardening and release** (#60): security review by attack surface, canary test, docs for all 13 guides, CHANGELOG, then tag `v7.2.0`.
 
-Patch releases after that (7.2.1 and on): the Open Design adapter (#61), the opt-in read of Cursor's `state.vscdb` (#62), and fixes as client formats change. Thin slicing and model routing follow as 7.3.x.
+Both planned for 7.2.1 came early and are in 7.2.0: the Open Design adapter (#61) and the opt-in read of Cursor's `state.vscdb` (#62). So did Hermes Agent, as a fourteenth client, with hooks and a memory provider. Patch releases after 7.2.0 are for fixes as client formats change. Thin slicing and model routing follow as 7.3.x.
 
 ## Decisions on the open questions
 
