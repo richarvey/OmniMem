@@ -57,14 +57,15 @@ Click the tray icon and you'll see:
 | A status line | Says whether OmniMem is running and how many memories it holds |
 | **Settings…** | Opens the settings panel |
 | **Copy MCP URL** | Puts `http://127.0.0.1:8765/mcp` on your clipboard for your client config |
-| **Add to Claude Desktop** and **Add to Claude Code** | Does the setup for you (see below) |
+| **Add to …** | One for each client found on this machine that doesn't have OmniMem yet: Claude Desktop, Claude Code, OpenCode, Mistral Vibe, Codex and Kiro. Does the setup for you (see below) |
+| **Add hooks to …** | For OpenCode, Mistral Vibe, Codex and Kiro: adds OmniMem's dead-end guard and session briefing to that client |
 | **Session logs** (from 7.2) | **Daydream now**, and a submenu for each AI client whose sessions are on this machine, to read them now or as each one ends. See [daydream](../docs/daydream.md) |
 | **Start at login** | Tick it and OmniMem comes up whenever you sign in |
 | **Quit OmniMem** | Stops it |
 
 Tick **Start at login**. You want your memory there before you start work, not after you've remembered to open it.
 
-Each **Add to** item checks the client's settings first, so OmniMem is never added twice. Once it's there the item reads **✓ In Claude Desktop** until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an `omnimem` server pointing somewhere else (your old 6.x server, say) it offers to switch it here instead. Restart the client afterwards so it connects.
+Each **Add to** item checks the client's settings first, so OmniMem is never added twice. Once it's there the item reads **✓ In Claude Desktop** until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an `omnimem` server pointing somewhere else (your old 6.x server, say) it offers **Switch Claude Desktop here (now old-server.example)** instead, naming where it points now. If you've changed OmniMem's access token since a client was set up, the item reads **Update the token in Claude Desktop**. Restart the client afterwards so it connects. The hooks items behave the same way, ending at **✓ Hooks in Codex** and the like; each client's own guide says what its hooks do.
 
 Only one copy runs at a time. Open OmniMem again while it's running and it opens the settings panel in your browser instead of starting a second server. A running status line with a memory count is your check that the install worked.
 

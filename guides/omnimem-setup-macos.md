@@ -46,14 +46,15 @@ Click the menu bar icon and you'll see:
 | A status line | Says whether OmniMem is running and how many memories it holds |
 | **Settings…** | Opens the settings panel |
 | **Copy MCP URL** | Puts `http://127.0.0.1:8765/mcp` on your clipboard for your client config |
-| **Add to Claude Desktop** and **Add to Claude Code** | Does the setup for you (see below) |
+| **Add to …** | One for each client found on this machine that doesn't have OmniMem yet: Claude Desktop, Claude Code, OpenCode, Mistral Vibe, Codex and Kiro. Does the setup for you (see below) |
+| **Add hooks to …** | For OpenCode, Mistral Vibe, Codex and Kiro: adds OmniMem's dead-end guard and session briefing to that client |
 | **Session logs** (from 7.2) | **Daydream now**, and a submenu for each AI client whose sessions are on this machine, to read them now or as each one ends. See [daydream](../docs/daydream.md) |
 | **Start at login** | Tick it and OmniMem comes up whenever you log in |
 | **Quit OmniMem** | Stops it |
 
 Tick **Start at login**. You want your memory there before you start work, not after you've remembered to open it.
 
-Each **Add to** item checks the client's settings first, so OmniMem is never added twice. Once it's there the item reads **✓ In Claude Desktop** until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an `omnimem` server pointing somewhere else (your old 6.x server, say) it offers **Switch Claude Desktop here** instead, naming where it points now. Restart the client afterwards so it connects.
+Each **Add to** item checks the client's settings first, so OmniMem is never added twice. Once it's there the item reads **✓ In Claude Desktop** until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an `omnimem` server pointing somewhere else (your old 6.x server, say) it offers **Switch Claude Desktop here (now old-server.example)** instead, naming where it points now. If you've changed OmniMem's access token since a client was set up, the item reads **Update the token in Claude Desktop**. Restart the client afterwards so it connects. The hooks items behave the same way, ending at **✓ Hooks in Codex** and the like; each client's own guide says what its hooks do.
 
 Only one copy runs at a time. Open OmniMem again while it's running and it opens the settings panel in your browser instead of starting a second server.
 
@@ -107,6 +108,18 @@ Allow the OmniMem tools without a prompt each time, in `~/.claude/settings.json`
 
 The [connection guides](README.md) cover Claude Desktop, Cursor, Copilot and the rest.
 
+The [Claude Code hooks](../docs/claude-code-hook.md) brief every session and stop known dead ends. With Homebrew, `omnimem` is on your PATH:
+
+```bash
+omnimem install-hooks
+```
+
+From the DMG it isn't, so run it from inside the app:
+
+```bash
+/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks
+```
+
 ## RSS feeds (optional)
 
 Open **Settings…** and go to **RSS feeds**. Add a feed with its URL, name, topics and licence class, and OmniMem picks it up straight away. It also checks every six hours by default (**Check feeds every (hours)** on the Configuration page).
@@ -116,6 +129,16 @@ Prefer a file? The reading list is `feeds.yml` in the data folder, and the feeds
 ## Backups
 
 **Settings… → Backups** creates a backup, restores one (re-embedding everything as it goes), and downloads one through your browser, so it lands wherever your browser saves files. Your agent can do the same with the `dump_to_file` tool. Backups are JSON files in the `backups` folder beside the database.
+
+## Updating
+
+With Homebrew:
+
+```bash
+brew upgrade --cask omnimem
+```
+
+From the DMG: quit OmniMem from the menu bar, download the newer `.dmg`, and drag **OmniMem** to Applications again, replacing the old one. Then open it. Either way your memories are left alone, and the database migrates itself on start.
 
 ## Using the Mac from other machines
 

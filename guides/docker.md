@@ -187,7 +187,7 @@ curl https://omnimem.example.com/healthz
 How it fits together:
 
 - **certbot** asks for the certificate, then looks twice a day for a renewal that's due, which is 30 days before it runs out. Let's Encrypt calls the name on port 80 each time.
-- The sidecar validates the chain and key together and publishes them with a single rename to `/tls/identity.pem`, readable only by OmniMem's user. An interrupted renewal leaves the previous pair in place. Existing `letsencrypt` and `omnimem-tls` volumes are reused, including the separate PEM files from the earlier example.
+- The sidecar validates the chain and key together and publishes them with a single rename to `/tls/identity.pem`, readable only by OmniMem's user. An interrupted renewal leaves the previous pair in place. Existing `letsencrypt` and `omnimem-tls` volumes are reused, including any separate PEM files an earlier version of this set-up left in them.
 - **OmniMem** checks the bundle every minute and serves a new certificate from the next connection on. Nothing restarts.
 
 For a trial run put `CERTBOT_ARGS=--staging` in `.env`.
@@ -232,9 +232,28 @@ That's what CI runs on each Linux runner. `packaging/docker/Dockerfile` is the w
 
 ## Updating
 
+With Compose, change the tag in your Compose file to the new version, then:
+
 ```bash
 docker compose pull
 docker compose up -d
+```
+
+With the `docker run` from the quick start, the container has to be made again from the new image. Your memories are in the `omnimem-data` volume, which stays. Note the access token first, since a new one would lock your clients out:
+
+```bash
+TOKEN="$(docker exec omnimem printenv MCP_AUTH_TOKEN)"
+docker pull richarvey/omnimem:<new version>
+docker stop omnimem && docker rm omnimem
+docker run -d --name omnimem \
+  --restart unless-stopped \
+  -p 127.0.0.1:8765:8765 \
+  -v omnimem-data:/data \
+  -e OMNIMEM_DB=/data/omnimem.db \
+  -e HF_HOME=/data/hf-cache \
+  -e MCP_HOST=0.0.0.0 \
+  -e MCP_AUTH_TOKEN="$TOKEN" \
+  richarvey/omnimem:<new version>
 ```
 
 The database migrates itself on start. It's still worth taking a backup first (below), because I'm careful, not reckless.

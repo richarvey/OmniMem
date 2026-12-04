@@ -106,4 +106,4 @@ Change `"type": "sse"` to `"type": "http"` and `/sse` to `/mcp`.
 
 - **OmniMem isn't answering.** `curl http://127.0.0.1:8765/healthz` should return `{"status": "ok"}`, and the desktop app's tray status line says whether it's running.
 - **OmniMem has an access token and Duo can't connect.** Bearer tokens can't go in Duo's config file. Use one of the three options in [the authentication catch](#the-authentication-catch).
-- **Stale auth state.** It can pile up in `~/.mcp-auth/`. Delete `~/.mcp-auth/mcp-remote*` to reset it.
+- **Stale sign-in state from a bridge.** This only applies if you tried the `mcp-remote` bridge on the way here, as GitLab's own troubleshooting pages do. It keeps its state in `~/.mcp-auth/`, and deleting `~/.mcp-auth/mcp-remote*` resets it. The direct connection in this guide keeps nothing there.
