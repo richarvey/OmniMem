@@ -546,7 +546,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Clients whose logs are read",
                 Kind::Text,
                 "",
-                "Leave empty for every client OmniMem finds. Or name the ones to read, separated by commas: claude-code, codex, cursor, copilot, kiro, vibe, opencode.",
+                "Leave empty for every client OmniMem finds. Or name the ones to read, separated by commas: claude-code, codex, cursor, copilot, kiro, hermes, vibe, opencode.",
             ),
             setting(
                 "DAYDREAM_CURSOR_STORE",

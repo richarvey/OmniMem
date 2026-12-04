@@ -1,0 +1,163 @@
+[
+  {
+    "client": "hermes",
+    "id": "20261204_101500_a1b2c3d4",
+    "client_version": "",
+    "models": [
+      "anthropic/claude-sonnet-4.6"
+    ],
+    "project": "signal-box",
+    "started_at": 1796379300.0,
+    "ended_at": 1796379320.0,
+    "source": {
+      "path": "",
+      "sha256": "",
+      "byte_start": 0,
+      "byte_end": 0
+    },
+    "turns": [
+      {
+        "index": 0,
+        "role": "user",
+        "text": "The tests are failing in signal-box. Fix them. If you need the payments sandbox the token is [redacted:stripe-key#36c0]",
+        "ts": 1796379301.0
+      },
+      {
+        "index": 1,
+        "role": "assistant",
+        "text": "Running the tests first.",
+        "ts": 1796379302.0,
+        "tool_calls": [
+          {
+            "name": "terminal",
+            "kind": "shell",
+            "input_summary": "npm test",
+            "output_excerpt": "FAIL src/box.test.js\n  Expected: 3\n  Received: 2\nGITHUB_TOKEN=[redacted:github-token#052d]",
+            "status": "error",
+            "exit_code": 1,
+            "error_class": "test_failure"
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "role": "assistant",
+        "text": "",
+        "ts": 1796379304.0,
+        "tool_calls": [
+          {
+            "name": "read_file",
+            "kind": "read",
+            "input_summary": "src/signal.js",
+            "output_excerpt": "File not found: src/signal.js",
+            "status": "error",
+            "error_class": "not_found"
+          }
+        ]
+      },
+      {
+        "index": 3,
+        "role": "assistant",
+        "text": "The file is src/box.js. Fixing the count.",
+        "ts": 1796379307.0,
+        "tool_calls": [
+          {
+            "name": "patch",
+            "kind": "edit",
+            "input_summary": "src/box.js",
+            "output_excerpt": "{\"success\": true, \"diff\": \"-return n - 1;\\n+return n;\"}",
+            "status": "ok",
+            "file": {
+              "path": "src/box.js",
+              "before": "a5e9b7f6c02ad85b",
+              "after": "f20182fee2c6cd66"
+            }
+          }
+        ]
+      },
+      {
+        "index": 4,
+        "role": "assistant",
+        "text": "",
+        "ts": 1796379310.0,
+        "tool_calls": [
+          {
+            "name": "terminal",
+            "kind": "shell",
+            "input_summary": "npm test",
+            "output_excerpt": "PASS src/box.test.js",
+            "status": "ok",
+            "exit_code": 0
+          }
+        ]
+      },
+      {
+        "index": 5,
+        "role": "user",
+        "text": "No, keep the old behaviour for negative numbers.",
+        "ts": 1796379312.0
+      },
+      {
+        "index": 6,
+        "role": "assistant",
+        "text": "Done: negatives are left as they were.",
+        "ts": 1796379313.0,
+        "tool_calls": [
+          {
+            "name": "write_file",
+            "kind": "write",
+            "input_summary": "src/box.js",
+            "output_excerpt": "{\"bytes_written\": 45}",
+            "status": "ok",
+            "file": {
+              "path": "src/box.js",
+              "after": "2b7fe592b076a91a"
+            }
+          },
+          {
+            "name": "terminal",
+            "kind": "shell",
+            "input_summary": "npm test",
+            "output_excerpt": "",
+            "status": "unknown"
+          }
+        ]
+      },
+      {
+        "index": 7,
+        "role": "tool",
+        "text": "orphaned result with no call",
+        "ts": 1796379315.0
+      }
+    ]
+  },
+  {
+    "client": "hermes",
+    "id": "20261204_110000_e5f6a7b8",
+    "client_version": "",
+    "models": [],
+    "project": "",
+    "started_at": 1796382300.0,
+    "ended_at": 1796382302.0,
+    "source": {
+      "path": "",
+      "sha256": "",
+      "byte_start": 0,
+      "byte_end": 0
+    },
+    "turns": [
+      {
+        "index": 0,
+        "role": "user",
+        "text": "What does the limiter do?",
+        "ts": 1796382300.0
+      },
+      {
+        "index": 1,
+        "role": "assistant",
+        "text": "It caps requests per shard.",
+        "ts": 1796382301.0
+      }
+    ]
+  }
+]

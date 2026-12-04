@@ -199,6 +199,7 @@ A pattern is suggested once. Reject the memory, or forget it, and it isn't sugge
 | Mistral Vibe | `~/.vibe/logs/session`, all three formats it has used | Not yet. Built from Vibe's source |
 | GitHub Copilot | VS Code's `chatSessions`, stable and Insiders, and an exported chat | Not yet. Built from VS Code's source |
 | Kiro | The CLI's `data.sqlite3`. Not the IDE's history, which has no published format | Not yet. Built from the Amazon Q CLI's source |
+| Hermes Agent | `state.db` in `~/.hermes` (or `$HERMES_HOME`), and each profile's, read beside Hermes while it runs. With OmniMem as its memory provider and OmniMem on another machine, the provider sends each finished session instead | Not yet. Built from Hermes's source |
 | Cursor | Transcripts in `~/.cursor/projects`. No tool results: Cursor doesn't record them there. With `DAYDREAM_CURSOR_STORE=on`, its own `state.vscdb` as well, which has them ([the guide](../guides/cursor.md#session-logs) says what that involves) | Not yet, and the least certain: Cursor publishes no format. The transcript reader is from reports, the store reader from the source of open-source tools that read real stores |
 | Open Design | Its own `app.sqlite`, for conversations answered by an agent OmniMem doesn't already read; and a project's `.transcript.jsonl` | Not yet. Built from Open Design's source |
 | claude.ai, Claude Desktop, Le Chat, Lumo, GitLab Duo | The agent reports the session itself, with the `submit_session_log` tool. Each guide has the lines to give it | n/a |

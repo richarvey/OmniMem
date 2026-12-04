@@ -264,11 +264,12 @@ pub fn outside_the_sandbox(env: Env) -> Env {
 const AFTER_SESSIONS_OFF: &str = "meta:daydream:after_sessions_off";
 
 /// Whether a client has a hook of OmniMem's that reports a session ending:
-/// Claude Code's SessionEnd, Cursor's `stop`, OpenCode's idle event.
+/// Claude Code's SessionEnd, Cursor's `stop`, OpenCode's idle event,
+/// Hermes's `on_session_finalize`.
 pub fn reports_session_end(client: Client) -> bool {
     matches!(
         client,
-        Client::ClaudeCode | Client::Cursor | Client::OpenCode
+        Client::ClaudeCode | Client::Cursor | Client::OpenCode | Client::Hermes
     )
 }
 

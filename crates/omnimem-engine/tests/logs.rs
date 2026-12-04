@@ -875,7 +875,9 @@ fn sources_list_every_guide_client() {
         ..EngineConfig::default()
     });
     let sources = e.log_sources().unwrap();
-    assert_eq!(sources.len(), 13);
+    assert_eq!(sources.len(), 14);
+    let hermes = sources.iter().find(|s| s.client == "hermes").unwrap();
+    assert!(hermes.reads_files && !hermes.allowed);
     let claude = sources.iter().find(|s| s.client == "claude-code").unwrap();
     assert!(claude.reads_files && claude.allowed);
     assert_eq!(claude.roots.len(), 1);

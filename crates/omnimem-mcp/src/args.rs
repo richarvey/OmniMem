@@ -247,7 +247,7 @@ pub struct SessionTurn {
 #[schemars(crate = "rmcp::schemars")]
 pub struct SubmitSessionLog {
     /// The client's id: claude-ai, claude-desktop, le-chat, lumo, gitlab-duo,
-    /// open-design.
+    /// open-design, hermes.
     pub client: String,
     /// The session's turns, in order.
     pub turns: Vec<SessionTurn>,

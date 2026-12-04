@@ -111,6 +111,7 @@ fn all() -> Vec<Fixture> {
         ),
         built(Client::Kiro, "kiro", "amazon-q/data.sql", "data.sqlite3"),
         file(Client::Kiro, "kiro", "saved-conversation.json"),
+        built(Client::Hermes, "hermes", "state.sql", "state.db"),
         built(
             Client::OpenDesign,
             "open-design",

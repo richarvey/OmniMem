@@ -20,6 +20,9 @@ so the answer is in Vibe's form; see
 Kiro runs it with `--agent kiro`, which refuses a call by exiting 2 and
 briefs with plain text; see
 [guides/kiro.md](../guides/kiro.md#hooks-stopping-known-dead-ends).
+Hermes Agent runs it from the `hooks` in its `config.yaml`, with `--agent
+hermes`, which refuses with `decision: block` and briefs a session on its
+first turn; see [guides/hermes.md](../guides/hermes.md).
 
 ## Why these exist
 

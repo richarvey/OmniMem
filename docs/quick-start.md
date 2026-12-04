@@ -180,6 +180,7 @@ http://127.0.0.1:8765/mcp
 | GitLab Duo | [../guides/gitlab-duo.md](../guides/gitlab-duo.md) | Streamable HTTP |
 | Cursor | [../guides/cursor.md](../guides/cursor.md) | Streamable HTTP |
 | AWS Kiro | [../guides/kiro.md](../guides/kiro.md) | Streamable HTTP |
+| Hermes Agent | [../guides/hermes.md](../guides/hermes.md) | Hooks and a memory provider plugin; streamable HTTP for the full tool set |
 | OpenCode | [../guides/opencode.md](../guides/opencode.md) | Streamable HTTP |
 | OpenAI Codex CLI | [../guides/codex.md](../guides/codex.md) | Streamable HTTP |
 
