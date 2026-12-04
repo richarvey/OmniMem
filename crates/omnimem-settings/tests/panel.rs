@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{Engine, EngineConfig, RememberOptions};
 use omnimem_settings::Panel;
 use omnimem_store::Store;
 
@@ -63,13 +63,13 @@ async fn pages_wait_for_the_engine_then_show_the_dashboard() {
     engine
         .remember(
             "The panel renders the dashboard in-process",
-            Some("omnimem"),
-            Some(&tags),
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("omnimem"),
+                tags: Some(&tags),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     engine
@@ -87,13 +87,13 @@ async fn pages_wait_for_the_engine_then_show_the_dashboard() {
     engine
         .remember(
             &format!("# Summary\nDocker Sandboxes' kits {}", "x".repeat(200)),
-            Some("omnimem"),
-            None,
-            "knowledge",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("omnimem"),
+                namespace: "knowledge",
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     panel.set_engine(engine);

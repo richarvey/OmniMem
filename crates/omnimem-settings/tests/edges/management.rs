@@ -2,7 +2,7 @@
 //! have gone stale, pairs settled behind the page's back, and the menu's
 //! counts.
 
-use omnimem_engine::{Engine, MemoryState};
+use omnimem_engine::{Engine, MemoryState, RememberOptions};
 use omnimem_settings::Panel;
 
 use crate::support::{get, is_starting, panel, post, said, text};
@@ -11,13 +11,12 @@ fn remember(engine: &Engine, content: &str, project: &str) -> String {
     engine
         .remember(
             content,
-            Some(project),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some(project),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use omnimem_core::{EmbeddingError, LanguageModel, LlmError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::trust::TrustAction;
-use omnimem_engine::{Engine, EngineConfig, ResolveRequest, Retire, Validity};
+use omnimem_engine::{
+    Engine, EngineConfig, RecallOptions, RememberOptions, ResolveRequest, Retire,
+};
 use omnimem_store::{AuditQuery, Fields, Store, retired_at_of, time_of, trust_of, valid_to_of};
 use serde_json::Value;
 
@@ -95,18 +97,15 @@ fn trust(e: &Engine, key: &str) -> String {
 }
 
 fn remember_valid(e: &Engine, content: &str, from: Option<&str>, to: Option<&str>) -> Value {
-    e.remember_valid(
+    e.remember(
         content,
-        Some("alpha"),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
-        &Validity {
-            valid_from: from.map(str::to_owned),
-            valid_to: to.map(str::to_owned),
+        &RememberOptions {
+            project: Some("alpha"),
+            force: true,
+            mode: Some("raw"),
+            valid_from: from,
+            valid_to: to,
+            ..RememberOptions::default()
         },
     )
     .unwrap()
@@ -160,18 +159,14 @@ fn remember_takes_a_validity() {
 
     // What can't be read, or ends before it starts, is refused.
     let refuse = |from: Option<&str>, to: Option<&str>| {
-        e.remember_valid(
+        e.remember(
             "Sam owns a bike",
-            None,
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
-            &Validity {
-                valid_from: from.map(str::to_owned),
-                valid_to: to.map(str::to_owned),
+            &RememberOptions {
+                force: true,
+                mode: Some("raw"),
+                valid_from: from,
+                valid_to: to,
+                ..RememberOptions::default()
             },
         )
         .unwrap_err()
@@ -333,18 +328,13 @@ fn a_persons_reject_retires_and_a_restore_unretires() {
 fn an_extracted_fact_takes_its_validity_from_the_text_or_its_source() {
     let (e, model) = engine();
     let stored = e
-        .remember_valid(
+        .remember(
             "Sam moved to Lisbon in April and works at Acme",
-            Some("alpha"),
-            None,
-            "episodic",
-            false,
-            Some("full"),
-            None,
-            None,
-            &Validity {
-                valid_from: Some("2026-04-01T00:00:00Z".to_owned()),
-                valid_to: None,
+            &RememberOptions {
+                project: Some("alpha"),
+                mode: Some("full"),
+                valid_from: Some("2026-04-01T00:00:00Z"),
+                ..RememberOptions::default()
             },
         )
         .unwrap();
@@ -440,7 +430,16 @@ const WHERE: &str = "where does Sam live";
 fn ask(e: &Engine, valid: Option<&str>, known: Option<&str>) -> Vec<Value> {
     let as_of = omnimem_engine::AsOf::parse(valid, known).unwrap();
     let out = e
-        .recall_at(WHERE, 10, None, Some("alpha"), Some(false), None, as_of)
+        .recall(
+            WHERE,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                expand_queries: Some(false),
+                as_of,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     out.as_array().unwrap().clone()
 }
@@ -494,15 +493,16 @@ fn the_march_scenario() {
 
     // recall_index takes the same times.
     let index = e
-        .recall_index_at(
+        .recall_index(
             WHERE,
-            10,
-            None,
-            Some("alpha"),
             100,
-            Some(false),
-            None,
-            omnimem_engine::AsOf::parse(Some("2026-03-01"), None).unwrap(),
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                expand_queries: Some(false),
+                as_of: omnimem_engine::AsOf::parse(Some("2026-03-01"), None).unwrap(),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     let index_keys: Vec<&str> = index["results"]
@@ -606,10 +606,18 @@ fn end_validity_closes_a_memory_with_no_successor() {
     let at = |day: &str| {
         let as_of = omnimem_engine::AsOf::parse(Some(day), None).unwrap();
         keys(
-            e.recall_at(q, 5, None, Some("alpha"), Some(false), None, as_of)
-                .unwrap()
-                .as_array()
-                .unwrap(),
+            e.recall(
+                q,
+                &RecallOptions {
+                    project_filter: Some("alpha"),
+                    expand_queries: Some(false),
+                    as_of,
+                    ..RecallOptions::default()
+                },
+            )
+            .unwrap()
+            .as_array()
+            .unwrap(),
         )
     };
     assert_eq!(at("2026-03-01"), vec![traefik.clone()]);
@@ -653,13 +661,11 @@ fn remember_hints_that_a_changed_fact_may_supersede() {
     let soft = |content: &str| {
         e.remember(
             content,
-            Some("alpha"),
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("alpha"),
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()
     };
@@ -686,13 +692,11 @@ fn remember_hints_that_a_changed_fact_may_supersede() {
     let soft2 = |content: &str| {
         e2.remember(
             content,
-            Some("alpha"),
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("alpha"),
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()
     };
@@ -717,13 +721,11 @@ fn remember_hints_that_a_changed_fact_may_supersede() {
     let again = e3
         .remember(
             "Sam moved to Berlin again",
-            Some("alpha"),
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("alpha"),
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert_ne!(again["may_supersede"]["key"], old.as_str(), "{again}");

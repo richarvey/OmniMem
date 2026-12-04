@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{AuditLevel, Engine, EngineConfig};
+use omnimem_engine::{AuditLevel, Engine, EngineConfig, RememberOptions};
 use omnimem_settings::Panel;
 use omnimem_store::{Actor, AuditQuery, Store, enter};
 
@@ -63,13 +63,12 @@ fn remember(engine: &Engine, content: &str) -> String {
     engine
         .remember(
             content,
-            Some("alpha"),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("alpha"),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()

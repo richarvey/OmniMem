@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use omnimem_core::{EmbeddingError, LanguageModel, LlmError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{DocumentOptions, Engine, EngineConfig, RecallOptions, RememberOptions};
 use omnimem_store::{Fields, Store};
 use serde_json::{Value, json};
 
@@ -183,13 +183,13 @@ fn enrichment_writes_linked_facts_that_inherit_their_source() {
     let stored = e
         .remember(
             "the team moved the api to v2 and prefers tabs",
-            Some("alpha"),
-            Some(&tags),
-            "episodic",
-            false,
-            None,
-            Some("cc-by-4.0"),
-            Some("asserted"),
+            &RememberOptions {
+                project: Some("alpha"),
+                tags: Some(&tags),
+                licence: Some("cc-by-4.0"),
+                provenance: Some("asserted"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(stored["enrichment"], "queued");
@@ -254,14 +254,7 @@ fn batch_enrichment_links_facts_to_the_document() {
     let doc = e
         .remember_document(
             "first paragraph about queues\n\nsecond paragraph about workers",
-            "paragraphs",
-            None,
-            None,
-            "episodic",
-            None,
-            None,
-            None,
-            None,
+            &DocumentOptions::default(),
         )
         .unwrap();
     assert_eq!(doc["enrichment"], "batch_queued");
@@ -294,26 +287,20 @@ fn document_jobs_read_only_the_remaining_stored_chunks_in_order() {
         );
         e.remember(
             "repeated",
-            None,
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
         let doc = e
             .remember_document(
                 "first\n\narchived\n\nrepeated\n\nthird\n\nfourth",
-                "paragraphs",
-                None,
-                None,
-                "episodic",
-                None,
-                Some("full"),
-                None,
-                None,
+                &DocumentOptions {
+                    mode: Some("full"),
+                    ..DocumentOptions::default()
+                },
             )
             .unwrap();
         assert_eq!(doc["duplicates_skipped"], 1);
@@ -368,14 +355,10 @@ fn a_source_change_while_the_model_is_working_discards_the_reply() {
         let doc = e
             .remember_document(
                 "first live chunk\n\nsecond unrelated paragraph",
-                "paragraphs",
-                None,
-                None,
-                "episodic",
-                None,
-                Some("full"),
-                None,
-                None,
+                &DocumentOptions {
+                    mode: Some("full"),
+                    ..DocumentOptions::default()
+                },
             )
             .unwrap();
         let store = e.store().clone();
@@ -423,13 +406,10 @@ fn fact_embeddings_are_batched_but_each_fact_sees_its_predecessors() {
     let source = e
         .remember(
             "a note",
-            None,
-            None,
-            "episodic",
-            false,
-            Some("full"),
-            None,
-            None,
+            &RememberOptions {
+                mode: Some("full"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()
@@ -461,16 +441,7 @@ fn jobs_without_a_source_or_a_model_are_consumed_quietly() {
 
     let offline = engine_with(EngineConfig::default(), None);
     offline
-        .remember(
-            "some content worth keeping",
-            None,
-            None,
-            "episodic",
-            false,
-            None,
-            None,
-            None,
-        )
+        .remember("some content worth keeping", &RememberOptions::default())
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
@@ -498,18 +469,16 @@ fn expansion_is_cached_cleaned_and_unions_into_recall() {
     let (e, model) = scripted();
     e.remember(
         "I studied Business Administration at university",
-        None,
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     let query = "which qualification was earned";
 
-    let plain = e.recall(query, 5, None, None, None, None).unwrap();
+    let plain = e.recall(query, &RecallOptions::default()).unwrap();
     assert_eq!(
         plain,
         json!([]),
@@ -518,7 +487,15 @@ fn expansion_is_cached_cleaned_and_unions_into_recall() {
     assert!(model.calls().is_empty(), "expansion is off by default");
 
     model.reply("```\n[\"studied business administration university\", 7, null, \"\"]\n```");
-    let expanded = e.recall(query, 5, None, None, Some(true), None).unwrap();
+    let expanded = e
+        .recall(
+            query,
+            &RecallOptions {
+                expand_queries: Some(true),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap();
     assert_eq!(expanded.as_array().unwrap().len(), 1);
     assert_eq!(
         expanded[0]["content"],
@@ -557,24 +534,22 @@ fn tier_two_confirms_or_rejects_heuristic_matches() {
     let seed = |e: &Engine| {
         e.remember(
             "always use sqlite for local storage",
-            Some("p"),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("p"),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
         e.remember(
             "never use sqlite for local storage",
-            Some("p"),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("p"),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     };
@@ -668,13 +643,10 @@ fn the_enrichment_worker_is_who_the_audit_log_names_for_the_facts_it_writes() {
         engine
             .remember(
                 "the team moved the api to v2",
-                Some("alpha"),
-                None,
-                "episodic",
-                false,
-                None,
-                None,
-                None,
+                &RememberOptions {
+                    project: Some("alpha"),
+                    ..RememberOptions::default()
+                },
             )
             .unwrap()["key"]
             .as_str()
@@ -736,13 +708,10 @@ fn trust_enrichment_decides_what_an_extraction_starts_as() {
         let stored = e
             .remember(
                 "The team prefers tabs, and the API moved to v2",
-                Some("alpha"),
-                None,
-                "episodic",
-                false,
-                None,
-                None,
-                None,
+                &RememberOptions {
+                    project: Some("alpha"),
+                    ..RememberOptions::default()
+                },
             )
             .unwrap();
         let source = stored["key"].as_str().unwrap().to_owned();
@@ -826,24 +795,22 @@ fn tier_two_replies_that_arent_a_verdict_stay_unconfirmed() {
     let (e, model) = scripted();
     e.remember(
         "always use sqlite for local storage",
-        Some("p"),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some("p"),
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     e.remember(
         "never use sqlite for local storage",
-        Some("p"),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some("p"),
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
 
@@ -878,13 +845,10 @@ fn a_preference_from_a_projectless_memory_is_global() {
     let (e, model) = scripted();
     e.remember(
         "I prefer tea over coffee",
-        None,
-        None,
-        "episodic",
-        false,
-        Some("full"),
-        None,
-        None,
+        &RememberOptions {
+            mode: Some("full"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     model.reply(r#"[{"text": "Prefers tea", "kind": "preference"}]"#);
@@ -901,18 +865,13 @@ fn a_preference_from_a_projectless_memory_is_global() {
 fn a_fact_without_its_own_interval_inherits_the_sources() {
     let (e, model) = scripted();
     let stored = e
-        .remember_valid(
+        .remember(
             "the api moved to v3 in march",
-            None,
-            None,
-            "episodic",
-            false,
-            Some("full"),
-            None,
-            None,
-            &omnimem_engine::Validity {
-                valid_from: Some("2026-03-01".to_owned()),
-                valid_to: Some("2026-06-01".to_owned()),
+            &RememberOptions {
+                mode: Some("full"),
+                valid_from: Some("2026-03-01"),
+                valid_to: Some("2026-06-01"),
+                ..RememberOptions::default()
             },
         )
         .unwrap();

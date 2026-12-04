@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig, ResolveRequest, Retire};
+use omnimem_engine::{Engine, EngineConfig, RememberOptions, ResolveRequest, Retire};
 use omnimem_settings::{Panel, StaticOverhead};
 use omnimem_store::{Fields, Store};
 use serde_json::Value;
@@ -44,13 +44,12 @@ fn remember(engine: &Engine, content: &str, project: &str) -> String {
     engine
         .remember(
             content,
-            Some(project),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some(project),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()

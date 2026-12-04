@@ -9,7 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{DomainFilter, Engine, EngineConfig, EngineError};
+use omnimem_engine::{
+    DocumentOptions, DomainFilter, Engine, EngineConfig, EngineError, RecallOptions,
+    RememberOptions,
+};
 use omnimem_store::{Fields, Store};
 use serde_json::{Value, json};
 
@@ -160,7 +163,12 @@ fn paragraphs(count: usize) -> String {
 
 fn document(e: &Engine, content: &str, strategy: &str, mode: Option<&str>) -> Value {
     e.remember_document(
-        content, strategy, None, None, "episodic", None, mode, None, None,
+        content,
+        &DocumentOptions {
+            chunk_strategy: strategy,
+            mode,
+            ..DocumentOptions::default()
+        },
     )
     .unwrap()
 }
@@ -172,7 +180,14 @@ fn documents_refuse_what_they_cannot_chunk() {
     let e = engine();
     let doc = |content: &str, strategy: &str, namespace: &str, size, mode| {
         invalid(e.remember_document(
-            content, strategy, None, None, namespace, size, mode, None, None,
+            content,
+            &DocumentOptions {
+                chunk_strategy: strategy,
+                namespace,
+                chunk_size: size,
+                mode,
+                ..DocumentOptions::default()
+            },
         ))
     };
     assert_eq!(
@@ -264,14 +279,11 @@ fn batch_mode_queues_one_job_for_a_whole_document() {
     let knowledge = batch
         .remember_document(
             &paragraphs(2),
-            "paragraphs",
-            Some("omnimem"),
-            None,
-            "knowledge",
-            None,
-            None,
-            None,
-            None,
+            &DocumentOptions {
+                project: Some("omnimem"),
+                namespace: "knowledge",
+                ..DocumentOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(knowledge["enrichment"], "none");
@@ -296,16 +308,7 @@ fn the_ingest_mode_setting_decides_when_a_call_names_no_mode() {
     assert_eq!(out["enrichment"], "none");
     assert_eq!(raw.queue_status().unwrap(), json!({"pending": 0}));
     let stored = raw
-        .remember(
-            "one memory",
-            None,
-            None,
-            "episodic",
-            false,
-            None,
-            None,
-            None,
-        )
+        .remember("one memory", &RememberOptions::default())
         .unwrap();
     assert!(stored.get("enrichment").is_none());
 
@@ -314,16 +317,7 @@ fn the_ingest_mode_setting_decides_when_a_call_names_no_mode() {
         ..EngineConfig::default()
     });
     assert_eq!(
-        invalid(wrong.remember(
-            "one memory",
-            None,
-            None,
-            "episodic",
-            false,
-            None,
-            None,
-            None
-        )),
+        invalid(wrong.remember("one memory", &RememberOptions::default())),
         "Invalid mode 'sometimes'. Must be 'full' or 'raw'."
     );
 }
@@ -379,11 +373,11 @@ fn a_project_outside_the_domains_asked_for_matches_nothing_and_says_so() {
     let one = e
         .recall(
             QUERY,
-            5,
-            None,
-            Some("other"),
-            None,
-            Some(&DomainFilter::One("python".into())),
+            &RecallOptions {
+                project_filter: Some("other"),
+                domain_filter: Some(&DomainFilter::One("python".into())),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(
@@ -401,11 +395,11 @@ fn a_project_outside_the_domains_asked_for_matches_nothing_and_says_so() {
     let several = e
         .recall(
             QUERY,
-            5,
-            None,
-            Some("other"),
-            None,
-            Some(&many(&["python", "hugo"])),
+            &RecallOptions {
+                project_filter: Some("other"),
+                domain_filter: Some(&many(&["python", "hugo"])),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(several.as_array().unwrap().len(), 1);
@@ -418,11 +412,11 @@ fn a_project_outside_the_domains_asked_for_matches_nothing_and_says_so() {
     let declared = e
         .recall(
             QUERY,
-            5,
-            None,
-            Some("omnimem"),
-            None,
-            Some(&many(&["python", "hugo"])),
+            &RecallOptions {
+                project_filter: Some("omnimem"),
+                domain_filter: Some(&many(&["python", "hugo"])),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(keys(&declared), ["mem:episodic:py"]);
@@ -432,7 +426,13 @@ fn a_project_outside_the_domains_asked_for_matches_nothing_and_says_so() {
 fn domains_no_project_declares_are_reported_whether_or_not_others_matched() {
     let e = routed();
     let none = e
-        .recall(QUERY, 5, None, None, None, Some(&many(&["rust", "elixir"])))
+        .recall(
+            QUERY,
+            &RecallOptions {
+                domain_filter: Some(&many(&["rust", "elixir"])),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(none[0]["result_type"], "domain_filter_notice");
     assert_eq!(none[0]["applied"], false);
@@ -446,7 +446,13 @@ fn domains_no_project_declares_are_reported_whether_or_not_others_matched() {
     assert_eq!(keys(&none).len(), 3, "every project is searched");
 
     let one = e
-        .recall(QUERY, 5, None, None, None, Some(&many(&["rust"])))
+        .recall(
+            QUERY,
+            &RecallOptions {
+                domain_filter: Some(&many(&["rust"])),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(
         one[0]["note"]
@@ -456,7 +462,13 @@ fn domains_no_project_declares_are_reported_whether_or_not_others_matched() {
     );
 
     let some = e
-        .recall(QUERY, 5, None, None, None, Some(&many(&["python", "rust"])))
+        .recall(
+            QUERY,
+            &RecallOptions {
+                domain_filter: Some(&many(&["python", "rust"])),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(
         some[0],
@@ -475,17 +487,22 @@ fn domains_no_project_declares_are_reported_whether_or_not_others_matched() {
     let unfiltered = e
         .recall(
             QUERY,
-            5,
-            None,
-            None,
-            None,
-            Some(&DomainFilter::One(String::new())),
+            &RecallOptions {
+                domain_filter: Some(&DomainFilter::One(String::new())),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(keys(&unfiltered).len(), 3);
     assert!(unfiltered[0].get("result_type").is_none());
     let unfiltered = e
-        .recall(QUERY, 5, None, None, None, Some(&many(&[])))
+        .recall(
+            QUERY,
+            &RecallOptions {
+                domain_filter: Some(&many(&[])),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(keys(&unfiltered).len(), 3);
 }
@@ -494,8 +511,16 @@ fn domains_no_project_declares_are_reported_whether_or_not_others_matched() {
 fn recall_index_reports_the_domain_filter_beside_its_results() {
     let e = routed();
     let index = |project: Option<&str>, filter: &DomainFilter| {
-        e.recall_index(QUERY, 5, None, project, 100, None, Some(filter))
-            .unwrap()
+        e.recall_index(
+            QUERY,
+            100,
+            &RecallOptions {
+                project_filter: project,
+                domain_filter: Some(filter),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap()
     };
 
     let empty = index(Some("other"), &DomainFilter::One("python".into()));
@@ -538,7 +563,7 @@ fn recall_index_reports_the_domain_filter_beside_its_results() {
 
     // No filter, no `domain_filter` key at all.
     let plain = e
-        .recall_index(QUERY, 5, None, None, 100, None, None)
+        .recall_index(QUERY, 100, &RecallOptions::default())
         .unwrap();
     assert!(plain.get("domain_filter").is_none());
 }
@@ -560,7 +585,14 @@ fn recall_index_clamps_what_it_is_asked_for_and_flags_unknown_licences() {
     );
     let snippet = |length: i64| {
         let out = e
-            .recall_index("word word word", 10, None, None, length, None, None)
+            .recall_index(
+                "word word word",
+                length,
+                &RecallOptions {
+                    top_k: 10,
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap();
         let long = out["results"]
             .as_array()
@@ -575,7 +607,14 @@ fn recall_index_clamps_what_it_is_asked_for_and_flags_unknown_licences() {
     assert_eq!(snippet(9999), 503, "never longer than 500");
 
     let top = e
-        .recall_index("word word word", 0, None, None, 100, None, None)
+        .recall_index(
+            "word word word",
+            100,
+            &RecallOptions {
+                top_k: 0,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(
         top["results"].as_array().unwrap().len(),
@@ -584,7 +623,14 @@ fn recall_index_clamps_what_it_is_asked_for_and_flags_unknown_licences() {
     );
 
     let out = e
-        .recall_index("word word word", 10, None, None, 100, None, None)
+        .recall_index(
+            "word word word",
+            100,
+            &RecallOptions {
+                top_k: 10,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let article = out["results"]
         .as_array()
@@ -613,25 +659,58 @@ fn recall_validates_its_namespaces_and_project_before_searching() {
     let e = engine();
     let namespaces = vec!["episodic".to_owned(), "skill".to_owned()];
     assert_eq!(
-        invalid(e.recall("anything", 5, Some(&namespaces), None, None, None)),
+        invalid(e.recall(
+            "anything",
+            &RecallOptions {
+                namespaces: Some(&namespaces),
+                ..RecallOptions::default()
+            },
+        )),
         "Invalid namespace 'skill'. Must be one of: episodic, knowledge, preference, project"
     );
     assert_eq!(
-        invalid(e.recall_index("anything", 5, Some(&namespaces), None, 100, None, None)),
+        invalid(e.recall_index(
+            "anything",
+            100,
+            &RecallOptions {
+                namespaces: Some(&namespaces),
+                ..RecallOptions::default()
+            },
+        )),
         "Invalid namespace 'skill'. Must be one of: episodic, knowledge, preference, project"
     );
     assert_eq!(
-        invalid(e.recall("anything", 5, None, Some("bad/name"), None, None)),
+        invalid(e.recall(
+            "anything",
+            &RecallOptions {
+                project_filter: Some("bad/name"),
+                ..RecallOptions::default()
+            },
+        )),
         "Project name contains invalid characters. Only alphanumeric, hyphens, underscores, dots, and spaces are allowed."
     );
     let long = "p".repeat(201);
     assert_eq!(
-        invalid(e.recall_index("anything", 5, None, Some(&long), 100, None, None)),
+        invalid(e.recall_index(
+            "anything",
+            100,
+            &RecallOptions {
+                project_filter: Some(&long),
+                ..RecallOptions::default()
+            },
+        )),
         "Project name must be 1-200 characters"
     );
     // An empty project filter is no filter.
     assert_eq!(
-        e.recall("anything", 5, None, Some(""), None, None).unwrap(),
+        e.recall(
+            "anything",
+            &RecallOptions {
+                project_filter: Some(""),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap(),
         json!([])
     );
 }
@@ -900,7 +979,13 @@ fn reinstating_by_query_skips_a_fact_its_source_already_brought_back() {
 
     // Both come back from the recall the tool runs, the source first.
     let hits = e
-        .recall("tailscale exit node flaky", 3, None, None, None, None)
+        .recall(
+            "tailscale exit node flaky",
+            &RecallOptions {
+                top_k: 3,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(keys(&hits), ["mem:episodic:src", "mem:knowledge:fact"]);
     assert_eq!(hits[1]["state"], "deprioritised");
@@ -1569,7 +1654,7 @@ fn a_restore_that_cannot_embed_reports_a_failure_not_a_restore() {
     assert_eq!(out["status"], "restored");
     assert_eq!(
         keys(
-            &e.recall("needs a vector", 5, None, None, None, None)
+            &e.recall("needs a vector", &RecallOptions::default())
                 .unwrap()
         ),
         ["mem:episodic:a"]
@@ -1585,27 +1670,20 @@ fn content_past_the_cap_is_refused_with_its_length() {
     assert_eq!(
         invalid(e.remember(
             &long,
-            None,
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None
+            &RememberOptions {
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )),
         "Content too long (50001 chars). Maximum is 50000."
     );
     assert_eq!(
         invalid(e.remember_document(
             &long,
-            "paragraphs",
-            None,
-            None,
-            "episodic",
-            None,
-            Some("raw"),
-            None,
-            None
+            &DocumentOptions {
+                mode: Some("raw"),
+                ..DocumentOptions::default()
+            },
         )),
         "Content too long (50001 chars). Maximum is 50000."
     );
@@ -1614,13 +1692,10 @@ fn content_past_the_cap_is_refused_with_its_length() {
     let stored = e
         .remember(
             &exactly,
-            None,
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert!(stored["key"].as_str().unwrap().starts_with("mem:episodic:"));
@@ -1642,7 +1717,7 @@ fn a_hit_carries_where_it_came_from_and_when_it_happened() {
         ],
     );
     let out = e
-        .recall("kernel release notes", 5, None, None, None, None)
+        .recall("kernel release notes", &RecallOptions::default())
         .unwrap();
     assert_eq!(out.as_array().unwrap().len(), 1, "no licence notice: {out}");
     let hit = &out[0];
@@ -1684,12 +1759,11 @@ fn recall_index_marks_warnings_candidates_and_unaccepted_suggestions() {
     let out = e
         .recall_index(
             "should we use alpine images",
-            10,
-            None,
-            None,
             100,
-            None,
-            None,
+            &RecallOptions {
+                top_k: 10,
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     let results = out["results"].as_array().unwrap();
@@ -1722,7 +1796,13 @@ fn recall_index_marks_warnings_candidates_and_unaccepted_suggestions() {
 
     // The full recall says the same of each.
     let full = e
-        .recall("should we use alpine images", 10, None, None, None, None)
+        .recall(
+            "should we use alpine images",
+            &RecallOptions {
+                top_k: 10,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let hit = full
         .as_array()

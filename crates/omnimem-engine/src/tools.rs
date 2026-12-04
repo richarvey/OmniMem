@@ -23,10 +23,10 @@ use crate::lifecycle::{
     MAX_TOPIC_CHARS, MIN_TOPIC_CHARS, MemoryState, SUPPRESSED_KEY, SUPPRESSED_REASONS_KEY,
     validate_reinstate_hints,
 };
+use crate::options::{DocumentOptions, RecallOptions, RememberOptions};
 use crate::pyfmt::{compact, now_str, py_json, round_to, take_chars};
 use crate::recall::{RecallResult, tags_truthy};
 use crate::tags::validate_tags;
-use crate::validity::{AsOf, Validity};
 use crate::{Engine, EngineError, Result};
 
 pub const MAX_CONTENT_LENGTH: usize = 50_000;
@@ -440,82 +440,35 @@ impl Engine {
         json!({"version": env!("CARGO_PKG_VERSION")})
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn remember(
-        &self,
-        content: &str,
-        project: Option<&str>,
-        tags: Option<&[String]>,
-        namespace: &str,
-        force: bool,
-        mode: Option<&str>,
-        licence: Option<&str>,
-        provenance: Option<&str>,
-    ) -> Result<Value> {
-        self.remember_valid(
-            content,
-            project,
-            tags,
-            namespace,
-            force,
-            mode,
-            licence,
-            provenance,
-            &Validity::default(),
-        )
+    /// Store one memory, unless a near-duplicate exists and `force` is off.
+    pub fn remember(&self, content: &str, options: &RememberOptions<'_>) -> Result<Value> {
+        self.remember_with(content, options, &Fields::new())
     }
 
-    /// `remember` with a validity (#27): when the claim became true and
-    /// when it stopped, as dates, timestamps or prose. Both optional; with
-    /// neither it is `remember` exactly.
-    #[allow(clippy::too_many_arguments)]
-    pub fn remember_valid(
-        &self,
-        content: &str,
-        project: Option<&str>,
-        tags: Option<&[String]>,
-        namespace: &str,
-        force: bool,
-        mode: Option<&str>,
-        licence: Option<&str>,
-        provenance: Option<&str>,
-        validity: &Validity,
-    ) -> Result<Value> {
-        self.remember_with(
-            content,
-            project,
-            tags,
-            namespace,
-            force,
-            mode,
-            licence,
-            provenance,
-            validity,
-            &Fields::new(),
-        )
-    }
-
-    /// `remember_valid` with fields of the caller's own written in the same
+    /// `remember` with fields of the caller's own written in the same
     /// transaction as the memory. Daydream uses it so a suggestion is a
     /// `candidate` from the moment it exists, never accepted for an instant.
     /// No MCP tool reaches this.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn remember_with(
         &self,
         content: &str,
-        project: Option<&str>,
-        tags: Option<&[String]>,
-        namespace: &str,
-        force: bool,
-        mode: Option<&str>,
-        licence: Option<&str>,
-        provenance: Option<&str>,
-        validity: &Validity,
+        options: &RememberOptions<'_>,
         extra: &Fields,
     ) -> Result<Value> {
+        let RememberOptions {
+            project,
+            tags,
+            namespace,
+            force,
+            mode,
+            licence,
+            provenance,
+            valid_from,
+            valid_to,
+        } = *options;
         let validity_fields = crate::validity::validity_fields(
-            crate::validity::instant_arg("valid_from", validity.valid_from.as_deref())?,
-            crate::validity::instant_arg("valid_to", validity.valid_to.as_deref())?,
+            crate::validity::instant_arg("valid_from", valid_from)?,
+            crate::validity::instant_arg("valid_to", valid_to)?,
         )?;
         validate_namespace(namespace)?;
         validate_content(content)?;
@@ -632,19 +585,19 @@ impl Engine {
         Ok(Value::Object(result))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn remember_document(
-        &self,
-        content: &str,
-        chunk_strategy: &str,
-        project: Option<&str>,
-        tags: Option<&[String]>,
-        namespace: &str,
-        chunk_size: Option<i64>,
-        mode: Option<&str>,
-        licence: Option<&str>,
-        provenance: Option<&str>,
-    ) -> Result<Value> {
+    /// Split a document into chunks and store each as a memory sharing one
+    /// `doc_id`, skipping chunks that duplicate a stored memory.
+    pub fn remember_document(&self, content: &str, options: &DocumentOptions<'_>) -> Result<Value> {
+        let DocumentOptions {
+            chunk_strategy,
+            chunk_size,
+            project,
+            tags,
+            namespace,
+            mode,
+            licence,
+            provenance,
+        } = *options;
         validate_namespace(namespace)?;
         validate_content(content)?;
         validate_project_name(project)?;
@@ -859,39 +812,17 @@ impl Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn recall(
-        &self,
-        query: &str,
-        top_k: i64,
-        namespaces: Option<&[String]>,
-        project_filter: Option<&str>,
-        expand_queries: Option<bool>,
-        domain_filter: Option<&DomainFilter>,
-    ) -> Result<Value> {
-        self.recall_at(
-            query,
+    /// Ranked memories for `query`, led by any domain-filter notice and
+    /// followed by a licence notice when a result's licence is unknown.
+    pub fn recall(&self, query: &str, options: &RecallOptions<'_>) -> Result<Value> {
+        let RecallOptions {
             top_k,
             namespaces,
             project_filter,
             expand_queries,
             domain_filter,
-            AsOf::default(),
-        )
-    }
-
-    /// `recall` at a point in valid time, record time or both (#28).
-    #[allow(clippy::too_many_arguments)]
-    pub fn recall_at(
-        &self,
-        query: &str,
-        top_k: i64,
-        namespaces: Option<&[String]>,
-        project_filter: Option<&str>,
-        expand_queries: Option<bool>,
-        domain_filter: Option<&DomainFilter>,
-        as_of: AsOf,
-    ) -> Result<Value> {
+            as_of,
+        } = *options;
         let top_k = top_k.clamp(1, MAX_TOP_K);
         Self::validate_recall_namespaces(namespaces)?;
         let (projects, notice, empty_scope) =
@@ -916,42 +847,22 @@ impl Engine {
         Ok(Value::Array(output))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `recall` as snippets of `snippet_length` characters (clamped to 50
+    /// through 500), with an estimate of the tokens the full text would take.
     pub fn recall_index(
         &self,
         query: &str,
-        top_k: i64,
-        namespaces: Option<&[String]>,
-        project_filter: Option<&str>,
         snippet_length: i64,
-        expand_queries: Option<bool>,
-        domain_filter: Option<&DomainFilter>,
+        options: &RecallOptions<'_>,
     ) -> Result<Value> {
-        self.recall_index_at(
-            query,
+        let RecallOptions {
             top_k,
             namespaces,
             project_filter,
-            snippet_length,
             expand_queries,
             domain_filter,
-            AsOf::default(),
-        )
-    }
-
-    /// `recall_index` at a point in valid time, record time or both (#28).
-    #[allow(clippy::too_many_arguments)]
-    pub fn recall_index_at(
-        &self,
-        query: &str,
-        top_k: i64,
-        namespaces: Option<&[String]>,
-        project_filter: Option<&str>,
-        snippet_length: i64,
-        expand_queries: Option<bool>,
-        domain_filter: Option<&DomainFilter>,
-        as_of: AsOf,
-    ) -> Result<Value> {
+            as_of,
+        } = *options;
         let top_k = top_k.clamp(1, MAX_TOP_K);
         Self::validate_recall_namespaces(namespaces)?;
         let (projects, notice, empty_scope) =

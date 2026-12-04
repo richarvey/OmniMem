@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use omnimem_engine::{
-    AsOf, DomainFilter, Engine, EngineError, HumanApproval, ProposalCheck, ResolutionReview,
-    ResolveRequest, Retire, SkillReview,
+    AsOf, DocumentOptions, DomainFilter, Engine, EngineError, HumanApproval, ProposalCheck,
+    RecallOptions, RememberOptions, ResolutionReview, ResolveRequest, Retire, SkillReview,
 };
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
@@ -427,18 +427,18 @@ fn dispatch(engine: &Engine, name: &str, args: Value) -> Result<Value, CallError
         "version" => e.version(),
         "remember" => {
             let a: Remember = parse(args)?;
-            e.remember_valid(
+            e.remember(
                 &a.content,
-                a.project.as_deref(),
-                a.tags.as_deref(),
-                &a.namespace,
-                a.force,
-                a.mode.as_deref(),
-                a.licence.as_deref(),
-                a.provenance.as_deref(),
-                &omnimem_engine::Validity {
-                    valid_from: a.valid_from,
-                    valid_to: a.valid_to,
+                &RememberOptions {
+                    project: a.project.as_deref(),
+                    tags: a.tags.as_deref(),
+                    namespace: &a.namespace,
+                    force: a.force,
+                    mode: a.mode.as_deref(),
+                    licence: a.licence.as_deref(),
+                    provenance: a.provenance.as_deref(),
+                    valid_from: a.valid_from.as_deref(),
+                    valid_to: a.valid_to.as_deref(),
                 },
             )?
         }
@@ -446,43 +446,47 @@ fn dispatch(engine: &Engine, name: &str, args: Value) -> Result<Value, CallError
             let a: RememberDocument = parse(args)?;
             e.remember_document(
                 &a.content,
-                &a.chunk_strategy,
-                a.project.as_deref(),
-                a.tags.as_deref(),
-                &a.namespace,
-                a.chunk_size,
-                a.mode.as_deref(),
-                a.licence.as_deref(),
-                a.provenance.as_deref(),
+                &DocumentOptions {
+                    chunk_strategy: &a.chunk_strategy,
+                    chunk_size: a.chunk_size,
+                    project: a.project.as_deref(),
+                    tags: a.tags.as_deref(),
+                    namespace: &a.namespace,
+                    mode: a.mode.as_deref(),
+                    licence: a.licence.as_deref(),
+                    provenance: a.provenance.as_deref(),
+                },
             )?
         }
         "recall" => {
             let a: Recall = parse(args)?;
             let domains = domain(a.domain_filter);
-            let as_of = AsOf::parse(a.valid_at.as_deref(), a.known_at.as_deref())?;
-            e.recall_at(
+            e.recall(
                 &a.query,
-                a.top_k,
-                a.namespaces.as_deref(),
-                a.project_filter.as_deref(),
-                a.expand_queries,
-                domains.as_ref(),
-                as_of,
+                &RecallOptions {
+                    top_k: a.top_k,
+                    namespaces: a.namespaces.as_deref(),
+                    project_filter: a.project_filter.as_deref(),
+                    expand_queries: a.expand_queries,
+                    domain_filter: domains.as_ref(),
+                    as_of: AsOf::parse(a.valid_at.as_deref(), a.known_at.as_deref())?,
+                },
             )?
         }
         "recall_index" => {
             let a: RecallIndex = parse(args)?;
             let domains = domain(a.domain_filter);
-            let as_of = AsOf::parse(a.valid_at.as_deref(), a.known_at.as_deref())?;
-            e.recall_index_at(
+            e.recall_index(
                 &a.query,
-                a.top_k,
-                a.namespaces.as_deref(),
-                a.project_filter.as_deref(),
                 a.snippet_length,
-                a.expand_queries,
-                domains.as_ref(),
-                as_of,
+                &RecallOptions {
+                    top_k: a.top_k,
+                    namespaces: a.namespaces.as_deref(),
+                    project_filter: a.project_filter.as_deref(),
+                    expand_queries: a.expand_queries,
+                    domain_filter: domains.as_ref(),
+                    as_of: AsOf::parse(a.valid_at.as_deref(), a.known_at.as_deref())?,
+                },
             )?
         }
         "recall_detail" => e.recall_detail(&parse::<RecallDetail>(args)?.keys)?,

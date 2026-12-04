@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{AuditLevel, Engine, EngineConfig, EngineError, ResolveRequest, Retire};
+use omnimem_engine::{
+    AuditLevel, Engine, EngineConfig, EngineError, RecallOptions, RememberOptions, ResolveRequest,
+    Retire,
+};
 use omnimem_store::{Actor, AuditQuery, Fields, Store, enter};
 use serde_json::{Value, json};
 
@@ -49,13 +52,12 @@ fn engine() -> Engine {
 fn remember(e: &Engine, content: &str) -> String {
     e.remember(
         content,
-        Some("alpha"),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some("alpha"),
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap()["key"]
         .as_str()
@@ -270,11 +272,11 @@ fn recall_shows_the_resolution_instead_of_a_dispute() {
     let recalled = |e: &Engine| -> Vec<Value> {
         e.recall(
             "postgres job queue",
-            5,
-            None,
-            Some("alpha"),
-            Some(false),
-            None,
+            &RecallOptions {
+                project_filter: Some("alpha"),
+                expand_queries: Some(false),
+                ..RecallOptions::default()
+            },
         )
         .unwrap()
         .as_array()
@@ -634,13 +636,12 @@ fn a_backup_carries_resolutions_and_a_restore_keeps_the_newer_row() {
 fn remember_in(e: &Engine, content: &str, project: &str) -> String {
     e.remember(
         content,
-        Some(project),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some(project),
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap()["key"]
         .as_str()
@@ -731,9 +732,9 @@ fn forget_scrubs_the_recall_log() {
     let e = engine();
     let secret = remember(&e, "the locker code is 4471 for the gym");
     let other = remember(&e, "the bike shed opens at nine");
-    e.recall("locker code 4471", 5, None, None, None, None)
+    e.recall("locker code 4471", &RecallOptions::default())
         .unwrap();
-    e.recall("bike shed opens", 5, None, None, None, None)
+    e.recall("bike shed opens", &RecallOptions::default())
         .unwrap();
     let logged = |e: &Engine| -> Vec<String> {
         e.store()
@@ -796,13 +797,13 @@ fn open_pairs_are_listed_from_every_namespace_a_scan_can_link() {
     let key = |ns: &str, content: &str| {
         e.remember(
             content,
-            Some("alpha"),
-            None,
-            ns,
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("alpha"),
+                namespace: ns,
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
             .as_str()

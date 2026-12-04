@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{AuditLevel, Engine, EngineConfig};
+use omnimem_engine::{AuditLevel, Engine, EngineConfig, RememberOptions};
 use omnimem_store::{Actor, AuditQuery, AuditRow, Fields, Store, enter};
 use serde_json::json;
 
@@ -85,13 +85,13 @@ fn remember(e: &Engine, content: &str, project: Option<&str>) -> String {
     let result = e
         .remember(
             content,
-            project,
-            Some(&["tag-one".to_owned()]),
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project,
+                tags: Some(&["tag-one".to_owned()]),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     result["key"].as_str().unwrap().to_owned()

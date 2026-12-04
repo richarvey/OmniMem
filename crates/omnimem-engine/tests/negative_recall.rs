@@ -38,7 +38,10 @@ use std::sync::{Arc, Mutex};
 
 use omnimem_core::{EmbeddingError, LanguageModel, LlmError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::trust::TrustAction;
-use omnimem_engine::{DomainFilter, Engine, EngineConfig, GraveyardScope, ResolveRequest, Retire};
+use omnimem_engine::{
+    DomainFilter, Engine, EngineConfig, GraveyardScope, RecallOptions, RememberOptions,
+    ResolveRequest, Retire,
+};
 use omnimem_store::{Fields, Store};
 use serde_json::{Value, json};
 
@@ -126,13 +129,13 @@ fn quiet() -> EngineConfig {
 fn remember(e: &Engine, content: &str, project: &str) -> String {
     e.remember(
         content,
-        Some(project),
-        None,
-        "episodic",
-        true, // force: skip dedup, these are near-duplicates on purpose
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some(project),
+            // Skip dedup: these are near-duplicates on purpose.
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap()["key"]
         .as_str()
@@ -315,7 +318,17 @@ fn index_keys(index: &Value) -> Vec<String> {
 #[test]
 fn recall_never_returns_excluded_memories() {
     let f = Fixture::new(EngineConfig::default());
-    let all = keys_of(&f.engine.recall(QUERY, 20, None, None, None, None).unwrap());
+    let all = keys_of(
+        &f.engine
+            .recall(
+                QUERY,
+                &RecallOptions {
+                    top_k: 20,
+                    ..RecallOptions::default()
+                },
+            )
+            .unwrap(),
+    );
     assert_clean(&all, &f, "recall");
     // Unscoped, the other project's memory is legitimately a hit: this is
     // what makes the scoped assertion below meaningful.
@@ -323,7 +336,14 @@ fn recall_never_returns_excluded_memories() {
 
     let scoped = keys_of(
         &f.engine
-            .recall(QUERY, 20, None, Some("alpha"), None, None)
+            .recall(
+                QUERY,
+                &RecallOptions {
+                    top_k: 20,
+                    project_filter: Some("alpha"),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_clean(&scoped, &f, "recall scoped");
@@ -340,12 +360,27 @@ fn a_superseded_memory_appears_only_inside_its_winner() {
     for (channel, results) in [
         (
             "recall",
-            f.engine.recall(QUERY, 20, None, None, None, None).unwrap(),
+            f.engine
+                .recall(
+                    QUERY,
+                    &RecallOptions {
+                        top_k: 20,
+                        ..RecallOptions::default()
+                    },
+                )
+                .unwrap(),
         ),
         (
             "recall_index",
             f.engine
-                .recall_index(QUERY, 20, None, None, 200, None, None)
+                .recall_index(
+                    QUERY,
+                    200,
+                    &RecallOptions {
+                        top_k: 20,
+                        ..RecallOptions::default()
+                    },
+                )
                 .unwrap()["results"]
                 .clone(),
         ),
@@ -362,7 +397,17 @@ fn a_superseded_memory_appears_only_inside_its_winner() {
     }
     // The winner archived: the superseded memory is the best there is.
     f.engine.archive(&f.control, Some("test")).unwrap();
-    let keys = keys_of(&f.engine.recall(QUERY, 20, None, None, None, None).unwrap());
+    let keys = keys_of(
+        &f.engine
+            .recall(
+                QUERY,
+                &RecallOptions {
+                    top_k: 20,
+                    ..RecallOptions::default()
+                },
+            )
+            .unwrap(),
+    );
     assert!(keys.contains(&f.superseded), "{keys:?}");
     assert!(!keys.contains(&f.rejected), "{keys:?}");
 }
@@ -372,7 +417,14 @@ fn recall_index_never_returns_excluded_memories() {
     let f = Fixture::new(EngineConfig::default());
     let all = index_keys(
         &f.engine
-            .recall_index(QUERY, 20, None, None, 100, None, None)
+            .recall_index(
+                QUERY,
+                100,
+                &RecallOptions {
+                    top_k: 20,
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_clean(&all, &f, "recall_index");
@@ -380,7 +432,15 @@ fn recall_index_never_returns_excluded_memories() {
 
     let scoped = index_keys(
         &f.engine
-            .recall_index(QUERY, 20, None, Some("alpha"), 100, None, None)
+            .recall_index(
+                QUERY,
+                100,
+                &RecallOptions {
+                    top_k: 20,
+                    project_filter: Some("alpha"),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_clean(&scoped, &f, "recall_index scoped");
@@ -400,7 +460,14 @@ fn recall_with_expansion_never_returns_excluded_memories() {
 
     let all = keys_of(
         &f.engine
-            .recall(QUERY, 20, None, None, Some(true), None)
+            .recall(
+                QUERY,
+                &RecallOptions {
+                    top_k: 20,
+                    expand_queries: Some(true),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_eq!(
@@ -414,7 +481,15 @@ fn recall_with_expansion_never_returns_excluded_memories() {
     // The variant is cached now, so the scoped and index calls take the same path.
     let scoped = keys_of(
         &f.engine
-            .recall(QUERY, 20, None, Some("alpha"), Some(true), None)
+            .recall(
+                QUERY,
+                &RecallOptions {
+                    top_k: 20,
+                    project_filter: Some("alpha"),
+                    expand_queries: Some(true),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_clean(&scoped, &f, "recall with expansion, scoped");
@@ -422,7 +497,16 @@ fn recall_with_expansion_never_returns_excluded_memories() {
 
     let index = index_keys(
         &f.engine
-            .recall_index(QUERY, 20, None, Some("alpha"), 100, Some(true), None)
+            .recall_index(
+                QUERY,
+                100,
+                &RecallOptions {
+                    top_k: 20,
+                    project_filter: Some("alpha"),
+                    expand_queries: Some(true),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap(),
     );
     assert_clean(&index, &f, "recall_index with expansion");
@@ -688,7 +772,14 @@ fn scoped_recall_warns_only_about_this_projects_dead_ends() {
     let g = graveyard(EngineConfig::default());
     let results = g
         .engine
-        .recall(DEAD_END_QUERY, 10, None, Some("alpha"), None, None)
+        .recall(
+            DEAD_END_QUERY,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let warnings = warning_keys(&results);
     assert!(warnings.contains(&g.own), "control missing: {results}");
@@ -705,7 +796,14 @@ fn scoped_recall_warns_only_about_this_projects_dead_ends() {
     });
     let results = wide
         .engine
-        .recall(DEAD_END_QUERY, 10, None, Some("alpha"), None, None)
+        .recall(
+            DEAD_END_QUERY,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(warning_keys(&results).contains(&wide.foreign), "{results}");
 }
@@ -767,7 +865,15 @@ fn an_empty_domain_and_project_intersection_returns_nothing() {
     // Alpha does not declare rust: both filters cannot hold, so nothing at
     // all comes back, not even the near-duplicate sitting in alpha.
     let none = e
-        .recall(QUERY, 10, None, Some("alpha"), None, Some(&rust))
+        .recall(
+            QUERY,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                domain_filter: Some(&rust),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(
         keys_of(&none).is_empty(),
@@ -775,17 +881,44 @@ fn an_empty_domain_and_project_intersection_returns_nothing() {
     );
     assert_eq!(none[0]["result_type"], "domain_filter_notice");
     let none = e
-        .recall_index(QUERY, 10, None, Some("alpha"), 100, None, Some(&rust))
+        .recall_index(
+            QUERY,
+            100,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                domain_filter: Some(&rust),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(index_keys(&none).is_empty(), "{none}");
 
     // Controls: a non-empty intersection returns the project's memory only.
     let hit = keys_of(
-        &e.recall(QUERY, 10, None, Some("alpha"), None, Some(&python))
-            .unwrap(),
+        &e.recall(
+            QUERY,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                domain_filter: Some(&python),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap(),
     );
     assert!(hit.contains(&a) && !hit.contains(&b), "{hit:?}");
-    let hit = keys_of(&e.recall(QUERY, 10, None, None, None, Some(&rust)).unwrap());
+    let hit = keys_of(
+        &e.recall(
+            QUERY,
+            &RecallOptions {
+                top_k: 10,
+                domain_filter: Some(&rust),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap(),
+    );
     assert!(hit.contains(&b) && !hit.contains(&a), "{hit:?}");
 }
 
@@ -821,7 +954,14 @@ fn graveyard_warnings_skip_a_suppressed_topic() {
     g.engine.suppress_topic("celery", Some("test")).unwrap();
     let results = g
         .engine
-        .recall(DEAD_END_QUERY, 10, None, Some("alpha"), None, None)
+        .recall(
+            DEAD_END_QUERY,
+            &RecallOptions {
+                top_k: 10,
+                project_filter: Some("alpha"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(
         !warning_keys(&results).contains(&g.own),
@@ -846,7 +986,14 @@ fn a_rejected_memorys_dead_ends_never_warn() {
     let warned = |g: &Graveyard| -> (bool, Vec<String>) {
         let results = g
             .engine
-            .recall(DEAD_END_QUERY, 10, None, Some("alpha"), None, None)
+            .recall(
+                DEAD_END_QUERY,
+                &RecallOptions {
+                    top_k: 10,
+                    project_filter: Some("alpha"),
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap();
         let hook: Vec<String> = g
             .engine
@@ -915,7 +1062,16 @@ fn an_expired_memory_ranks_lower_and_says_so() {
     let e = engine_with(quiet());
     let expired = remember(&e, &format!("{QUERY} on the old cluster"), "alpha");
     let control = remember(&e, &format!("{QUERY} on the old cluster"), "beta");
-    let before = e.recall(QUERY, 10, None, None, Some(false), None).unwrap();
+    let before = e
+        .recall(
+            QUERY,
+            &RecallOptions {
+                top_k: 10,
+                expand_queries: Some(false),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap();
     let score_of = |results: &Value, key: &str| -> f64 {
         results
             .as_array()
@@ -933,7 +1089,16 @@ fn an_expired_memory_ranks_lower_and_says_so() {
     e.store()
         .set_fields(&expired, &Fields::from([("valid_to".to_owned(), past)]))
         .unwrap();
-    let after = e.recall(QUERY, 10, None, None, Some(false), None).unwrap();
+    let after = e
+        .recall(
+            QUERY,
+            &RecallOptions {
+                top_k: 10,
+                expand_queries: Some(false),
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap();
     let hit = after
         .as_array()
         .unwrap()

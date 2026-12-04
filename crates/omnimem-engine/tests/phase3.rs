@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{DomainFilter, Engine, EngineConfig, EngineError, GraveyardScope};
+use omnimem_engine::{
+    DomainFilter, Engine, EngineConfig, EngineError, GraveyardScope, RecallOptions, RememberOptions,
+};
 use omnimem_store::{Fields, Store};
 use serde_json::{Map, Value, json};
 
@@ -590,7 +592,7 @@ fn explain_memory_reports_identity_and_classification() {
 fn why_did_you_mention_matches_keywords_in_recall_logs() {
     let e = engine();
     put(&e, "mem:episodic:01A", "sqlite write ahead logging", &[]);
-    e.recall("sqlite logging", 5, None, None, None, None)
+    e.recall("sqlite logging", &RecallOptions::default())
         .unwrap();
     let why = e.why_did_you_mention("SQLITE").unwrap();
     assert_eq!(why["status"], "found");
@@ -1021,18 +1023,15 @@ fn recall_embeds_its_query_as_a_query_and_remember_as_a_passage() {
     );
     e.remember(
         "sqlite write ahead logging",
-        None,
-        None,
-        "episodic",
-        false,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     let count = || counter.0.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(count(), 0, "a stored memory is a passage");
-    e.recall("sqlite logging", 5, None, None, None, None)
+    e.recall("sqlite logging", &RecallOptions::default())
         .unwrap();
     assert_eq!(count(), 1);
 }
@@ -1147,7 +1146,7 @@ fn recalled_facts_say_when_their_source_was_written() {
         &[],
     );
     let out = e
-        .recall("orchid quartz meridian", 5, None, None, None, None)
+        .recall("orchid quartz meridian", &RecallOptions::default())
         .unwrap();
     let by_key = |k: &str| {
         out.as_array()
@@ -1229,8 +1228,16 @@ fn a_dead_end_recorded_after_the_old_scan_cap_still_warns() {
 #[test]
 fn project_scope_keeps_dead_ends_to_their_own_project() {
     let e = graveyard_engine(GraveyardScope::Project);
-    let recall =
-        |query: &str, project: Option<&str>| e.recall(query, 5, None, project, None, None).unwrap();
+    let recall = |query: &str, project: Option<&str>| {
+        e.recall(
+            query,
+            &RecallOptions {
+                project_filter: project,
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap()
+    };
 
     let own = recall("celery", Some("alpha"));
     assert_eq!(warnings(&own).len(), 1);
@@ -1247,7 +1254,14 @@ fn project_scope_keeps_dead_ends_to_their_own_project() {
     );
 
     let index = e
-        .recall_index("celery", 5, None, Some("beta"), 100, None, None)
+        .recall_index(
+            "celery",
+            100,
+            &RecallOptions {
+                project_filter: Some("beta"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert!(
         index["results"]
@@ -1267,7 +1281,13 @@ fn project_scope_keeps_dead_ends_to_their_own_project() {
 fn all_scope_crosses_projects_and_names_where_the_dead_end_came_from() {
     let e = graveyard_engine(GraveyardScope::All);
     let out = e
-        .recall("celery", 5, None, Some("beta"), None, None)
+        .recall(
+            "celery",
+            &RecallOptions {
+                project_filter: Some("beta"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let found = warnings(&out);
     assert_eq!(found.len(), 1);
@@ -1275,7 +1295,13 @@ fn all_scope_crosses_projects_and_names_where_the_dead_end_came_from() {
     assert!(content.ends_with("Recorded on project alpha"), "{content}");
 
     let own = e
-        .recall("celery", 5, None, Some("alpha"), None, None)
+        .recall(
+            "celery",
+            &RecallOptions {
+                project_filter: Some("alpha"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     assert_eq!(
         warnings(&own)[0]["content"],
@@ -1293,7 +1319,13 @@ fn a_dead_end_with_no_project_matches_every_project_and_archived_ones_still_warn
         &[("state", "archived"), ("abandoned_approaches", CELERY)],
     );
     let out = e
-        .recall("celery", 5, None, Some("beta"), None, None)
+        .recall(
+            "celery",
+            &RecallOptions {
+                project_filter: Some("beta"),
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let found = warnings(&out);
     assert_eq!(found.len(), 1);

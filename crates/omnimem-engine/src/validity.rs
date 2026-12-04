@@ -44,14 +44,6 @@ pub(crate) fn inherited_marker(name: &str) -> String {
     format!("{name}_from")
 }
 
-/// The validity a caller gives a memory, as they wrote it: each is parsed
-/// by [`parse_instant`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Validity {
-    pub valid_from: Option<String>,
-    pub valid_to: Option<String>,
-}
-
 /// The two times a recall can ask about (#28). `valid_at` is "what was
 /// true then", `known_at` is "what did we believe then"; both together is
 /// "what did we believe then about then". Neither is an ordinary recall.

@@ -37,8 +37,8 @@ use serde_json::{Map, Value, json};
 
 use crate::daydream::{self, RECOVERY, TOOL_ERROR, USER_CORRECTION};
 use crate::logs::{ImportOptions, LogImport};
+use crate::options::RememberOptions;
 use crate::trust::CANDIDATE;
-use crate::validity::Validity;
 use crate::{Engine, Result};
 
 /// The `origin` of a memory daydream suggested.
@@ -529,14 +529,14 @@ impl Engine {
         // only model that may read one is the rewording, when it is asked for.
         let written = self.remember_with(
             content.as_str(),
-            Some(project).filter(|p| !p.is_empty()),
-            Some(&tags),
-            namespace,
-            false,
-            Some("raw"),
-            None,
-            Some("concluded"),
-            &Validity::default(),
+            &RememberOptions {
+                project: Some(project).filter(|p| !p.is_empty()),
+                tags: Some(&tags),
+                namespace,
+                mode: Some("raw"),
+                provenance: Some("concluded"),
+                ..RememberOptions::default()
+            },
             &extra,
         )?;
         let key = match written.get("existing_key").and_then(Value::as_str) {

@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use omnimem_core::{EmbeddingError, LanguageModel, LlmError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::trust::TrustAction;
-use omnimem_engine::{AuditLevel, Engine, EngineConfig, ResolveRequest, Retire};
+use omnimem_engine::{
+    AuditLevel, Engine, EngineConfig, RecallOptions, RememberOptions, ResolveRequest, Retire,
+};
 use omnimem_store::{Actor, AuditQuery, Fields, Store, enter, trust_of};
 use serde_json::{Value, json};
 
@@ -90,13 +92,12 @@ fn engine() -> (Engine, Arc<Scripted>) {
 fn remember(e: &Engine, content: &str) -> String {
     e.remember(
         content,
-        Some("alpha"),
-        None,
-        "episodic",
-        true,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            project: Some("alpha"),
+            force: true,
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap()["key"]
         .as_str()
@@ -347,7 +348,7 @@ fn nothing_an_agent_can_call_confirms_a_candidate() {
         .unwrap();
     e.deprioritise(key, "later", None).unwrap();
     e.reinstate(key).unwrap();
-    e.recall("build server address", 5, None, None, None, None)
+    e.recall("build server address", &RecallOptions::default())
         .unwrap();
     assert_eq!(trust(&e, key), "candidate");
 }
@@ -362,7 +363,7 @@ fn a_candidate_ranks_below_an_accepted_twin_and_a_weight_of_one_ties_them() {
         // among the hits (when it is, the fact folds into it, which is a
         // different rule, tested in tools.rs).
         fact(&e, "mem:knowledge:twin", text, "mem:episodic:01SOURCEGONE");
-        let hits = e.recall(text, 5, None, None, None, None).unwrap();
+        let hits = e.recall(text, &RecallOptions::default()).unwrap();
         let hit = |key: &str| -> Value {
             hits.as_array()
                 .unwrap()
@@ -406,18 +407,24 @@ fn an_all_accepted_store_scores_as_before() {
         ] {
             remember(&e, text);
         }
-        e.recall("staging cluster helm deploy", 10, None, None, None, None)
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|h| {
-                (
-                    h["content"].as_str().unwrap().to_owned(),
-                    h["score"].as_f64().unwrap(),
-                )
-            })
-            .collect()
+        e.recall(
+            "staging cluster helm deploy",
+            &RecallOptions {
+                top_k: 10,
+                ..RecallOptions::default()
+            },
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["content"].as_str().unwrap().to_owned(),
+                h["score"].as_f64().unwrap(),
+            )
+        })
+        .collect()
     };
     let with_trust = scores(config());
     let neutral = scores(EngineConfig {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{Engine, EngineConfig, RememberOptions};
 use omnimem_settings::Panel;
 use omnimem_store::Store;
 
@@ -42,13 +42,13 @@ fn remember(engine: &Engine, content: &str, namespace: &str, project: Option<&st
     engine
         .remember(
             content,
-            project,
-            None,
-            namespace,
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project,
+                namespace,
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()

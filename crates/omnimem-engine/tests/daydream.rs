@@ -8,7 +8,7 @@ use omnimem_core::llm::{LanguageModel, LlmError};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::logs::ImportOptions;
 use omnimem_engine::trust::TrustAction;
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{Engine, EngineConfig, RecallOptions};
 use omnimem_scrub::{CleanText, RawText};
 use omnimem_store::{Detail, NewSession, NewSignal, Origin, Store, trust_of};
 use serde_json::{Value, json};
@@ -377,7 +377,13 @@ fn what_an_agent_reported_itself_counts_half() {
 fn an_unconfirmed_suggestion_is_recalled_with_a_caveat_until_a_person_accepts_it() {
     let hit = |e: &Engine, key: &str| -> Value {
         let found = e
-            .recall("flyctl deploy staging registry", 10, None, None, None, None)
+            .recall(
+                "flyctl deploy staging registry",
+                &RecallOptions {
+                    top_k: 10,
+                    ..RecallOptions::default()
+                },
+            )
             .unwrap();
         let hits = found.as_array().cloned().unwrap_or_default();
         hits.into_iter()

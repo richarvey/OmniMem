@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, MemoryKey, Namespace, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{Engine, EngineConfig, RememberOptions};
 use omnimem_settings::Panel;
 use omnimem_store::{Fields, Store};
 
@@ -95,13 +95,13 @@ fn tagged(engine: &Engine, content: &str, project: &str, tag: &str) -> String {
     engine
         .remember(
             content,
-            Some(project),
-            Some(&tags),
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some(project),
+                tags: Some(&tags),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()
@@ -143,13 +143,13 @@ async fn projects_are_created_listed_filtered_and_edited() {
     engine
         .remember(
             "A note about another project",
-            Some("other"),
-            None,
-            "project",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("other"),
+                namespace: "project",
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
 

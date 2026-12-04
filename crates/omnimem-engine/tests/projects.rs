@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, Namespace, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{DomainFilter, Engine, EngineConfig, EngineError};
+use omnimem_engine::{DomainFilter, Engine, EngineConfig, EngineError, RecallOptions};
 use omnimem_store::{Fields, Store};
 use serde_json::{Value, json};
 
@@ -1251,7 +1251,7 @@ fn why_did_you_mention_falls_back_to_the_closest_logged_query() {
     );
 
     put(&e, "mem:episodic:01A", "docker arm64 build failure", &[]);
-    e.recall("docker arm64 build failure", 5, None, None, None, None)
+    e.recall("docker arm64 build failure", &RecallOptions::default())
         .unwrap();
     let why = e.why_did_you_mention("arm64 docker build trouble").unwrap();
     assert_eq!(why["status"], "found");
@@ -1309,7 +1309,7 @@ fn explain_memory_shows_what_a_person_decided_about_it() {
     assert_eq!(out["licence"], "unknown");
 
     // A recall log is explained as far as it goes: it has no classification.
-    e.recall("server address", 5, None, None, None, None)
+    e.recall("server address", &RecallOptions::default())
         .unwrap();
     let log = e.store().scan_prefix("log:recall:").unwrap().remove(0);
     let out = e.explain_memory(&log).unwrap();

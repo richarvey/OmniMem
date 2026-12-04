@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::{Request, Response};
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{Engine, EngineConfig};
+use omnimem_engine::{Engine, EngineConfig, RememberOptions};
 use omnimem_settings::Panel;
 use omnimem_store::Store;
 
@@ -212,13 +212,12 @@ async fn backups_are_made_previewed_restored_and_removed() {
         .engine
         .remember(
             "A memory worth keeping",
-            Some("omnimem"),
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                project: Some("omnimem"),
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap()["key"]
         .as_str()

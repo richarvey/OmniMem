@@ -33,6 +33,7 @@ mod lineage;
 mod llm;
 pub mod logs;
 mod maintenance;
+mod options;
 mod projects;
 pub mod propose;
 pub mod pyfmt;
@@ -77,10 +78,11 @@ pub use experience::AbandonedWarning;
 pub use gate::scrub_gate;
 pub use lifecycle::MemoryState;
 pub use omnimem_store::AuditLevel;
+pub use options::{DocumentOptions, RecallOptions, RememberOptions};
 pub use recall::{RecallResult, compute_experience_weight};
 pub use resolution::{Outcome, PENDING_TTL, ResolutionReview, ResolveRequest, Retire};
 pub use tools::DomainFilter;
-pub use validity::{AsOf, Validity};
+pub use validity::AsOf;
 
 pub type Result<T, E = EngineError> = std::result::Result<T, E>;
 

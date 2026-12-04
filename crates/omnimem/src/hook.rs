@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow};
 use clap::ValueEnum;
 use omnimem_core::{EmbeddingError, TextEmbedder};
-use omnimem_engine::{AbandonedWarning, Engine, EngineConfig};
+use omnimem_engine::{AbandonedWarning, Engine, EngineConfig, RememberOptions};
 use omnimem_store::Store;
 use serde_json::{Value, json};
 
@@ -773,15 +773,14 @@ fn record_session(db: &Path, project: &str, payload: &Value) -> Result<()> {
     engine
         .remember(
             &content,
-            Some(project),
-            Some(&["session-log".to_owned()]),
-            "episodic",
-            false,
-            None,
-            None,
-            // The agent's account of its own session: reasoning about what it
-            // did, not something it retrieved or something a human vouched for.
-            Some("concluded"),
+            &RememberOptions {
+                project: Some(project),
+                tags: Some(&["session-log".to_owned()]),
+                // The agent's account of its own session: reasoning about what
+                // it did, not something it retrieved or a human vouched for.
+                provenance: Some("concluded"),
+                ..RememberOptions::default()
+            },
         )
         .map_err(|error| anyhow!("{error}"))?;
     let stamp = std::time::SystemTime::now()

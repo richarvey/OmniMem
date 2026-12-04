@@ -5,7 +5,10 @@
 use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
-use omnimem_engine::{DomainFilter, Engine, EngineConfig, EngineError};
+use omnimem_engine::{
+    DocumentOptions, DomainFilter, Engine, EngineConfig, EngineError, RecallOptions,
+    RememberOptions,
+};
 use omnimem_store::{Fields, Store};
 use serde_json::{Value, json};
 
@@ -101,13 +104,11 @@ fn remember_stores_classifies_and_queues_enrichment() {
     let out = e
         .remember(
             "tonistiigi binfmt fixed the arm64 build",
-            Some("omnimem"),
-            Some(&tags),
-            "episodic",
-            false,
-            None,
-            None,
-            None,
+            &RememberOptions {
+                project: Some("omnimem"),
+                tags: Some(&tags),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     let key = out["key"].as_str().unwrap();
@@ -133,25 +134,19 @@ fn remember_finds_duplicates_unless_forced() {
     let e = engine();
     e.remember(
         "use sqlite for the store",
-        None,
-        None,
-        "episodic",
-        false,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     let dup = e
         .remember(
             "use sqlite for the store",
-            None,
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(dup["status"], "duplicate_found");
@@ -159,13 +154,11 @@ fn remember_finds_duplicates_unless_forced() {
     let forced = e
         .remember(
             "use sqlite for the store",
-            None,
-            None,
-            "episodic",
-            true,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                force: true,
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert!(forced.get("key").is_some());
@@ -180,25 +173,19 @@ fn remember_warns_on_contradiction() {
     let e = engine();
     e.remember(
         "always use alpine images",
-        None,
-        None,
-        "episodic",
-        false,
-        Some("raw"),
-        None,
-        None,
+        &RememberOptions {
+            mode: Some("raw"),
+            ..RememberOptions::default()
+        },
     )
     .unwrap();
     let out = e
         .remember(
             "never use alpine images",
-            None,
-            None,
-            "episodic",
-            false,
-            Some("raw"),
-            None,
-            None,
+            &RememberOptions {
+                mode: Some("raw"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     let warning = &out["contradiction_warning"];
@@ -214,40 +201,46 @@ fn remember_validates_like_6x() {
         other => panic!("expected a validation error, got {other:?}"),
     };
     assert_eq!(
-        err(e.remember("  ", None, None, "episodic", false, None, None, None)),
+        err(e.remember("  ", &RememberOptions::default())),
         "Content cannot be empty"
     );
     assert_eq!(
-        err(e.remember("x", None, None, "skill", false, None, None, None)),
+        err(e.remember(
+            "x",
+            &RememberOptions {
+                namespace: "skill",
+                ..RememberOptions::default()
+            },
+        )),
         "Invalid namespace 'skill'. Must be one of: episodic, knowledge, preference, project"
     );
     assert!(
         err(e.remember(
             "x",
-            Some("bad/name"),
-            None,
-            "episodic",
-            false,
-            None,
-            None,
-            None
+            &RememberOptions {
+                project: Some("bad/name"),
+                ..RememberOptions::default()
+            },
         ))
         .contains("invalid characters")
     );
     assert!(
-        err(e.remember("x", None, None, "episodic", false, Some("fast"), None, None))
-            .starts_with("Invalid mode")
+        err(e.remember(
+            "x",
+            &RememberOptions {
+                mode: Some("fast"),
+                ..RememberOptions::default()
+            },
+        ))
+        .starts_with("Invalid mode")
     );
     assert!(
         err(e.remember(
             "x",
-            None,
-            None,
-            "episodic",
-            false,
-            None,
-            Some("gpl-banana"),
-            None
+            &RememberOptions {
+                licence: Some("gpl-banana"),
+                ..RememberOptions::default()
+            },
         ))
         .starts_with("Unrecognised licence")
     );
@@ -259,13 +252,11 @@ fn knowledge_defaults_to_unknown_licence_and_no_enrichment() {
     let out = e
         .remember(
             "an article about rust",
-            None,
-            None,
-            "knowledge",
-            false,
-            None,
-            Some("cc-by-4.0"),
-            None,
+            &RememberOptions {
+                namespace: "knowledge",
+                licence: Some("cc-by-4.0"),
+                ..RememberOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(out["licence"], "open");
@@ -309,7 +300,7 @@ fn recall_ranks_marks_and_floors() {
         "fixture words collide in the toy embedder ({premise})"
     );
     let out = e
-        .recall("valkey search tag filter quirks", 5, None, None, None, None)
+        .recall("valkey search tag filter quirks", &RecallOptions::default())
         .unwrap();
     let got = keys(&out);
     assert_eq!(got[0], "mem:episodic:exact");
@@ -347,7 +338,7 @@ fn abandoned_warnings_come_first_and_skip_the_floor() {
         )],
     );
     let out = e
-        .recall("should we use alpine", 5, None, None, None, None)
+        .recall("should we use alpine", &RecallOptions::default())
         .unwrap();
     assert_eq!(out[0]["result_type"], "abandoned_warning");
     // No breakthrough and no lesson, and it was written moments ago, so no
@@ -376,7 +367,7 @@ fn an_abandoned_warning_carries_the_way_out() {
             ("lesson", "limiters assuming one runtime do not fit shards"),
         ],
     );
-    let out = e.recall("kestrel-rs", 5, None, None, None, None).unwrap();
+    let out = e.recall("kestrel-rs", &RecallOptions::default()).unwrap();
     assert_eq!(out[0]["result_type"], "abandoned_warning");
     let content = out[0]["content"].as_str().unwrap();
     // A warning that says only "not that" leaves the agent to re-derive the
@@ -405,7 +396,7 @@ fn a_fact_and_its_source_collapse_to_the_source() {
         "alpha beta",
         &[("enriched_from", "mem:episodic:source")],
     );
-    let out = e.recall("alpha beta", 5, None, None, None, None).unwrap();
+    let out = e.recall("alpha beta", &RecallOptions::default()).unwrap();
     assert_eq!(keys(&out), ["mem:episodic:source"]);
     let score = out[0]["score"].as_f64().unwrap();
     assert!(
@@ -430,7 +421,7 @@ fn deprioritised_memories_with_matching_hints_are_reinstate_candidates() {
     )
     .unwrap();
     let out = e
-        .recall("file watching again", 5, None, None, None, None)
+        .recall("file watching again", &RecallOptions::default())
         .unwrap();
     let hit = out
         .as_array()
@@ -461,11 +452,10 @@ fn project_filter_scopes_and_unknown_licences_are_noticed() {
     let out = e
         .recall(
             "sqlite wal mode notes",
-            5,
-            None,
-            Some("omnimem"),
-            None,
-            None,
+            &RecallOptions {
+                project_filter: Some("omnimem"),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(keys(&out)[0], "mem:knowledge:ours");
@@ -500,11 +490,10 @@ fn domain_filters_route_report_and_intersect() {
     let scoped = e
         .recall(
             "python packaging with uv",
-            5,
-            None,
-            None,
-            None,
-            Some(&DomainFilter::One("py".into())),
+            &RecallOptions {
+                domain_filter: Some(&DomainFilter::One("py".into())),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert!(keys(&scoped).contains(&"mem:episodic:py".to_owned()));
@@ -513,11 +502,10 @@ fn domain_filters_route_report_and_intersect() {
     let unmatched = e
         .recall(
             "python packaging with uv",
-            5,
-            None,
-            None,
-            None,
-            Some(&DomainFilter::Many(vec!["rust".into()])),
+            &RecallOptions {
+                domain_filter: Some(&DomainFilter::Many(vec!["rust".into()])),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(unmatched[0]["result_type"], "domain_filter_notice");
@@ -530,11 +518,11 @@ fn domain_filters_route_report_and_intersect() {
     let empty = e
         .recall(
             "python",
-            5,
-            None,
-            Some("other"),
-            None,
-            Some(&DomainFilter::One("python".into())),
+            &RecallOptions {
+                project_filter: Some("other"),
+                domain_filter: Some(&DomainFilter::One("python".into())),
+                ..RecallOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(
@@ -560,7 +548,14 @@ fn recall_index_and_detail() {
         ],
     );
     let index = e
-        .recall_index("word word word", 10, None, None, 60, None, None)
+        .recall_index(
+            "word word word",
+            60,
+            &RecallOptions {
+                top_k: 10,
+                ..RecallOptions::default()
+            },
+        )
         .unwrap();
     let first = &index["results"][0];
     assert_eq!(
@@ -654,7 +649,7 @@ fn suppressed_topics_drop_out_of_recall() {
     );
     assert!(
         keys(
-            &e.recall("kubernetes operators everywhere", 5, None, None, None, None)
+            &e.recall("kubernetes operators everywhere", &RecallOptions::default())
                 .unwrap()
         )
         .is_empty()
@@ -666,7 +661,7 @@ fn suppressed_topics_drop_out_of_recall() {
     e.unsuppress_topic("KUBERNETES").unwrap();
     assert_eq!(
         keys(
-            &e.recall("kubernetes operators everywhere", 5, None, None, None, None)
+            &e.recall("kubernetes operators everywhere", &RecallOptions::default())
                 .unwrap()
         )
         .len(),
@@ -758,14 +753,10 @@ fn documents_chunk_and_skip_duplicate_chunks() {
     let out = e
         .remember_document(
             doc,
-            "paragraphs",
-            Some("omnimem"),
-            None,
-            "episodic",
-            None,
-            None,
-            None,
-            None,
+            &DocumentOptions {
+                project: Some("omnimem"),
+                ..DocumentOptions::default()
+            },
         )
         .unwrap();
     assert_eq!(out["chunks_total"], json!(3));
@@ -812,7 +803,7 @@ fn backups_dump_list_and_restore() {
     assert_eq!(
         keys(
             &target
-                .recall("backed up memory", 5, None, None, None, None)
+                .recall("backed up memory", &RecallOptions::default())
                 .unwrap()
         ),
         ["mem:episodic:b"]
