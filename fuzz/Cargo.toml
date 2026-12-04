@@ -92,3 +92,10 @@ bench = false
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "hermes"
+path = "fuzz_targets/hermes.rs"
+test = false
+doc = false
+bench = false

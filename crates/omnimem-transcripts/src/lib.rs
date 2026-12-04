@@ -59,6 +59,7 @@ pub use vibe::Vibe;
 #[doc(hidden)]
 pub mod fuzzing {
     pub use crate::cursor_store::from_lines as cursor_store_bubbles;
+    pub use crate::hermes::rows_from_lines as hermes_rows;
     pub use crate::opencode::rows_from_lines as opencode_rows;
     pub use crate::vibe::unified_from_bytes as vibe_unified;
 }

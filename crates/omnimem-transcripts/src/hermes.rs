@@ -210,6 +210,142 @@ struct SessionRow {
     cwd: String,
 }
 
+/// One row of `messages`, as much of it as is read.
+struct MessageRow {
+    role: String,
+    content: String,
+    tool_calls: String,
+    call_id: String,
+    ts: Option<f64>,
+    summary: bool,
+    observed: bool,
+    uid: String,
+}
+
+/// A session from its row in `sessions` and its rows in `messages`, in
+/// order, or none when nothing in it is a turn.
+fn session_from_rows(
+    session: SessionRow,
+    rows: Vec<MessageRow>,
+    skipped: &mut usize,
+) -> Option<RawSession> {
+    let mut turns: Vec<RawTurn> = Vec::new();
+    // Where each call is, by the id its result names.
+    let mut open: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut last: Option<f64> = None;
+    for row in rows {
+        if row.summary || row.observed || (!row.uid.is_empty() && !seen.insert(row.uid)) {
+            continue;
+        }
+        let ts = row.ts;
+        last = ts.or(last);
+        match row.role.as_str() {
+            "user" | "assistant" => {
+                let calls = calls_of(&row.tool_calls, skipped);
+                let said = words(&row.content);
+                if said.trim().is_empty() && calls.is_empty() {
+                    continue;
+                }
+                let turn = turns.len();
+                let mut tool_calls = Vec::with_capacity(calls.len());
+                for (index, (id, call)) in calls.into_iter().enumerate() {
+                    if !id.is_empty() {
+                        open.insert(id, (turn, index));
+                    }
+                    tool_calls.push(call);
+                }
+                turns.push(RawTurn {
+                    role: if row.role == "user" {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    },
+                    text: turn_text(&said),
+                    ts,
+                    tool_calls,
+                });
+            }
+            "tool" => match open.remove(&row.call_id) {
+                Some((turn, index)) => answer(&mut turns[turn].tool_calls[index], &row.content),
+                // A result with no call to put it on.
+                None if !row.content.trim().is_empty() => turns.push(RawTurn {
+                    role: Role::Tool,
+                    text: turn_text(&row.content),
+                    ts,
+                    tool_calls: Vec::new(),
+                }),
+                None => {}
+            },
+            // `system` is the prompt, and anything else isn't a turn.
+            _ => {}
+        }
+    }
+    if turns.is_empty() {
+        return None;
+    }
+    Some(RawSession {
+        client: Client::Hermes,
+        id: RawText::new(session.id),
+        client_version: RawText::default(),
+        models: Some(session.model)
+            .filter(|model| !model.is_empty())
+            .map(RawText::new)
+            .into_iter()
+            .collect(),
+        project: RawText::new(folder_name(&session.cwd)),
+        started_at: session.started,
+        ended_at: session.ended.or(last),
+        turns,
+        source: SourceRef::default(),
+    })
+}
+
+/// For the fuzzer, which can't make a database: one session from lines of
+/// bytes, each a `messages` row as a JSON object (`role`, `content`,
+/// `tool_calls`, `tool_call_id`, `timestamp`, `observed`,
+/// `_compressed_summary`, `message_uid`). A line that isn't one is skipped,
+/// as a row that can't be read is.
+#[doc(hidden)]
+pub fn rows_from_lines(data: &[u8]) -> Option<RawSession> {
+    let mut skipped = 0;
+    let rows = data
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(Value::is_object)
+        .map(|row| {
+            let text = |key: &str| match row.get(key) {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Null) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            let flag = |key: &str| {
+                row.get(key)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|n| n != 0.0)
+            };
+            MessageRow {
+                role: text("role"),
+                content: text("content"),
+                tool_calls: text("tool_calls"),
+                call_id: text("tool_call_id"),
+                ts: row.get("timestamp").and_then(Value::as_f64),
+                summary: flag("_compressed_summary"),
+                observed: flag("observed"),
+                uid: text("message_uid"),
+            }
+        })
+        .collect();
+    let session = SessionRow {
+        id: String::new(),
+        model: String::new(),
+        started: None,
+        ended: None,
+        cwd: String::new(),
+    };
+    session_from_rows(session, rows, &mut skipped)
+}
+
 fn read_db(path: &Path) -> Result<Parsed, ParseError> {
     let conn = sqlite::open_beside_its_writer(path)?;
     // The first query is where a file that isn't a database says so.
@@ -280,75 +416,24 @@ fn read_db(path: &Path) -> Result<Parsed, ParseError> {
                 sqlite::text(row, 7),
             )
         })?;
-        let mut turns: Vec<RawTurn> = Vec::new();
-        // Where each call is, by the id its result names.
-        let mut open: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut last: Option<f64> = None;
-        for (role, content, tool_calls, call_id, ts, summary, observed, uid) in rows {
-            if summary || observed || (!uid.is_empty() && !seen.insert(uid)) {
-                continue;
-            }
-            last = ts.or(last);
-            match role.as_str() {
-                "user" | "assistant" => {
-                    let calls = calls_of(&tool_calls, &mut parsed.skipped);
-                    let said = words(&content);
-                    if said.trim().is_empty() && calls.is_empty() {
-                        continue;
-                    }
-                    let turn = turns.len();
-                    let mut tool_calls = Vec::with_capacity(calls.len());
-                    for (index, (id, call)) in calls.into_iter().enumerate() {
-                        if !id.is_empty() {
-                            open.insert(id, (turn, index));
-                        }
-                        tool_calls.push(call);
-                    }
-                    turns.push(RawTurn {
-                        role: if role == "user" {
-                            Role::User
-                        } else {
-                            Role::Assistant
-                        },
-                        text: turn_text(&said),
-                        ts,
-                        tool_calls,
-                    });
-                }
-                "tool" => match open.remove(&call_id) {
-                    Some((turn, index)) => answer(&mut turns[turn].tool_calls[index], &content),
-                    // A result with no call to put it on.
-                    None if !content.trim().is_empty() => turns.push(RawTurn {
-                        role: Role::Tool,
-                        text: turn_text(&content),
-                        ts,
-                        tool_calls: Vec::new(),
-                    }),
-                    None => {}
+        let rows = rows
+            .into_iter()
+            .map(
+                |(role, content, tool_calls, call_id, ts, summary, observed, uid)| MessageRow {
+                    role,
+                    content,
+                    tool_calls,
+                    call_id,
+                    ts,
+                    summary,
+                    observed,
+                    uid,
                 },
-                // `system` is the prompt, and anything else isn't a turn.
-                _ => {}
-            }
-        }
-        if turns.is_empty() {
-            continue;
-        }
-        parsed.sessions.push(RawSession {
-            client: Client::Hermes,
-            id: RawText::new(session.id),
-            client_version: RawText::default(),
-            models: Some(session.model)
-                .filter(|model| !model.is_empty())
-                .map(RawText::new)
-                .into_iter()
-                .collect(),
-            project: RawText::new(folder_name(&session.cwd)),
-            started_at: session.started,
-            ended_at: session.ended.or(last),
-            turns,
-            source: SourceRef::default(),
-        });
+            )
+            .collect();
+        parsed
+            .sessions
+            .extend(session_from_rows(session, rows, &mut parsed.skipped));
     }
     parsed.consumed = std::fs::metadata(path).map_or(0, |m| m.len());
     Ok(parsed)

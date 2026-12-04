@@ -249,6 +249,10 @@ fn nothing_planted_in_any_fixture_is_anywhere_omnimem_writes_or_sends() {
             ),
         ),
         (Client::OpenDesign, f.join("open-design/transcript.jsonl")),
+        (
+            Client::Hermes,
+            database(&dir, "hermes", "state.db", &f.join("hermes/state.sql")),
+        ),
         // Cursor's own store, which also holds things that are never read.
         (
             Client::Cursor,
@@ -270,6 +274,7 @@ fn nothing_planted_in_any_fixture_is_anywhere_omnimem_writes_or_sends() {
         "cursor",
         "kiro",
         "open-design",
+        "hermes",
     ] {
         let mut text = Vec::new();
         let mut folders = vec![f.join(client)];
