@@ -136,26 +136,55 @@ pub fn enrolment(data_dir: &Path) -> Result<Option<Enrolment>> {
 
 /// Written beside and renamed into place, mode 600.
 fn keep(data_dir: &Path, enrolment: &Enrolment) -> Result<()> {
+    keep_private(
+        &enrolment_path(data_dir),
+        &serde_json::to_vec_pretty(enrolment)?,
+    )
+}
+
+/// A file its owner alone can read (mode 600, in a folder of mode 700),
+/// written beside it and renamed into place. The file beside has a name no
+/// other writer uses, this process's or another's, so two writers (the CLI
+/// and the service, or two of the service's threads) never share one
+/// half-written file, and one that fails takes only its own away.
+pub(crate) fn keep_private(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
-    let path = enrolment_path(data_dir);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let folder = path.parent().expect("the file has a folder");
     std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
-    let beside = path.with_extension("new");
+    let name = path
+        .file_name()
+        .expect("the file has a name")
+        .to_string_lossy();
+    let beside = folder.join(format!(
+        "{name}.{}.{}.new",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         options.mode(0o600);
         let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
     }
-    let mut file = options
+    let written = options
         .open(&beside)
-        .with_context(|| format!("writing {}", beside.display()))?;
-    file.write_all(&serde_json::to_vec_pretty(enrolment)?)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&beside, &path).with_context(|| format!("writing {}", path.display()))
+        .with_context(|| format!("writing {}", beside.display()))
+        .and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()?;
+            Ok(())
+        })
+        .and_then(|()| {
+            std::fs::rename(&beside, path).with_context(|| format!("writing {}", path.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
 }
 
 pub(crate) fn now() -> u64 {

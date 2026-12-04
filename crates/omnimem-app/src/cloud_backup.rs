@@ -64,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::cloud::{Enrolment, answer, enrolment, now, refusal, send_signed};
+use crate::cloud::{Enrolment, answer, enrolment, keep_private, now, refusal, send_signed};
 
 /// `CLOUD_BACKUP`: false stops an enrolled instance asking about backups.
 pub const CLOUD_BACKUP: &str = "CLOUD_BACKUP";
@@ -115,29 +115,6 @@ fn request_path(data_dir: &Path) -> PathBuf {
 
 fn result_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cloud").join("backup.result")
-}
-
-/// A file its owner alone can read, written beside and renamed into place.
-fn keep_private(path: &Path, contents: &[u8]) -> Result<()> {
-    let folder = path.parent().expect("the file has a folder");
-    std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
-    let beside = path.with_extension("new");
-    let _ = std::fs::remove_file(&beside);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        options.mode(0o600);
-        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
-    }
-    let mut file = options
-        .open(&beside)
-        .with_context(|| format!("writing {}", beside.display()))?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&beside, path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// The key backups are sealed with. Never printed, logged or sent: `Debug`

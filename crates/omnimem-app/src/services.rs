@@ -204,7 +204,10 @@ fn serve_until_shutdown(
     // Never without a token or OAuth, which can't change while this runs.
     let offered_tunnel = tunnel_conf.is_none() && cfg!(target_os = "linux") && {
         if !crate::cloud_tunnel::enabled() {
-            crate::cloud_tunnel::withdraw(&data_dir(db));
+            // Down from this side: switched back on, the same offer returns.
+            if let Err(problem) = crate::cloud_tunnel::local_disable(&data_dir(db)) {
+                tracing::warn!("OmniMem Cloud's tunnel: {problem:#}");
+            }
             false
         } else {
             config.authenticated()
