@@ -56,10 +56,20 @@ def call(url, token=None, method="GET", data=None, content_type=None, accept="ap
         return error.code, error.read()
 
 
+def parsed(body):
+    """A body as JSON, or None when it isn't (a gateway's 502 page, say)."""
+    if not body:
+        return None
+    try:
+        return json.loads(body)
+    except ValueError:
+        return None
+
+
 def github(token, method, url, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
     status, body = call(url, token, method, data, "application/json" if data else None, "application/vnd.github+json")
-    return status, (json.loads(body) if body else None)
+    return status, parsed(body)
 
 
 def said(answer):
@@ -90,7 +100,9 @@ def mirror(token, tag):
     status, body = call(f"{FORGEJO}/releases/tags/{quoted}")
     if status != 200:
         sys.exit(f"Forgejo has no release for {tag} ({status})")
-    source = json.loads(body)
+    source = parsed(body)
+    if not isinstance(source, dict):
+        sys.exit(f"Forgejo's answer for the {tag} release wasn't JSON")
 
     wait_for_tag(token, tag)
 
@@ -111,6 +123,8 @@ def mirror(token, tag):
     elif status != 200:
         sys.exit(f"GitHub wouldn't show the release {tag}: {status} {said(release)}")
 
+    if not isinstance(release, dict):
+        sys.exit(f"GitHub's answer for the release {tag} wasn't JSON")
     there = {asset["name"]: asset for asset in release.get("assets", [])}
     for asset in sorted(source["assets"], key=lambda a: a["name"]):
         name, size = asset["name"], asset["size"]
@@ -128,7 +142,7 @@ def mirror(token, tag):
         url = f"{UPLOADS}/releases/{release['id']}/assets?name={urllib.parse.quote(name, safe='')}"
         status, body = call(url, token, "POST", data, "application/octet-stream", "application/vnd.github+json")
         if status != 201:
-            sys.exit(f"GitHub wouldn't take {name} for {tag}: {status} {said(json.loads(body) if body else None)}")
+            sys.exit(f"GitHub wouldn't take {name} for {tag}: {status} {said(parsed(body))}")
         print(f"Attached {name} to {tag}", flush=True)
     print(f"https://github.com/{REPO}/releases/tag/{tag}", flush=True)
 

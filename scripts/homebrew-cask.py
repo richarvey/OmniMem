@@ -130,7 +130,10 @@ def main():
     api = f"https://api.github.com/repos/{TAP}/contents/{PATH}"
     status, body = call(api, token)
     if status == 200:
-        there = json.loads(body)
+        try:
+            there = json.loads(body)
+        except ValueError:
+            sys.exit("GitHub's answer for the cask wasn't JSON: try again")
         current = base64.b64decode(there["content"]).decode()
         named = re.search(r'^\s*version "(\d+\.\d+\.\d+)"', current, re.M)
         if named and numbers(named.group(1)) > numbers(version):

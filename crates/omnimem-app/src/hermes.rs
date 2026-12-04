@@ -589,9 +589,17 @@ fn edit_hooks(text: &str, base: &str) -> Result<String> {
                 .rev()
                 .find(|&j| indent_of(&file.lines[j]).is_some())
                 .unwrap_or(i);
+            // Judged as the rest of this file judges a hook OmniMem's: by
+            // the command's value, read as YAML (quotes, comments and all),
+            // so a hook of the person's own that only mentions the mark is
+            // left where it is.
             let ours = file.lines[i..=last].iter().any(|line| {
                 let field = line.trim_start().trim_start_matches("- ");
-                field.starts_with("command:") && field.contains(MARK)
+                field
+                    .strip_prefix("command:")
+                    .and_then(|value| serde_yaml_ng::from_str::<Value>(value).ok())
+                    .and_then(|value| value.as_str().map(is_ours))
+                    .unwrap_or(false)
             });
             if ours {
                 drop.push((i, last + 1));
@@ -712,6 +720,37 @@ mcp_servers:
     args: [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"/home/user/projects\"]
 hooks_auto_accept: false
 ";
+
+    #[test]
+    fn a_hook_of_ones_own_that_only_mentions_the_mark_is_left_alone() {
+        let mine = "\
+hooks:
+  pre_tool_call:
+    - matcher: \"terminal\"
+      command: \"echo 'run with --agent hermes' >> ~/hook.log\"   # mine
+";
+        let new = with_hooks(mine, BASE).unwrap();
+        assert!(
+            new.contains("echo 'run with --agent hermes' >> ~/hook.log"),
+            "{new}"
+        );
+        assert_eq!(
+            commands(&new, "pre_tool_call"),
+            [
+                "echo 'run with --agent hermes' >> ~/hook.log",
+                "/opt/omnimem hook pre-tool-use --agent hermes",
+            ]
+        );
+        // OmniMem's own, written by an older version, is still replaced.
+        let again = with_hooks(&new, "/usr/bin/omnimem").unwrap();
+        assert_eq!(
+            commands(&again, "pre_tool_call"),
+            [
+                "echo 'run with --agent hermes' >> ~/hook.log",
+                "/usr/bin/omnimem hook pre-tool-use --agent hermes",
+            ]
+        );
+    }
 
     #[test]
     fn somebody_elses_hooks_and_comments_stay_as_they_are() {

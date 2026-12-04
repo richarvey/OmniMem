@@ -507,7 +507,7 @@ fn ask_again(said: Option<u64>) -> Duration {
 /// A backup's id as the control plane makes them, and nothing that could be
 /// more than a path segment.
 fn backup_id(text: &str) -> Result<&str> {
-    let ok = text.len() <= 64
+    let ok = (5..=64).contains(&text.len())
         && text.starts_with("bkp_")
         && text
             .bytes()
@@ -1563,6 +1563,7 @@ mod tests {
         assert!(backup_id("bkp_0a1b2c3d4e5f6g7h8j9k0m1n").is_ok());
         for bad in [
             "",
+            "bkp_",
             "bkp_../../x",
             "inst_abc",
             "bkp_ABC",

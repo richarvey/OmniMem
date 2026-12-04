@@ -322,8 +322,10 @@ fn host_name(said: &serde_json::Value) -> Option<String> {
     said.as_str()
         .filter(|name| {
             (4..=253).contains(&name.len())
+                && name.contains('.')
                 && name.split('.').all(|label| {
                     !label.is_empty()
+                        && label.len() <= 63
                         && !label.starts_with('-')
                         && !label.ends_with('-')
                         && label
@@ -397,7 +399,11 @@ fn enrol_as(
     let said = answer(response).ok_or_else(|| anyhow!("OmniMem Cloud's answer wasn't JSON"))?;
     let instance_id = said["instance_id"]
         .as_str()
-        .filter(|id| id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 64
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
         .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no instance id"))?
         .to_owned();
     let enrolment = Enrolment {
@@ -1030,9 +1036,16 @@ mod tests {
             "A.b.c",
             "a.b.c\n",
             "$(x).b.c",
+            // One label alone isn't a name under a domain, and no label is
+            // longer than DNS allows.
+            "localhost",
         ] {
             assert_eq!(name(bad), None, "{bad}");
         }
+        let long = format!("{}.omnimem.cloud", "a".repeat(64));
+        assert_eq!(name(&long), None);
+        let longest = format!("{}.omnimem.cloud", "a".repeat(63));
+        assert_eq!(name(&longest).as_deref(), Some(longest.as_str()));
         assert_eq!(host_name(&serde_json::Value::Null), None);
     }
 

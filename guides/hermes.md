@@ -166,4 +166,4 @@ Then delete OmniMem's three entries from `hooks:` in `config.yaml` (each ends `-
 - **The hooks don't seem to run.** `hermes hooks list` shows whether each is approved. Start `hermes chat` once to be asked.
 - **`hermes memory setup` doesn't list omnimem.** Check `~/.hermes/plugins/omnimem/` exists, and that you ran `install-hooks` for the profile you're using.
 - **Nothing is recalled.** `hermes memory status`, then check OmniMem is running and the address is right. A wrong access token shows up as an error when the agent calls `omnimem_recall`. When OmniMem can't be reached the provider stays quiet and Hermes carries on without it, by design.
-- **In the Flatpak.** OmniMem's Flatpak can't reach Hermes's folder, and Hermes can't run the OmniMem inside it. Use OmniMem's package or the tarball for the hooks.
+- **In the Flatpak.** OmniMem's Flatpak can't reach Hermes's folder: its sandbox reads only the session folders of the clients it lists, and `~/.hermes/state.db` isn't one of them, so daydream can't read Hermes's sessions there, on its own or from the hook. Hermes can't run the OmniMem inside it either. Use OmniMem's package or the tarball for Hermes.
