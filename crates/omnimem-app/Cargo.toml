@@ -28,6 +28,7 @@ omnimem-transcripts.workspace = true
 omnimem-wireguard.workspace = true
 # blocking: the update check runs on a thread of its own, like the RSS scheduler.
 reqwest.workspace = true
+bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

@@ -75,7 +75,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::cloud::{Enrolment, answer, enrolment, keep_private, refusal, send_signed};
+use crate::cloud::{Enrolment, Via, answer, enrolment, keep_private, refusal, try_send_signed};
 
 /// `CLOUD_TUNNEL`: false stops an enrolled instance asking for a tunnel.
 pub const CLOUD_TUNNEL: &str = "CLOUD_TUNNEL";
@@ -482,7 +482,13 @@ pub fn ask(data_dir: &Path, enrolment: &Enrolment, port: u16) -> Result<(Asked, 
         "public_key": key.public_text(),
         "listen_port": port,
     }))?;
-    let response = send_signed(enrolment, reqwest::Method::POST, &path, body)?;
+    // Behind a request already going (a backup's upload, say), this waits
+    // for its next turn: nothing has changed meanwhile.
+    let Some(response) =
+        try_send_signed(Via::Control, enrolment, reqwest::Method::POST, &path, body)?
+    else {
+        return Ok((Asked::Unchanged, Duration::from_secs(SOONEST)));
+    };
     let status = response.status();
     if status == reqwest::StatusCode::NO_CONTENT || status == reqwest::StatusCode::NOT_FOUND {
         withdraw(data_dir)?;

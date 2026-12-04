@@ -113,15 +113,17 @@ The panel's Backups page then lists what OmniMem Cloud holds for your account, e
 
 | Command | What it does |
 |---|---|
-| `omnimem cloud backup setup` | Makes this instance's backup key and shows the recovery code. With `--code`, takes the key from a recovery code you kept |
+| `omnimem cloud backup setup` | Makes this instance's backup key and shows the recovery code. With `--code`, takes the key from a recovery code you kept, or with `--code-stdin` reads it from standard input, which keeps it out of your shell's history |
 | `omnimem cloud backup code` | Prints the recovery code again |
 | `omnimem cloud backup now` | One now, without waiting for the time |
 | `omnimem cloud backup list` | What is held for your account, and until when |
 | `omnimem cloud backup restore` | The newest one, or name one: `restore bkp_…`. `--settings` puts settings back too, and `--file` restores a file you downloaded |
-| `omnimem cloud backup download` | Saves one to a file, still sealed |
-| `omnimem cloud backup open <file> --out <folder>` | Opens a backup file into plain files |
+| `omnimem cloud backup download` | Saves one to a file, still sealed. It won't replace a file that is there without `--force` |
+| `omnimem cloud backup open <file> --out <folder>` | Opens a backup file into plain files, with the code from this machine's key, `--code` or `--code-stdin`. It won't replace `backup.json` or `settings.env` without `--force` |
 | `omnimem cloud backup delete bkp_…` | Deletes one backup from OmniMem Cloud |
 | `omnimem cloud backup forget-key` | Deletes this instance's backup key. Its backups then open only with the recovery code |
+
+On a server installed from the package, run these as OmniMem's user, as you enrolled: `sudo -u omnimem omnimem cloud backup …`. Run as root they would leave files in `/var/lib/omnimem` that the service can't read, so they refuse and print the command to use instead. Opening a backup, setting up a key, enrolling and listing work before the machine has a store, as they need to when you are recovering onto a new one.
 
 ### What a backup holds
 
@@ -129,15 +131,17 @@ Three things:
 
 - **every memory**, as `omnimem export` writes them
 - **your reading list** of RSS feeds
-- **your settings**, as the settings file has them (and, in the desktop app, the keychain), secrets included: your MCP token, your Anthropic key, the panel's password. That is safe to send only because it is sealed before it leaves
+- **your settings**, as they are when the backup is made: the settings file (and, in the desktop app, the keychain) read again, so a change you saved on the Configuration page since OmniMem started is in, with anything OmniMem's environment sets on top (Docker's `-e`, systemd's `Environment=`). Secrets are included: your MCP token, your Anthropic key, the panel's password. That is safe to send only because it is sealed before it leaves
 
-Left out are the few settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the address and port it listens on (`MCP_HOST`, `MCP_PORT`), and files on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `WIREGUARD_CONFIG_FILE`, `SCRUB_RULES_FILE`, `BACKUP_DIR`). The audit log is not in a backup either.
+Left out are the settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the addresses it listens on and is reached at (`MCP_HOST`, `MCP_PORT`, `WIREGUARD_PORT`, `ADMIN_TRUSTED_PROXIES`, `MCP_ACME_DOMAIN`), files and folders on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `MCP_ACME_ROOT`, `WIREGUARD_CONFIG_FILE`, `SCRUB_RULES_FILE`, `BACKUP_DIR`, `SKILL_EXPORT_DIR`, `FEEDS_CONFIG_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `DAYDREAM_CORRECTION_LEXICON`, and `EMBEDDING_MODEL` when it names a folder rather than a model on Hugging Face), and where your AI clients keep their files (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`, `VIBE_SESSION_LOGGING__SAVE_DIR`, `HERMES_HOME`, `OPENCODE_DB`, `VSCODE_APPDATA`, `VSCODE_PORTABLE`, `OD_DATA_DIR`). The audit log is not in a backup either.
 
 ### Restoring
 
 Restoring fetches the backup, opens it with the key and merges it into the store, the same merge as restoring a backup file. What is there is backed up first, into the ordinary backups folder as `before_cloud_restore_….json`, so a restore can be undone.
 
-A restore puts back memories and the reading list. Settings are only put back when you say so, with `--settings`, on the machine itself: they go into its settings file, the command names each one it set (never its value), and they take effect when OmniMem is next started.
+A restore puts back memories and the reading list. Settings are only put back when you say so, with `--settings`, on the machine itself: they go into its settings file, the command names each one it set (never its value), and they take effect when OmniMem is next started. In the desktop app secrets belong in the keychain, which the command doesn't reach, so it leaves them out and names them: restore from the panel's **Backups** page instead, which puts them in the keychain, or set them again on **Configuration**.
+
+A file you restore is handed to the running OmniMem as a copy in its data folder, which it deletes once read, so it can be anywhere you can read it: a server's OmniMem has a `/tmp` of its own and can't see home folders.
 
 You can also ask for a restore from the dashboard, and the instance does it the next time it asks, within a minute or so; that never touches settings. `CLOUD_RESTORE=false` refuses those, leaving the command on the machine as the only way.
 

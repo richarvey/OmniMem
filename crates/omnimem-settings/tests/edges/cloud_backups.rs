@@ -221,6 +221,91 @@ async fn a_restore_puts_settings_back_only_when_asked_and_secrets_where_secrets_
 }
 
 #[tokio::test]
+async fn without_a_secret_store_a_restores_secrets_are_left_out_not_written_in_plain() {
+    let (panel, _) = with(Cloud {
+        enrolled: true,
+        key: Mutex::new(true),
+        ..Cloud::default()
+    });
+    let dir = scratch("cloud-backups-no-secrets");
+    let settings = dir.0.join("omnimem.env");
+    std::fs::write(&settings, "MCP_PORT=8765\n").unwrap();
+    panel.set_settings_path(settings.clone());
+
+    let asked = post(
+        &panel,
+        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "settings=1",
+    )
+    .await;
+    let to = urlencoding_decode(&location(&asked));
+    assert!(
+        to.contains("Not put back") && to.contains("MCP_AUTH_TOKEN"),
+        "{to}"
+    );
+    let file = std::fs::read_to_string(&settings).unwrap();
+    assert!(file.contains("RECENCY_DECAY_DAYS=45"), "{file}");
+    assert!(
+        !file.contains("MCP_AUTH_TOKEN") && !file.contains("the-old-token"),
+        "{file}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn settings_that_cant_be_put_back_are_said_beside_the_records_that_were() {
+    use std::os::unix::fs::PermissionsExt;
+    let (panel, _) = with(Cloud {
+        enrolled: true,
+        key: Mutex::new(true),
+        ..Cloud::default()
+    });
+    let dir = scratch("cloud-backups-stuck");
+    let folder = dir.0.join("settings");
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings = folder.join("omnimem.env");
+    std::fs::write(&settings, "MCP_PORT=8765\n").unwrap();
+    panel.set_settings_path(settings.clone());
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let asked = post(
+        &panel,
+        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "settings=1",
+    )
+    .await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Root writes regardless; anyone else is told both halves.
+    if !std::fs::read_to_string(&settings)
+        .unwrap()
+        .contains("RECENCY_DECAY_DAYS")
+    {
+        let to = urlencoding_decode(&location(&asked));
+        assert!(to.contains("error="), "{to}");
+        assert!(to.contains("Restored 8500 records"), "{to}");
+        assert!(to.contains("failed part of the way"), "{to}");
+    }
+}
+
+fn urlencoding_decode(text: &str) -> String {
+    let raw = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            out.push(
+                u8::from_str_radix(std::str::from_utf8(&raw[i + 1..i + 3]).unwrap(), 16).unwrap(),
+            );
+            i += 3;
+        } else {
+            out.push(if raw[i] == b'+' { b' ' } else { raw[i] });
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[tokio::test]
 async fn it_backs_up_downloads_and_deletes_and_says_when_the_cloud_cannot_be_reached() {
     let (panel, cloud) = with(Cloud {
         enrolled: true,

@@ -215,6 +215,12 @@ fn serve_until_shutdown(
     };
     let engine = Arc::new(open_engine(db)?);
     let tunnel_report = panel.as_ref().map(Panel::tunnel_status);
+    // What a backup to OmniMem Cloud carries is the settings as they are
+    // when it is made, which the panel (holding the settings file and the
+    // keychain) can read again.
+    let settings_now: Option<crate::cloud_backup::SettingsNow> = panel
+        .clone()
+        .map(|panel| Arc::new(move || panel.settings_now()) as crate::cloud_backup::SettingsNow);
     let admin = match panel {
         Some(panel) if admin_panel_enabled() => {
             panel.set_engine(engine.clone());
@@ -222,6 +228,7 @@ fn serve_until_shutdown(
                 panel.set_cloud_backups(Arc::new(crate::cloud_backup::ForPanel::new(
                     engine.clone(),
                     data_dir(db),
+                    settings_now.clone(),
                 )));
             }
             Some(panel.admin_router(engine.store().clone(), AccessConfig::from_env()))
@@ -274,7 +281,8 @@ fn serve_until_shutdown(
             .name("cloud-backup".into())
             .spawn({
                 let (engine, stop, db) = (engine.clone(), stop.clone(), db.to_path_buf());
-                move || crate::cloud_backup::run(&engine, &db, &stop)
+                let settings_now = settings_now.clone();
+                move || crate::cloud_backup::run(&engine, &db, &stop, settings_now)
             })
             .context("starting OmniMem Cloud backups")?;
     }

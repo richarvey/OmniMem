@@ -64,7 +64,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
-use crate::cloud::{Enrolment, answer, enrolment, keep_private, now, refusal, send_signed};
+use crate::cloud::{
+    Enrolment, Via, answer, enrolment, keep_private, now, refusal, send_signed, send_signed_via,
+};
 
 /// `CLOUD_BACKUP`: false stops an enrolled instance asking about backups.
 pub const CLOUD_BACKUP: &str = "CLOUD_BACKUP";
@@ -359,8 +361,10 @@ pub fn open(key: &BackupKey, sealed: &[u8]) -> Result<Vec<u8>> {
 
 const CONTENTS: &[u8] = b"OMNIMEM-BACKUP-1\n";
 
-/// Settings that describe the machine, not the service: a backup leaves
-/// them out, and a restore would never set them.
+/// Settings that describe the machine, not the service: where its files
+/// and folders are, the addresses it listens on and is reached at, and
+/// where other programs keep theirs. A backup leaves them out, and a
+/// restore never sets them, since they would be wrong anywhere else.
 const OF_THE_MACHINE: &[&str] = &[
     "OMNIMEM_DB",
     "OMNIMEM_ENV_FILE",
@@ -368,10 +372,28 @@ const OF_THE_MACHINE: &[&str] = &[
     "MCP_PORT",
     "MCP_TLS_CERT",
     "MCP_TLS_KEY",
+    "MCP_ACME_DOMAIN",
+    "MCP_ACME_ROOT",
+    "ADMIN_TRUSTED_PROXIES",
     "WIREGUARD_CONFIG_FILE",
     "WIREGUARD_PORT",
     "SCRUB_RULES_FILE",
     "BACKUP_DIR",
+    "SKILL_EXPORT_DIR",
+    "FEEDS_CONFIG_PATH",
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "DAYDREAM_CORRECTION_LEXICON",
+    // Where each client keeps its sessions and settings on this machine.
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "VIBE_HOME",
+    "VIBE_SESSION_LOGGING__SAVE_DIR",
+    "HERMES_HOME",
+    "OPENCODE_DB",
+    "VSCODE_APPDATA",
+    "VSCODE_PORTABLE",
+    "OD_DATA_DIR",
 ];
 
 /// Whether a setting travels in a backup.
@@ -379,12 +401,47 @@ pub fn travels(name: &str) -> bool {
     omnimem_core::env::is_setting_name(name) && !OF_THE_MACHINE.contains(&name)
 }
 
-/// The settings a backup carries: what the settings file (and, in the
-/// desktop app, the keychain) holds, less the machine's own.
-fn settings_to_keep() -> BTreeMap<String, String> {
-    omnimem_core::env::overlay_values()
+/// Whether a setting's value travels: `EMBEDDING_MODEL` can name a model on
+/// Hugging Face, which does, or a folder on this machine, which doesn't.
+fn value_travels(name: &str, value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() {
+        return false;
+    }
+    if name == "EMBEDDING_MODEL" {
+        let local = value.starts_with(['/', '.', '~', '\\'])
+            || value.as_bytes().get(1) == Some(&b':')
+            || Path::new(value).exists();
+        return !local;
+    }
+    true
+}
+
+/// Where a backup's settings are read from, at the time it is made: the
+/// settings file and the keychain as they are now, edits since the start
+/// included. The services give one when they have a settings file.
+pub type SettingsNow = Arc<dyn Fn() -> Option<BTreeMap<String, String>> + Send + Sync>;
+
+/// The settings a backup carries: the settings file and (in the desktop
+/// app) the keychain as they are now, or as they were at the start when
+/// there is no reading them again, with what the environment sets on top
+/// (Docker's `-e`, systemd's `Environment=`), for OmniMem's own settings
+/// only. Less the machine's own.
+fn settings_to_keep(now: Option<&SettingsNow>) -> BTreeMap<String, String> {
+    use omnimem_core::env::{Source, source, var};
+    let mut values = now
+        .and_then(|now| now())
+        .unwrap_or_else(omnimem_core::env::overlay_values);
+    for name in omnimem_settings::setting_names() {
+        if source(name) == Source::Environment
+            && let Some(value) = var(name)
+        {
+            values.insert(name.to_owned(), value);
+        }
+    }
+    values
         .into_iter()
-        .filter(|(name, value)| travels(name) && !value.trim().is_empty())
+        .filter(|(name, value)| travels(name) && value_travels(name, value))
         .collect()
 }
 
@@ -483,8 +540,8 @@ pub fn ask(enrolment: &Enrolment, key: Option<&BackupKey>) -> Result<Plan> {
         paid: said["paid"].as_bool().unwrap_or(false),
         due: said["due"].as_bool().unwrap_or(false),
         restore,
-        // Whatever it says, a part is between 1 and 64 MiB.
-        part_bytes: (said["part_bytes"].as_u64().unwrap_or(16 << 20)).clamp(1 << 20, 64 << 20)
+        // Whatever it says, a part is between 1 and 64 MiB; 8 unless it says.
+        part_bytes: (said["part_bytes"].as_u64().unwrap_or(8 << 20)).clamp(1 << 20, 64 << 20)
             as usize,
         max_bytes: said["max_bytes"].as_u64().unwrap_or(100 << 20),
         again: ask_again(said["ask_again_seconds"].as_u64()),
@@ -553,7 +610,7 @@ pub struct Sent {
 /// The store as a backup file's bytes, and how many records it holds. Made
 /// by the engine's own backup, into its backups folder, and taken away again.
 fn dump(engine: &Engine) -> Result<(Vec<u8>, u64)> {
-    let name = format!("cloud_upload_{}_{}.json", std::process::id(), now());
+    let name = unique_name("cloud_upload");
     let path = engine.config().backup_dir.join(&name);
     let made = engine
         .dump_to_file_with_feeds(Some(&name), true)
@@ -576,9 +633,11 @@ pub fn back_up(
     enrolment: &Enrolment,
     key: &BackupKey,
     plan: &Plan,
+    settings: Option<&SettingsNow>,
 ) -> Result<Sent> {
+    let _one_at_a_time = working();
     let (store, memories) = dump(engine)?;
-    let plain = pack(&settings_to_keep(), &store)?;
+    let plain = pack(&settings_to_keep(settings), &store)?;
     drop(store);
     let sealed = seal(key, &plain)?;
     drop(plain);
@@ -608,7 +667,8 @@ pub fn back_up(
     .to_owned();
     for (number, part) in parts.iter().enumerate() {
         let path = format!("{base}/{id}/parts/{number}");
-        said(send_signed(
+        said(send_signed_via(
+            Via::Transfer,
             enrolment,
             reqwest::Method::PUT,
             &path,
@@ -629,33 +689,99 @@ pub fn back_up(
     })
 }
 
-/// Fetch a backup as it is held: sealed. For restoring, and for keeping a
-/// copy of one's own.
-pub fn fetch(enrolment: &Enrolment, id: &str) -> Result<(Stored, Vec<u8>)> {
+/// The most a backup fetched from OmniMem Cloud may be, and the most parts
+/// it may come in, whatever its listing says: well beyond what it keeps.
+const MAX_FETCH_BYTES: u64 = 512 << 20;
+const MAX_FETCH_PARTS: u32 = 1024;
+
+/// What OmniMem Cloud's listing says of one backup.
+fn find(enrolment: &Enrolment, id: &str) -> Result<Stored> {
     let id = backup_id(id)?;
-    let stored = list(enrolment)?
+    list(enrolment)?
         .into_iter()
         .find(|one| one.id == id)
-        .ok_or_else(|| anyhow!("OmniMem Cloud has no backup {id} for this account"))?;
-    let mut sealed = Vec::with_capacity(stored.size as usize);
+        .ok_or_else(|| anyhow!("OmniMem Cloud has no backup {id} for this account"))
+}
+
+/// A backup's parts, fetched and joined: sealed, and exactly as long as its
+/// listing says, which is checked against limits before anything is kept.
+fn fetch_parts(enrolment: &Enrolment, stored: &Stored) -> Result<Vec<u8>> {
+    let id = backup_id(&stored.id)?;
+    if stored.parts == 0 || stored.parts > MAX_FETCH_PARTS {
+        bail!(
+            "OmniMem Cloud lists backup {id} in {} parts, which can't be right",
+            stored.parts
+        );
+    }
+    if stored.size > MAX_FETCH_BYTES {
+        bail!(
+            "OmniMem Cloud lists backup {id} as {} MB, more than a backup can be",
+            stored.size >> 20
+        );
+    }
+    let mut sealed = Vec::new();
+    sealed
+        .try_reserve_exact(stored.size as usize)
+        .map_err(|_| {
+            anyhow!(
+                "there isn't the memory to fetch a {} MB backup",
+                stored.size >> 20
+            )
+        })?;
     for number in 0..stored.parts {
         let path = format!(
             "/v1/instances/{}/backups/{id}/parts/{number}",
             enrolment.instance_id
         );
-        let response = send_signed(enrolment, reqwest::Method::GET, &path, Vec::new())?;
+        let response = send_signed_via(
+            Via::Transfer,
+            enrolment,
+            reqwest::Method::GET,
+            &path,
+            Vec::new(),
+        )?;
         if !response.status().is_success() {
             return Err(refusal(response));
         }
-        sealed.extend_from_slice(&response.bytes().context("fetching the backup")?);
+        // Never more than is left of what the listing promised, and one byte
+        // over to tell a part that is too long.
+        let room = stored.size - sealed.len() as u64;
+        response
+            .take(room + 1)
+            .read_to_end(&mut sealed)
+            .context("fetching the backup")?;
+        if sealed.len() as u64 > stored.size {
+            bail!(
+                "part {} of backup {id} is longer than the backup",
+                number + 1
+            );
+        }
     }
+    if sealed.len() as u64 != stored.size {
+        bail!(
+            "backup {id} came back {} bytes short",
+            stored.size - sealed.len() as u64
+        );
+    }
+    Ok(sealed)
+}
+
+/// Fetch a backup as it is held: sealed. For keeping a copy of one's own,
+/// which needs no key.
+pub fn fetch(enrolment: &Enrolment, id: &str) -> Result<(Stored, Vec<u8>)> {
+    let stored = find(enrolment, id)?;
+    let sealed = fetch_parts(enrolment, &stored)?;
     Ok((stored, sealed))
 }
 
-/// Fetch a backup, open it and restore it, after backing up what is here.
-/// Says how many records the restore wrote.
-pub fn restore(engine: &Engine, enrolment: &Enrolment, key: &BackupKey, id: &str) -> Result<u64> {
-    let (stored, sealed) = fetch(enrolment, id)?;
+/// Fetch a backup this key opens, refusing one sealed with another before
+/// any of it is fetched.
+pub fn fetch_for_key(
+    enrolment: &Enrolment,
+    id: &str,
+    key: &BackupKey,
+) -> Result<(Stored, Vec<u8>)> {
+    let stored = find(enrolment, id)?;
     if stored.key_id != key.id() {
         bail!(
             "backup {id} was made with another recovery code (key {}), and this instance has key {}: `omnimem cloud backup setup --code` takes the right one",
@@ -663,19 +789,79 @@ pub fn restore(engine: &Engine, enrolment: &Enrolment, key: &BackupKey, id: &str
             key.id()
         );
     }
+    let sealed = fetch_parts(enrolment, &stored)?;
+    Ok((stored, sealed))
+}
+
+/// Fetch a backup, open it and restore it, after backing up what is here.
+/// Says how many records the restore wrote.
+pub fn restore(engine: &Engine, enrolment: &Enrolment, key: &BackupKey, id: &str) -> Result<u64> {
+    let (_, sealed) = fetch_for_key(enrolment, id, key)?;
     let records = restore_sealed(engine, key, &sealed)?;
     info!(backup = %id, "restored a backup from OmniMem Cloud");
     Ok(records)
+}
+
+/// One backup or restore at a time in this process: the scheduled ones,
+/// the panel's and the command's, which the service does for it.
+fn working() -> std::sync::MutexGuard<'static, ()> {
+    static WORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WORK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A file name in the backups folder that nothing else is using.
+fn unique_name(what: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{what}_{}_{}_{}.json",
+        now(),
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// A file that is new and its owner's alone, taken away again when this is
+/// dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn write(path: PathBuf, contents: &[u8]) -> Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let scratch = Self(path);
+        options
+            .open(&scratch.0)
+            .and_then(|mut file| file.write_all(contents))
+            .with_context(|| format!("writing {}", scratch.0.display()))?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Open a sealed backup and restore its store, after backing up what is
 /// here. Its settings are not touched: those are applied by the command, on
 /// the machine, when asked.
 pub fn restore_sealed(engine: &Engine, key: &BackupKey, sealed: &[u8]) -> Result<u64> {
-    let plain = contents(key, sealed)?.backup;
+    restore_plain(engine, &contents(key, sealed)?.backup)
+}
 
+/// Restore an opened backup's store, after backing up what is here.
+pub fn restore_plain(engine: &Engine, plain: &[u8]) -> Result<u64> {
+    let _one_at_a_time = working();
     // What is here now, first, where every other backup of this store goes.
-    let before = format!("before_cloud_restore_{}.json", now());
+    let before = unique_name("before_cloud_restore");
     let kept = engine
         .dump_to_file_with_feeds(Some(&before), true)
         .map_err(|e| anyhow!("backing up before the restore: {e}"))?;
@@ -683,11 +869,10 @@ pub fn restore_sealed(engine: &Engine, key: &BackupKey, sealed: &[u8]) -> Result
         bail!("couldn't back up what is here first, so nothing was restored");
     }
 
-    let name = format!("cloud_restore_{}_{}.json", std::process::id(), now());
-    let path = engine.config().backup_dir.join(&name);
-    std::fs::write(&path, &plain).with_context(|| format!("writing {}", path.display()))?;
+    let name = unique_name("cloud_restore");
+    let scratch = Scratch::write(engine.config().backup_dir.join(&name), plain)?;
     let restored = engine.restore_from_file(&name, false);
-    let _ = std::fs::remove_file(&path);
+    drop(scratch);
     let restored = restored.map_err(|e| anyhow!("restoring: {e}"))?;
     if restored["status"] != "restored" {
         bail!(
@@ -722,6 +907,32 @@ pub struct Request {
     /// by OmniMem Cloud.
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// The file is a copy the command put in the data folder for this
+    /// request (`restore-….ombak`), which the service deletes once read.
+    /// Never set for any other file.
+    #[serde(default)]
+    pub staged: bool,
+}
+
+/// Where the command puts a backup for the service to restore: the data
+/// folder, which the service can read whatever its sandbox (a systemd
+/// service has its own `/tmp` and no home folders).
+fn staged_path(data_dir: &Path, id: &str) -> PathBuf {
+    data_dir.join("cloud").join(format!("restore-{id}.ombak"))
+}
+
+/// Whether a request's file is one the command staged, by its name and its
+/// folder: nothing a request names elsewhere is ever deleted.
+fn is_staged(data_dir: &Path, file: &Path) -> bool {
+    file.parent() == Some(data_dir.join("cloud").as_path())
+        && file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.strip_prefix("restore-")
+                    .and_then(|rest| rest.strip_suffix(".ombak"))
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -737,21 +948,49 @@ pub fn request(
     data_dir: &Path,
     action: &str,
     backup: Option<&str>,
-    file: Option<&Path>,
-    mut said: impl FnMut(&str),
+    said: impl FnMut(&str),
 ) -> Result<Outcome> {
+    let request = Request {
+        id: request_id()?,
+        action: action.to_owned(),
+        backup_id: backup.map(backup_id).transpose()?.map(str::to_owned),
+        file: None,
+        staged: false,
+    };
+    send_request(data_dir, &request, said)
+}
+
+/// Ask the running OmniMem to restore this sealed backup, and wait for it.
+/// The bytes are put in the data folder for it first, its owner's alone,
+/// and the copy goes once it has been read, or when nothing reads it.
+pub fn request_restore(data_dir: &Path, sealed: &[u8], said: impl FnMut(&str)) -> Result<Outcome> {
+    let id = request_id()?;
+    let staged = staged_path(data_dir, &id);
+    keep_private(&staged, sealed)?;
+    let request = Request {
+        id,
+        action: "restore".to_owned(),
+        backup_id: None,
+        file: Some(staged.clone()),
+        staged: true,
+    };
+    let outcome = send_request(data_dir, &request, said);
+    // Read and deleted by the service; this is for when it never was.
+    let _ = std::fs::remove_file(&staged);
+    outcome
+}
+
+fn request_id() -> Result<String> {
     let mut random = [0u8; 8];
     SystemRandom::new()
         .fill(&mut random)
         .map_err(|_| anyhow!("could not make a request"))?;
-    let request = Request {
-        id: random.iter().map(|b| format!("{b:02x}")).collect(),
-        action: action.to_owned(),
-        backup_id: backup.map(backup_id).transpose()?.map(str::to_owned),
-        file: file.map(Path::to_path_buf),
-    };
+    Ok(random.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn send_request(data_dir: &Path, request: &Request, mut said: impl FnMut(&str)) -> Result<Outcome> {
     let _ = std::fs::remove_file(result_path(data_dir));
-    keep_private(&request_path(data_dir), &serde_json::to_vec(&request)?)?;
+    keep_private(&request_path(data_dir), &serde_json::to_vec(request)?)?;
 
     // Picked up within a few looks, or nobody is looking.
     let mut waited = Duration::ZERO;
@@ -759,7 +998,8 @@ pub fn request(
         if waited > LOOK_EVERY * 8 {
             let _ = std::fs::remove_file(request_path(data_dir));
             bail!(
-                "nothing picked that up: OmniMem has to be running, and from 7.2 on (with CLOUD_BACKUP not switched off)"
+                "nothing picked that up: OmniMem has to be running, and from 7.2 on (with CLOUD_BACKUP not switched off). \
+                 A backup or restore it is already doing holds the next one until it is done, so if one is under way, try again after it"
             );
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -780,12 +1020,30 @@ pub fn request(
     bail!("OmniMem took it up an hour ago and hasn't said how it went: see its log")
 }
 
-/// Take a request the command left, if there is one.
+/// Take a request the command left, if there is one. One that can't be
+/// read (a file the command made as root, say) is said in the log, which is
+/// all the command's wait can be told.
 fn take_request(data_dir: &Path) -> Option<Request> {
     let path = request_path(data_dir);
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            warn!(
+                "OmniMem Cloud backups: can't read the request in {}: {e}. Run the command as the user OmniMem runs as",
+                path.display()
+            );
+            return None;
+        }
+    };
     let _ = std::fs::remove_file(&path);
-    serde_json::from_str(&text).ok()
+    match serde_json::from_str(&text) {
+        Ok(request) => Some(request),
+        Err(e) => {
+            warn!("OmniMem Cloud backups: a request that isn't one was left: {e}");
+            None
+        }
+    }
 }
 
 fn answer_request(data_dir: &Path, id: &str, done: Result<String>) {
@@ -822,20 +1080,34 @@ fn serve_request(
     data_dir: &Path,
     enrolment: Option<&Enrolment>,
     request: &Request,
+    settings: Option<&SettingsNow>,
 ) -> Result<String> {
+    // A copy the command staged goes once read, whatever happens next.
+    let staged = request
+        .file
+        .as_deref()
+        .filter(|file| request.staged && is_staged(data_dir, file));
+    let read = request.file.as_deref().map(std::fs::read);
+    if let Some(staged) = staged {
+        let _ = std::fs::remove_file(staged);
+    }
     let key = need_key(data_dir)?;
     let after = "What was here before is in the backups folder, as before_cloud_restore_….json.";
     // A file needs no control plane: this is how a machine that was never
     // enrolled takes a backup its owner downloaded.
     if request.action == "restore"
-        && let Some(file) = &request.file
+        && let (Some(file), Some(read)) = (&request.file, read)
     {
-        let sealed = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+        let sealed = read.with_context(|| format!("reading {}", file.display()))?;
         let records = restore_sealed(engine, &key, &sealed)?;
-        return Ok(format!(
-            "Restored {records} records from {}. {after}",
-            file.display()
-        ));
+        return Ok(if staged.is_some() {
+            format!("Restored {records} records. {after}")
+        } else {
+            format!(
+                "Restored {records} records from {}. {after}",
+                file.display()
+            )
+        });
     }
     let enrolment =
         enrolment.ok_or_else(|| anyhow!("this instance isn't enrolled with OmniMem Cloud"))?;
@@ -845,7 +1117,7 @@ fn serve_request(
             if !plan.paid {
                 bail!("backups aren't paid for on this instance: switch them on in the dashboard");
             }
-            let sent = back_up(engine, enrolment, &key, &plan)?;
+            let sent = back_up(engine, enrolment, &key, &plan, settings)?;
             Ok(format!(
                 "Backed up {} records, {} sealed, as {}.",
                 sent.memories,
@@ -867,7 +1139,12 @@ fn serve_request(
 
 /// Ask the control plane once, and do what is due: a backup, or a restore
 /// the dashboard asked for. Says how long to wait before asking again.
-fn turn(engine: &Engine, data_dir: &Path, enrolment: &Enrolment) -> Result<(String, Duration)> {
+fn turn(
+    engine: &Engine,
+    data_dir: &Path,
+    enrolment: &Enrolment,
+    settings: Option<&SettingsNow>,
+) -> Result<(String, Duration)> {
     let key = key(data_dir)?;
     let plan = ask(enrolment, key.as_ref())?;
     let Some(key) = key else {
@@ -904,7 +1181,7 @@ fn turn(engine: &Engine, data_dir: &Path, enrolment: &Enrolment) -> Result<(Stri
         };
     }
     if plan.paid && plan.due {
-        let sent = back_up(engine, enrolment, &key, &plan)?;
+        let sent = back_up(engine, enrolment, &key, &plan, settings)?;
         return Ok((
             format!(
                 "backed up {} records to OmniMem Cloud, {} sealed",
@@ -922,11 +1199,16 @@ fn turn(engine: &Engine, data_dir: &Path, enrolment: &Enrolment) -> Result<(Stri
 pub struct ForPanel {
     engine: Arc<Engine>,
     data_dir: PathBuf,
+    settings: Option<SettingsNow>,
 }
 
 impl ForPanel {
-    pub fn new(engine: Arc<Engine>, data_dir: PathBuf) -> Self {
-        Self { engine, data_dir }
+    pub fn new(engine: Arc<Engine>, data_dir: PathBuf, settings: Option<SettingsNow>) -> Self {
+        Self {
+            engine,
+            data_dir,
+            settings,
+        }
     }
 
     fn enrolled(&self) -> Result<Enrolment, String> {
@@ -989,7 +1271,13 @@ impl omnimem_settings::CloudBackups for ForPanel {
                     .to_owned(),
             );
         }
-        let sent = words(back_up(&self.engine, &enrolment, &key, &plan))?;
+        let sent = words(back_up(
+            &self.engine,
+            &enrolment,
+            &key,
+            &plan,
+            self.settings.as_ref(),
+        ))?;
         Ok(format!(
             "Backed up {} records to OmniMem Cloud, {} sealed.",
             sent.memories,
@@ -1000,15 +1288,21 @@ impl omnimem_settings::CloudBackups for ForPanel {
     fn restore(&self, id: &str) -> Result<omnimem_settings::CloudRestored, String> {
         let enrolment = self.enrolled()?;
         let key = self.key()?;
-        let (stored, sealed) = words(fetch(&enrolment, id))?;
+        // Checked before anything is fetched.
+        let stored = words(find(&enrolment, id))?;
         if stored.key_id != key.id() {
             return Err("That backup was sealed with another recovery code.".to_owned());
         }
-        // Opened for its settings first, so nothing is restored from a
-        // backup that doesn't open.
-        let settings = words(contents(&key, &sealed))?.settings;
-        let records = words(restore_sealed(&self.engine, &key, &sealed))?;
-        Ok(omnimem_settings::CloudRestored { records, settings })
+        let sealed = words(fetch_parts(&enrolment, &stored))?;
+        // Opened once, for its settings and its store, so nothing is
+        // restored from a backup that doesn't open.
+        let opened = words(contents(&key, &sealed))?;
+        drop(sealed);
+        let records = words(restore_plain(&self.engine, &opened.backup))?;
+        Ok(omnimem_settings::CloudRestored {
+            records,
+            settings: opened.settings,
+        })
     }
 
     fn download(&self, id: &str) -> Result<Vec<u8>, String> {
@@ -1022,7 +1316,7 @@ impl omnimem_settings::CloudBackups for ForPanel {
 
 /// Keep backups going for as long as the services run. Costs a look for a
 /// file every few seconds, and sends nothing until the instance is enrolled.
-pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
+pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool, settings: Option<SettingsNow>) {
     let data_dir = crate::data_dir(db);
     if !crate::update::wait(stop, SETTLE) {
         return;
@@ -1032,7 +1326,13 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
     loop {
         let enrolled = enrolment(&data_dir).ok().flatten();
         if let Some(request) = take_request(&data_dir) {
-            let done = serve_request(engine, &data_dir, enrolled.as_ref(), &request);
+            let done = serve_request(
+                engine,
+                &data_dir,
+                enrolled.as_ref(),
+                &request,
+                settings.as_ref(),
+            );
             if let Err(problem) = &done {
                 warn!("OmniMem Cloud backups: {problem:#}");
             }
@@ -1041,7 +1341,7 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
         if ask_in.is_zero() {
             ask_in = match &enrolled {
                 None => Duration::from_secs(60),
-                Some(enrolment) => match turn(engine, &data_dir, enrolment) {
+                Some(enrolment) => match turn(engine, &data_dir, enrolment, settings.as_ref()) {
                     Ok((note, again)) => {
                         if !note.is_empty() && note != last_problem {
                             info!("OmniMem Cloud backups: {note}");
@@ -1285,6 +1585,7 @@ mod tests {
             action: "backup".into(),
             backup_id: None,
             file: None,
+            staged: false,
         };
         keep_private(&request_path(&dir), &serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(take_request(&dir), Some(request));
@@ -1301,6 +1602,270 @@ mod tests {
             }
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct NoModel;
+
+    impl omnimem_core::TextEmbedder for NoModel {
+        fn dimension(&self) -> usize {
+            omnimem_core::VECTOR_DIM
+        }
+        fn embed_texts(
+            &self,
+            texts: &[&str],
+        ) -> Result<Vec<Vec<f32>>, omnimem_core::EmbeddingError> {
+            Ok(texts
+                .iter()
+                .map(|_| vec![0.0; omnimem_core::VECTOR_DIM])
+                .collect())
+        }
+    }
+
+    fn engine(backups: &Path) -> Engine {
+        Engine::new(
+            Arc::new(omnimem_store::Store::open_in_memory().unwrap()),
+            Arc::new(NoModel),
+            omnimem_engine::EngineConfig::from_env(backups.to_path_buf()),
+        )
+    }
+
+    #[test]
+    fn the_machines_own_paths_and_names_stay_on_the_machine() {
+        for name in [
+            "HF_HOME",
+            "HF_HUB_CACHE",
+            "FEEDS_CONFIG_PATH",
+            "MCP_ACME_DOMAIN",
+            "MCP_ACME_ROOT",
+            "ADMIN_TRUSTED_PROXIES",
+            "WIREGUARD_PORT",
+            "DAYDREAM_CORRECTION_LEXICON",
+            "SKILL_EXPORT_DIR",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "VIBE_HOME",
+            "HERMES_HOME",
+            "OPENCODE_DB",
+            "VSCODE_APPDATA",
+            "VSCODE_PORTABLE",
+            "OD_DATA_DIR",
+            "VIBE_SESSION_LOGGING__SAVE_DIR",
+        ] {
+            assert!(!travels(name), "{name}");
+        }
+        // A model named on Hugging Face goes; one in a folder here doesn't.
+        assert!(value_travels(
+            "EMBEDDING_MODEL",
+            "sentence-transformers/all-MiniLM-L6-v2"
+        ));
+        for here in [
+            "/opt/models/minilm",
+            "./models/minilm",
+            "~/models",
+            "C:\\models",
+        ] {
+            assert!(!value_travels("EMBEDDING_MODEL", here), "{here}");
+        }
+        assert!(!value_travels("ANTHROPIC_MODEL", "  "));
+    }
+
+    #[test]
+    fn a_backup_takes_the_settings_as_they_are_when_it_is_made() {
+        let _env = crate::TestEnv::set(&[
+            ("MCP_AUTH_TOKEN", Some("from-the-environment".as_ref())),
+            ("NOT_AN_OMNIMEM_SETTING", Some("left-out".as_ref())),
+            ("HF_HOME", Some("/var/lib/omnimem/huggingface".as_ref())),
+        ]);
+        let now: SettingsNow = Arc::new(|| {
+            Some(
+                [
+                    ("MCP_AUTH_TOKEN", "from-the-file"),
+                    ("ANTHROPIC_API_KEY", "saved-since-the-start"),
+                    ("HF_HOME", "/var/lib/omnimem/huggingface"),
+                ]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            )
+        });
+        let kept = settings_to_keep(Some(&now));
+        // What was saved since the start is in, the environment wins where
+        // it sets OmniMem's own settings, and nothing else of it comes along.
+        assert_eq!(
+            kept.get("ANTHROPIC_API_KEY").map(String::as_str),
+            Some("saved-since-the-start")
+        );
+        assert_eq!(
+            kept.get("MCP_AUTH_TOKEN").map(String::as_str),
+            Some("from-the-environment")
+        );
+        assert!(!kept.contains_key("NOT_AN_OMNIMEM_SETTING"));
+        assert!(!kept.contains_key("HF_HOME"));
+    }
+
+    #[test]
+    fn a_staged_copy_goes_once_read_and_nothing_else_a_request_names_does() {
+        let dir = scratch("staged");
+        let engine = engine(&dir.join("backups"));
+        let staged = staged_path(&dir, "0a1b2c3d");
+        keep_private(&staged, b"sealed bytes").unwrap();
+        assert!(is_staged(&dir, &staged));
+        let theirs = dir.join("mine.ombak");
+        std::fs::write(&theirs, b"sealed bytes").unwrap();
+        // Neither a file elsewhere nor one named like a staged copy outside
+        // the folder counts.
+        assert!(!is_staged(&dir, &theirs));
+        assert!(!is_staged(&dir, &dir.join("restore-0a1b.ombak")));
+        assert!(!is_staged(
+            &dir,
+            &dir.join("cloud").join("restore-../x.ombak")
+        ));
+
+        let ask = |file: &Path, staged: bool| Request {
+            id: "abc".into(),
+            action: "restore".into(),
+            backup_id: None,
+            file: Some(file.to_path_buf()),
+            staged,
+        };
+        // No key here, so both fail; the staged copy goes all the same.
+        assert!(serve_request(&engine, &dir, None, &ask(&staged, true), None).is_err());
+        assert!(!staged.exists());
+        // A file the request says is staged but isn't one is left alone.
+        assert!(serve_request(&engine, &dir, None, &ask(&theirs, true), None).is_err());
+        assert!(theirs.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restores_happen_one_at_a_time_and_never_share_a_file() {
+        let dir = scratch("together");
+        let engine = Arc::new(engine(&dir.join("backups")));
+        let store = br#"{"data":{},"feeds":[]}"#;
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let engine = engine.clone();
+                std::thread::spawn(move || restore_plain(&engine, store))
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap().unwrap();
+        }
+        // Four restores in the same second: four backups of what was here,
+        // and no restore file left behind.
+        let names: Vec<String> = std::fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.starts_with("before_cloud_restore_"))
+                .count(),
+            4,
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.starts_with("cloud_restore_")),
+            "{names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A control plane that lists one backup as `listed` says and answers
+    /// every part with `part`, noting the path of each request it is sent.
+    fn plane(
+        listed: serde_json::Value,
+        part: Vec<u8>,
+    ) -> (Enrolment, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let noted = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(request)) = lines.next() else {
+                    continue;
+                };
+                for line in lines.by_ref() {
+                    if line.map_or(true, |l| l.is_empty()) {
+                        break;
+                    }
+                }
+                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                noted.lock().unwrap().push(path.clone());
+                let body = if path.contains("/parts/") {
+                    part.clone()
+                } else {
+                    serde_json::to_vec(&serde_json::json!({ "backups": [listed.clone()] })).unwrap()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        let signer = aws_lc_rs::signature::Ed25519KeyPair::generate().unwrap();
+        let enrolment: Enrolment = serde_json::from_value(serde_json::json!({
+            "url": url,
+            "instance_id": "inst_test",
+            "enrolled_at": 1,
+            "key": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(signer.to_pkcs8().unwrap().as_ref()),
+        }))
+        .unwrap();
+        (enrolment, seen)
+    }
+
+    fn listed(size: u64, parts: u32, key_id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": "bkp_0a1b2c3d4e5f6g7h8j9k0m1n",
+            "instance_id": "inst_test",
+            "created_at": 1,
+            "expires_at": 2,
+            "size": size,
+            "parts": parts,
+            "key_id": key_id,
+        })
+    }
+
+    const ID: &str = "bkp_0a1b2c3d4e5f6g7h8j9k0m1n";
+
+    #[test]
+    fn a_backup_sealed_with_another_key_is_refused_before_a_byte_of_it_is_fetched() {
+        let key = key_of(9);
+        let (enrolment, seen) = plane(listed(10, 1, "someone-elses"), vec![0; 10]);
+        let problem = fetch_for_key(&enrolment, ID, &key).unwrap_err().to_string();
+        assert!(problem.contains("another recovery code"), "{problem}");
+        assert!(!seen.lock().unwrap().iter().any(|p| p.contains("/parts/")));
+        // The key that sealed it fetches it.
+        let (enrolment, _) = plane(listed(10, 1, &key.id()), vec![1; 10]);
+        assert_eq!(fetch_for_key(&enrolment, ID, &key).unwrap().1, vec![1; 10]);
+    }
+
+    #[test]
+    fn a_listing_or_a_part_that_cant_be_right_is_refused() {
+        let refused = |size: u64, parts: u32, part: Vec<u8>, why: &str| {
+            let (enrolment, seen) = plane(listed(size, parts, "k"), part);
+            let problem = fetch(&enrolment, ID).unwrap_err().to_string();
+            assert!(problem.contains(why), "{why:?} not in {problem:?}");
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|p| p.contains("/parts/"))
+                .count()
+        };
+        // Said before anything is fetched or kept.
+        assert_eq!(refused(10, 0, vec![], "parts"), 0);
+        assert_eq!(refused(10, 5000, vec![], "parts"), 0);
+        assert_eq!(refused(u64::MAX, 1, vec![], "more than a backup can be"), 0);
+        // A part longer than the whole, or a whole that comes up short.
+        refused(10, 1, vec![0; 64], "longer than the backup");
+        refused(10, 1, vec![0; 4], "6 bytes short");
     }
 
     #[test]

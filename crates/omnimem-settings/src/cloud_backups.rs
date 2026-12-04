@@ -199,27 +199,41 @@ pub(crate) async fn now(State(state): State<PanelState>) -> Response {
     }
 }
 
+/// What putting a backup's settings back did. Counts and names, never a
+/// value.
+pub(crate) struct PutBack {
+    pub changed: usize,
+    /// Secrets left out: this panel has nowhere to keep them, and they are
+    /// never written into the settings file in their place.
+    pub skipped: Vec<String>,
+}
+
 /// Put a backup's settings back: a secret where this panel keeps secrets,
-/// the rest in the settings file. Says how many changed, never a value.
-fn put_back(state: &PanelState, settings: &BTreeMap<String, String>) -> Result<usize, String> {
+/// the rest in the settings file.
+fn put_back(state: &PanelState, settings: &BTreeMap<String, String>) -> Result<PutBack, String> {
     let path = state
         .settings_path()
         .ok_or("This OmniMem has no settings file to put the backup's settings in.")?;
     let secrets = state.secret_store();
     let secret_names = secret_settings();
-    let mut changed = 0;
+    let mut done = PutBack {
+        changed: 0,
+        skipped: Vec::new(),
+    };
     for (name, value) in settings {
+        let secret = secret_names.contains(&name.as_str());
         match &secrets {
-            Some(store) if secret_names.contains(&name.as_str()) => {
+            Some(store) if secret => {
                 if store.get(name)?.as_deref() != Some(value.as_str()) {
                     store.set(name, value)?;
-                    changed += 1;
+                    done.changed += 1;
                 }
             }
-            _ => changed += usize::from(set_file_setting(&path, name, value)?),
+            None if secret => done.skipped.push(name.clone()),
+            _ => done.changed += usize::from(set_file_setting(&path, name, value)?),
         }
     }
-    Ok(changed)
+    Ok(done)
 }
 
 /// POST `/backups/cloud/{id}/restore`: memories and the reading list, and
@@ -242,11 +256,28 @@ pub(crate) async fn restore(
             restored.records
         );
         if with_settings {
-            let changed = put_back(&restoring, &restored.settings)?;
-            said.push_str(&format!(
-                " {changed} of the backup's {} settings were changed, and take effect when OmniMem is next started.",
-                restored.settings.len()
-            ));
+            // The records are in by now: a failure here is said beside them,
+            // never instead of them.
+            match put_back(&restoring, &restored.settings) {
+                Ok(done) => {
+                    said.push_str(&format!(
+                        " {} of the backup's {} settings were changed, and take effect when OmniMem is next started.",
+                        done.changed,
+                        restored.settings.len()
+                    ));
+                    if !done.skipped.is_empty() {
+                        said.push_str(&format!(
+                            " Not put back, since this OmniMem has nowhere safe to keep secrets: {}. Set them again on the Configuration page.",
+                            done.skipped.join(", ")
+                        ));
+                    }
+                }
+                Err(problem) => {
+                    return Err(format!(
+                        "{said} Putting the backup's settings back failed part of the way, so check them on the Configuration page: {problem}"
+                    ));
+                }
+            }
         }
         Ok::<_, String>(said)
     })

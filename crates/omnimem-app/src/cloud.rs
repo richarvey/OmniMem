@@ -193,21 +193,62 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Over IPv4 only: the control plane points this instance's name at the
-/// address a signed report came from, and that record is an A record.
-fn client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .timeout(Duration::from_secs(20))
+/// Which connection a request goes over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Via {
+    /// A small request to the control plane: 20 seconds in all.
+    Control,
+    /// A report, over IPv4: the control plane points this instance's name
+    /// at the address a signed report came from, and that record is an A
+    /// record. (An IPv6 control plane, such as one at `[::1]` while it is
+    /// worked on, is reached as it is.)
+    Report,
+    /// A part of a backup, up to 64 MiB: ten seconds to connect, and five
+    /// minutes to send or fetch it, which an ordinary uplink needs.
+    Transfer,
+}
+
+fn client(via: Via, url: &str) -> Result<reqwest::blocking::Client> {
+    let mut builder = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("omnimem/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("omnimem/", env!("CARGO_PKG_VERSION")));
+    builder = match via {
+        Via::Transfer => builder
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_mins(5)),
+        Via::Control | Via::Report => builder.timeout(Duration::from_secs(20)),
+    };
+    if via == Via::Report && !names_an_ipv6_host(url) {
+        builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    }
+    builder
         .build()
         .context("setting up the connection to OmniMem Cloud")
 }
 
-/// A response's body as JSON, if it is JSON.
+/// Whether a URL's host is an IPv6 address, written in brackets.
+fn names_an_ipv6_host(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(_, rest)| rest.starts_with('['))
+}
+
+/// The most of a control plane's answer that is read: its answers are small
+/// JSON, and one that isn't is not read into memory whole.
+const ANSWER_LIMIT: u64 = 1 << 20;
+
+fn body_text(response: reqwest::blocking::Response) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    response
+        .take(ANSWER_LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= ANSWER_LIMIT).then_some(text)
+}
+
+/// A response's body as JSON, if it is JSON (and no more than a megabyte).
 pub(crate) fn answer(response: reqwest::blocking::Response) -> Option<serde_json::Value> {
-    serde_json::from_str(&response.text().ok()?).ok()
+    serde_json::from_str(&body_text(response)?).ok()
 }
 
 /// What the control plane said went wrong, in its own words when it gave any.
@@ -342,7 +383,9 @@ fn enrol_as(
         .to_pkcs8()
         .map_err(|_| anyhow!("could not make a key"))?;
     let body = enrol_request(code, pair.public_key().as_ref(), label, aws.as_ref());
-    let response = client()?
+    // Over IPv4, as a report is: the instance's name points at where this
+    // came from.
+    let response = client(Via::Report, &url)?
         .post(format!("{url}/v1/enrol"))
         .header("content-type", "application/json")
         .body(serde_json::to_vec(&body)?)
@@ -403,8 +446,14 @@ fn signed(
 /// The time of the last signed request this process sent. Requests go one
 /// at a time and each with a later time than the last, since the control
 /// plane takes them only in order: the reporter, the tunnel and backups
-/// would otherwise overtake each other and be refused.
+/// would otherwise overtake each other and be refused. It is held while a
+/// request is answered, a backup's part included, so what polls on a timer
+/// uses [`try_send_signed`] and waits for its next turn instead.
 static LAST_SIGNED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// What the control plane says of a request whose time isn't after the
+/// last one it took from this instance (`signedOver` in omnimem-cloud).
+const SEEN_ALREADY: &str = "that request has been seen already";
 
 pub(crate) fn send_signed(
     enrolment: &Enrolment,
@@ -412,16 +461,59 @@ pub(crate) fn send_signed(
     path: &str,
     body: Vec<u8>,
 ) -> Result<reqwest::blocking::Response> {
-    let client = client()?;
+    send_signed_via(Via::Control, enrolment, method, path, body)
+}
+
+pub(crate) fn send_signed_via(
+    via: Via,
+    enrolment: &Enrolment,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::blocking::Response> {
     let mut last = LAST_SIGNED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    send_holding(&mut last, via, enrolment, method, path, body)
+}
+
+/// [`send_signed`], unless another request is being answered: then `None`
+/// at once, for something on a timer to try at its next turn, rather than
+/// wait behind a backup's upload.
+pub(crate) fn try_send_signed(
+    via: Via,
+    enrolment: &Enrolment,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<Option<reqwest::blocking::Response>> {
+    let mut last = match LAST_SIGNED.try_lock() {
+        Ok(last) => last,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+    };
+    send_holding(&mut last, via, enrolment, method, path, body).map(Some)
+}
+
+fn send_holding(
+    last: &mut u64,
+    via: Via,
+    enrolment: &Enrolment,
+    method: reqwest::Method,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::blocking::Response> {
+    let client = client(via, &enrolment.url)?;
+    // Shared, not copied, each time it is sent: a part can be 64 MiB.
+    let body = bytes::Bytes::from(body);
     // The control plane wants each request newer than the last, to the
     // second. Another process of this instance (a command run beside the
     // service, which has just sent several) may already be a few seconds
-    // ahead of this one's clock, so a request that is refused is sent again
-    // a little further on each time: 1, 2, 4, 8 and 16 seconds, which stays
-    // well inside the five minutes a clock may be out by.
+    // ahead of this one's clock, so a request refused as seen already is
+    // sent again a little further on each time: 1, 2, 4, 8 and 16 seconds,
+    // which stays well inside the five minutes a clock may be out by. Any
+    // other refusal (a key it no longer takes, a clock that is out) is
+    // answered at once: sending it again changes nothing.
     const TRIES: u32 = 6;
     for attempt in 0..TRIES {
         let ahead = if attempt == 0 { 0 } else { 1 << (attempt - 1) };
@@ -436,11 +528,22 @@ pub(crate) fn send_signed(
         let response = request
             .send()
             .with_context(|| format!("could not reach {}", enrolment.url))?;
-        if response.status() != reqwest::StatusCode::UNAUTHORIZED || attempt + 1 == TRIES {
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
+        let said = body_text(response)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|body| body["error"].as_str().map(str::to_owned));
+        match said {
+            Some(said) if said == SEEN_ALREADY && attempt + 1 < TRIES => {}
+            Some(said) => bail!("OmniMem Cloud said: {said}"),
+            None => bail!(
+                "OmniMem Cloud answered {}",
+                reqwest::StatusCode::UNAUTHORIZED
+            ),
+        }
     }
-    unreachable!("the loop returns on its last pass")
+    unreachable!("the loop returns or fails on its last pass")
 }
 
 /// Leave: the control plane forgets this instance's report and stops taking
@@ -543,21 +646,43 @@ pub fn report_preview(db: &Path) -> Result<Report> {
 
 /// Send one report. Answers with how long the control plane asks to wait
 /// before the next.
-pub fn send_report(enrolment: &Enrolment, report: &Report) -> Result<Duration> {
+/// Or `None` when another request is being answered (a backup going up,
+/// say): then the report waits for its next turn rather than behind it.
+pub fn send_report(enrolment: &Enrolment, report: &Report) -> Result<Option<Duration>> {
     let path = format!("/v1/instances/{}/report", enrolment.instance_id);
-    let response = send_signed(
+    let body = serde_json::to_vec(report)?;
+    let sent = try_send_signed(
+        Via::Report,
         enrolment,
         reqwest::Method::POST,
         &path,
-        serde_json::to_vec(report)?,
-    )?;
+        body.clone(),
+    );
+    // A machine with no IPv4 route reports as it can, without the A record.
+    let response = match sent {
+        Err(problem) if unreachable_over_ipv4(&problem) => {
+            try_send_signed(Via::Control, enrolment, reqwest::Method::POST, &path, body)?
+        }
+        sent => sent?,
+    };
+    let Some(response) = response else {
+        return Ok(None);
+    };
     if !response.status().is_success() {
         return Err(refusal(response));
     }
     let every = answer(response)
         .and_then(|said| said["report_every_seconds"].as_u64())
         .unwrap_or(3600);
-    Ok(Duration::from_secs(every.clamp(SOONEST, LATEST)))
+    Ok(Some(Duration::from_secs(every.clamp(SOONEST, LATEST))))
+}
+
+/// Whether sending over IPv4 failed for want of an IPv4 route.
+fn unreachable_over_ipv4(problem: &anyhow::Error) -> bool {
+    problem
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
+        .any(reqwest::Error::is_connect)
 }
 
 /// Report for as long as the services run. An instance that isn't enrolled
@@ -577,7 +702,9 @@ pub fn run_reports(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
                 let sent = report(engine.store(), &engine.config().backup_dir, db, started_at)
                     .and_then(|r| send_report(&enrolment, &r));
                 match sent {
-                    Ok(every) => {
+                    // Another request is going (a backup, say): next turn.
+                    Ok(None) => Duration::from_secs(SOONEST),
+                    Ok(Some(every)) => {
                         if !said_why {
                             info!(instance = %enrolment.instance_id, "reporting to OmniMem Cloud");
                         }
@@ -638,6 +765,83 @@ mod tests {
             key: URL_SAFE_NO_PAD.encode(pair.to_pkcs8().unwrap().as_ref()),
             offers_key: None,
         }
+    }
+
+    /// A control plane that refuses every request with this 401, counting
+    /// how many it was sent.
+    fn refusing(error: &'static str) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = count.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                for line in BufReader::new(stream.try_clone().unwrap()).lines() {
+                    if line.map_or(true, |l| l.is_empty()) {
+                        break;
+                    }
+                }
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = serde_json::json!({ "error": error }).to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (url, count)
+    }
+
+    #[test]
+    fn only_a_request_refused_as_seen_already_is_sent_again() {
+        use std::sync::atomic::Ordering;
+        // A key it no longer takes: said at once, sent once.
+        let (url, count) = refusing("not signed by this instance");
+        let enrolment = Enrolment { url, ..enrolled() };
+        let problem = send_signed(&enrolment, reqwest::Method::POST, "/v1/x", b"{}".to_vec())
+            .unwrap_err()
+            .to_string();
+        assert!(problem.contains("not signed by this instance"), "{problem}");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // Seen already: tried again, further on each time, then given up.
+        let (url, count) = refusing(SEEN_ALREADY);
+        let enrolment = Enrolment { url, ..enrolled() };
+        let problem = send_signed(&enrolment, reqwest::Method::POST, "/v1/x", b"{}".to_vec())
+            .unwrap_err()
+            .to_string();
+        assert!(problem.contains("seen already"), "{problem}");
+        assert_eq!(count.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn a_poll_waits_its_turn_rather_than_behind_a_long_request() {
+        let (url, count) = refusing("not signed by this instance");
+        let enrolment = Enrolment { url, ..enrolled() };
+        let held = LAST_SIGNED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let polled = try_send_signed(
+            Via::Control,
+            &enrolment,
+            reqwest::Method::POST,
+            "/v1/x",
+            Vec::new(),
+        );
+        drop(held);
+        assert!(matches!(polled, Ok(None)), "skipped, not sent");
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_report_goes_over_ipv4_unless_the_control_plane_is_an_ipv6_address() {
+        assert!(names_an_ipv6_host("http://[::1]:8787"));
+        assert!(!names_an_ipv6_host("https://api.omnimem.cloud"));
+        assert!(!names_an_ipv6_host("http://127.0.0.1:8787"));
+        assert!(client(Via::Report, "http://[::1]:8787").is_ok());
+        assert!(client(Via::Transfer, "https://api.omnimem.cloud").is_ok());
     }
 
     #[test]

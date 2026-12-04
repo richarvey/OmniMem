@@ -852,6 +852,16 @@ fn settings() -> impl Iterator<Item = &'static Setting> {
     GROUPS.iter().flat_map(|(_, group)| group.iter())
 }
 
+/// Every setting the Configuration page knows, by name.
+pub fn setting_names() -> Vec<&'static str> {
+    settings().map(|s| s.name).collect()
+}
+
+/// A settings file's values, as `omnimem_core::env` reads them.
+pub(crate) fn read_settings_file(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    read_file(path)
+}
+
 /// The settings a [`SecretStore`] keeps, never shown once saved.
 pub fn secret_settings() -> Vec<&'static str> {
     settings()

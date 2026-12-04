@@ -87,7 +87,9 @@ pub use access::{
     mint_sign_in_code, sign_in_url,
 };
 pub use cloud_backups::{CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored};
-pub use configuration::{SecretStore, SettingsFileSecrets, secret_settings, set_file_setting};
+pub use configuration::{
+    SecretStore, SettingsFileSecrets, secret_settings, set_file_setting, setting_names,
+};
 
 /// Where the panel is served on the HTTP server, `$baseURL/admin`. Routes
 /// and the redirects handlers build are panel paths ("/memories"); links in
@@ -479,6 +481,22 @@ impl Panel {
         if let Ok(mut slot) = self.state.0.secret_store.write() {
             *slot = Some(store);
         }
+    }
+
+    /// The settings as they are now: the settings file read again, and the
+    /// secret store's values, so what was saved since the start counts.
+    /// `None` without a settings file, or when it can't be read.
+    pub fn settings_now(&self) -> Option<std::collections::BTreeMap<String, String>> {
+        let path = self.state.settings_path()?;
+        let mut values = configuration::read_settings_file(&path).ok()?;
+        if let Some(secrets) = self.state.secret_store() {
+            for name in secret_settings() {
+                if let Ok(Some(value)) = secrets.get(name) {
+                    values.insert(name.to_owned(), value);
+                }
+            }
+        }
+        Some(values)
     }
 
     /// A note shown at the top of every page until the app goes, such as
