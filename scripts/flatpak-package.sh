@@ -29,8 +29,7 @@ case "$(uname -m)" in
         ;;
 esac
 bundle="omnimem-desktop-$version-linux-$arch.flatpak"
-gnome="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$repo/packaging/flatpak/com.squarecows.OmniMem.yml")"
-# flathub/shared-modules, 2026-10-16.
+gnome="$(sed -n "s/^runtime-version: '\(.*\)'$/\1/p" "$repo/packaging/flatpak/com.squarecows.OmniMem.yml")"# flathub/shared-modules, 2026-10-16.
 shared_modules=a58e654b9113feffaee113cc7167ebbbdb406bee
 
 mkdir -p "$cache/home" "$cache/flatpak-cargo" "$dist"
@@ -83,6 +82,7 @@ docker run --rm --privileged \
         # the plain objects, so they are fetched plainly here and
         # flatpak-builder then finds them installed. Twice, a minute apart,
         # in case Flathub is only busy.
+        # (Rust is not from Flathub: the manifest installs it with rustup.)
         for try in 1 2; do
             if flatpak --user install -y --noninteractive --or-update --no-static-deltas flathub \
                 "org.gnome.Platform//$GNOME" "org.gnome.Sdk//$GNOME"; then

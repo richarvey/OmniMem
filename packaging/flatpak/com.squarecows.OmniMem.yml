@@ -9,8 +9,6 @@ app-id: com.squarecows.OmniMem
 runtime: org.gnome.Platform
 runtime-version: '51'
 sdk: org.gnome.Sdk
-sdk-extensions:
-  - org.freedesktop.Sdk.Extension.rust-stable
 command: omnimem
 finish-args:
   - --share=ipc
@@ -76,15 +74,31 @@ modules:
   - name: omnimem
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin
+      append-path: /cache/flatpak-cargo/home/bin
       build-args:
         - --share=network
         - --filesystem=/cache/flatpak-cargo
       env:
         CARGO_HOME: /cache/flatpak-cargo/home
+        RUSTUP_HOME: /cache/flatpak-cargo/rustup
         CARGO_TARGET_DIR: /cache/flatpak-cargo/target
         XDG_CACHE_HOME: /cache/flatpak-cargo/xdg
     build-commands:
+      # Rust from rustup, at the version every other build uses (the one in
+      # ci/desktop/Dockerfile), kept in the cargo cache so only the first
+      # build downloads it. Not Flathub's Rust SDK extension: on 4 December
+      # 2026 its arm64 build was missing a file on Flathub, which failed
+      # every arm64 build.
+      - |
+        toolchain="$(sed -n 's/^FROM rust:\([0-9.]*\)-.*$/\1/p' ci/desktop/Dockerfile)"
+        if ! rustup run "$toolchain" rustc --version >/dev/null 2>&1; then
+          url="https://static.rust-lang.org/rustup/dist/$(uname -m)-unknown-linux-gnu/rustup-init"
+          curl -fsSL --retry 3 -o /tmp/rustup-init "$url"
+          echo "$(curl -fsSL --retry 3 "$url.sha256" | cut -d ' ' -f 1)  /tmp/rustup-init" | sha256sum -c -
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$toolchain"
+        fi
+        rustup default "$toolchain"
       - cargo build --release --locked -p omnimem --features desktop
       - cargo build --release --locked -p omnimem-desktop --example app-icon
       - install -Dm755 "$CARGO_TARGET_DIR/release/omnimem" /app/bin/omnimem
