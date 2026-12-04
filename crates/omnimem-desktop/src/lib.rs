@@ -324,8 +324,7 @@ fn is_openable(url: &str) -> bool {
 }
 
 fn oauth_enabled() -> bool {
-    omnimem_core::env::var("OAUTH_ENABLED")
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+    omnimem_core::flag::OAUTH_ENABLED.get()
 }
 
 impl App {

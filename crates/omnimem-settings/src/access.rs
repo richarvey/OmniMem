@@ -130,10 +130,6 @@ fn number(name: &str, default: u64, min: u64, max: u64) -> u64 {
     }
 }
 
-fn flag(name: &str) -> Option<bool> {
-    setting(name).map(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
-}
-
 impl AccessConfig {
     pub fn from_env() -> Self {
         let defaults = Self::default();
@@ -144,7 +140,7 @@ impl AccessConfig {
             // governs both.
             max_attempts: omnimem_core::env::login_max_attempts(),
             window_seconds: omnimem_core::env::login_window_seconds(),
-            allow_http: flag("ADMIN_ALLOW_HTTP").unwrap_or(defaults.allow_http),
+            allow_http: omnimem_core::flag::ADMIN_ALLOW_HTTP.get(),
             trusted_proxies: omnimem_core::env::var("ADMIN_TRUSTED_PROXIES")
                 .map_or(defaults.trusted_proxies, |raw| proxy_addresses(&raw)),
             tls: omnimem_core::env::serves_tls(),
@@ -178,7 +174,7 @@ fn proxy_addresses(raw: &str) -> Vec<IpAddr> {
 /// to false, as OmniMem Cloud sets it, where the public surface is MCP and
 /// OAuth alone.
 pub fn admin_panel_enabled() -> bool {
-    flag("ADMIN_PANEL").unwrap_or(true)
+    omnimem_core::flag::ADMIN_PANEL.get()
 }
 
 fn now() -> f64 {

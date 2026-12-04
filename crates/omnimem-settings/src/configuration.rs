@@ -1263,6 +1263,25 @@ mod tests {
         }
     }
 
+    /// Every yes-or-no setting the page lists is one the code reads through
+    /// `omnimem_core::flag`, and the default the page shows is the one the
+    /// code applies.
+    #[test]
+    fn the_page_shows_each_flags_real_default() {
+        let flags: Vec<&Setting> = settings().filter(|s| s.kind == Kind::Flag).collect();
+        assert!(!flags.is_empty());
+        for s in flags {
+            let flag = omnimem_core::flag::named(s.name)
+                .unwrap_or_else(|| panic!("{} is not in omnimem_core::flag", s.name));
+            let shown = match s.default {
+                "true" | "on" => true,
+                "false" | "off" => false,
+                other => panic!("{} shows {other:?} as its default", s.name),
+            };
+            assert_eq!(shown, flag.default, "{}", s.name);
+        }
+    }
+
     #[test]
     fn values_are_checked_by_kind() {
         let find = |name: &str| settings().find(|s| s.name == name).unwrap();

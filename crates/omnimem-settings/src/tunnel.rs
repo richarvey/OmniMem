@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use axum::extract::{Form, Query, State};
 use axum::response::Response;
+use omnimem_core::flag::OAUTH_ENABLED;
 use omnimem_wireguard::{DEFAULT_INTERFACE, Parsed};
 use serde_json::{Value, json};
 
@@ -95,8 +96,9 @@ fn at_next_start(state: &PanelState, name: &str) -> Option<String> {
 /// not, what to say. OAuth counts only when it is complete: switched on
 /// without its user, password or base URL, OmniMem refuses to start.
 fn authenticated(state: &PanelState) -> Result<(), String> {
-    let oauth = at_next_start(state, "OAUTH_ENABLED")
-        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    // Read untrimmed, as this page always has; the server trims.
+    let oauth =
+        at_next_start(state, OAUTH_ENABLED.name).is_some_and(|v| OAUTH_ENABLED.words.reads_on(&v));
     if oauth {
         let missing: Vec<&str> = ["OAUTH_ADMIN_USER", "OAUTH_ADMIN_PASSWORD", "OAUTH_BASE_URL"]
             .into_iter()

@@ -18,8 +18,7 @@ pub const LATEST_RELEASE_KEY: &str = "meta:latest_release";
 /// `UPDATE_CHECK`: on unless set to `false`, `0` or `no`. Off stops every
 /// update check, the panel's marker and the briefing's line included.
 pub fn update_check_enabled() -> bool {
-    omnimem_core::env::var("UPDATE_CHECK")
-        .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+    omnimem_core::flag::UPDATE_CHECK.get()
 }
 
 /// `7.0.10` as `[7, 0, 10]`. A version that isn't plain numbers (`7.0.0-dev`)

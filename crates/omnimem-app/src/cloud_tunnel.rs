@@ -78,7 +78,7 @@ use tracing::{info, warn};
 use crate::cloud::{Enrolment, Via, answer, enrolment, keep_private, refusal, try_send_signed};
 
 /// `CLOUD_TUNNEL`: false stops an enrolled instance asking for a tunnel.
-pub const CLOUD_TUNNEL: &str = "CLOUD_TUNNEL";
+pub const CLOUD_TUNNEL: &str = omnimem_core::flag::CLOUD_TUNNEL.name;
 
 const CONTEXT: &[u8] = b"omnimem-cloud-tunnel-v1";
 /// How often to ask when the control plane doesn't say, and its limits.
@@ -97,12 +97,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Whether an enrolled instance asks for a tunnel: yes, unless told not to.
 pub fn enabled() -> bool {
-    omnimem_core::env::var(CLOUD_TUNNEL).is_none_or(|v| {
-        !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "false" | "0" | "no" | "off"
-        )
-    })
+    omnimem_core::flag::CLOUD_TUNNEL.get()
 }
 
 /// The config the supervisor watches: `<data folder>/cloud/omnimem.conf`.

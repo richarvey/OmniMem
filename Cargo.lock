@@ -3237,6 +3237,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tracing",
  "ulid",
  "unicode-normalization",
 ]
@@ -3443,6 +3444,7 @@ name = "omnimem-transcripts"
 version = "7.2.0-dev"
 dependencies = [
  "chrono",
+ "omnimem-core",
  "omnimem-scrub",
  "rusqlite",
  "serde",

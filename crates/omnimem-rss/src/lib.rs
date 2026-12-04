@@ -57,12 +57,6 @@ pub struct RssConfig {
     pub summary_model: String,
 }
 
-/// A `true`, `1` or `yes` setting.
-fn flag(name: &str) -> bool {
-    omnimem_core::env::var(name)
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
-}
-
 fn number<T: std::str::FromStr>(name: &str, default: T) -> T {
     match omnimem_core::env::var(name).map(|v| v.trim().to_owned()) {
         Some(raw) if !raw.is_empty() => raw.parse().unwrap_or_else(|_| {
@@ -91,8 +85,8 @@ impl RssConfig {
             max_digest_entries: number("RSS_MAX_DIGEST_ENTRIES", 2),
             max_page_bytes: number("RSS_MAX_PAGE_BYTES", 10 * 1024 * 1024),
             max_knowledge_age_days: number("MAX_KNOWLEDGE_AGE_DAYS", 30),
-            require_licence: flag("RSS_REQUIRE_LICENCE"),
-            allow_private_hosts: flag("RSS_ALLOW_PRIVATE_HOSTS"),
+            require_licence: omnimem_core::flag::RSS_REQUIRE_LICENCE.get(),
+            allow_private_hosts: omnimem_core::flag::RSS_ALLOW_PRIVATE_HOSTS.get(),
             summary_model: omnimem_core::env::var("RSS_SUMMARY_MODEL")
                 .map(|m| m.trim().to_owned())
                 .filter(|m| !m.is_empty())

@@ -141,9 +141,7 @@ pub enum OAuthSetup {
 
 impl OAuthSetup {
     pub fn from_env() -> Self {
-        let enabled = var("OAUTH_ENABLED")
-            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"));
-        if !enabled {
+        if !omnimem_core::flag::OAUTH_ENABLED.get() {
             return Self::Off;
         }
         let (Some(admin_user), Some(admin_password)) =

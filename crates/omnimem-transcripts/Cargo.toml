@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+omnimem-core.workspace = true
 omnimem-scrub.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

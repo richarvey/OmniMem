@@ -69,9 +69,9 @@ use crate::cloud::{
 };
 
 /// `CLOUD_BACKUP`: false stops an enrolled instance asking about backups.
-pub const CLOUD_BACKUP: &str = "CLOUD_BACKUP";
+pub const CLOUD_BACKUP: &str = omnimem_core::flag::CLOUD_BACKUP.name;
 /// `CLOUD_RESTORE`: false refuses a restore asked for from the dashboard.
-pub const CLOUD_RESTORE: &str = "CLOUD_RESTORE";
+pub const CLOUD_RESTORE: &str = omnimem_core::flag::CLOUD_RESTORE.name;
 
 const MAGIC: &[u8; 8] = b"OMNIBAK1";
 const INFO: &[u8] = b"omnimem-cloud-backup-v1";
@@ -88,23 +88,14 @@ const LATEST: u64 = 3600;
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const SETTLE: Duration = Duration::from_secs(20);
 
-fn flag(name: &str) -> bool {
-    omnimem_core::env::var(name).is_none_or(|v| {
-        !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "false" | "0" | "no" | "off"
-        )
-    })
-}
-
 /// Whether an enrolled instance asks about backups: yes, unless told not to.
 pub fn enabled() -> bool {
-    flag(CLOUD_BACKUP)
+    omnimem_core::flag::CLOUD_BACKUP.get()
 }
 
 /// Whether the dashboard may ask this instance to restore a backup.
 pub fn restore_enabled() -> bool {
-    flag(CLOUD_RESTORE)
+    omnimem_core::flag::CLOUD_RESTORE.get()
 }
 
 fn key_path(data_dir: &Path) -> PathBuf {

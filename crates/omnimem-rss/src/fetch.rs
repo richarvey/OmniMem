@@ -233,9 +233,7 @@ impl Fetcher {
     /// A fetcher that refuses private and loopback hosts unless the
     /// `RSS_ALLOW_PRIVATE_HOSTS` setting is on, for feeds served on a LAN.
     pub fn new(max_bytes: usize) -> Result<Self, String> {
-        let allow = omnimem_core::env::var("RSS_ALLOW_PRIVATE_HOSTS").is_some_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
-        });
+        let allow = omnimem_core::flag::RSS_ALLOW_PRIVATE_HOSTS.get();
         if allow {
             warn!("RSS_ALLOW_PRIVATE_HOSTS is on: feeds may fetch private and loopback addresses");
         }

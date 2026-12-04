@@ -464,10 +464,6 @@ pub fn audit_level_from_env() -> AuditLevel {
     }
 }
 
-fn flag(name: &str) -> bool {
-    text(name).is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
-}
-
 impl EngineConfig {
     /// Read the environment. `default_backup_dir` is used when `BACKUP_DIR`
     /// is unset (the server puts backups beside the database).
@@ -497,9 +493,7 @@ impl EngineConfig {
             audit_log: audit_level_from_env(),
             audit_retention_days: number("AUDIT_RETENTION_DAYS", d.audit_retention_days),
             daydream_min_sessions: number("DAYDREAM_MIN_SESSIONS", d.daydream_min_sessions).max(1),
-            daydream_llm: text("DAYDREAM_LLM").is_some_and(|v| {
-                matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")
-            }),
+            daydream_llm: omnimem_core::flag::DAYDREAM_LLM.get(),
             transcript_retention_days: transcript_retention_from_env(),
             daydream: daydream_mode(d.daydream),
             daydream_sources: text("DAYDREAM_SOURCES").map(|raw| {
@@ -525,13 +519,13 @@ impl EngineConfig {
             ingest_mode: text("INGEST_MODE")
                 .map(|m| m.to_ascii_lowercase())
                 .unwrap_or(d.ingest_mode),
-            enrichment_batch_mode: flag("ENRICHMENT_BATCH_MODE"),
+            enrichment_batch_mode: omnimem_core::flag::ENRICHMENT_BATCH_MODE.get(),
             domain_cache_ttl: Duration::from_secs(number("PROJECT_DOMAIN_CACHE_TTL_SECONDS", 60)),
             skill_export_dir: text("SKILL_EXPORT_DIR")
                 .map_or_else(|| backup_dir.join("skills"), PathBuf::from),
             backup_dir,
             feeds_path: None,
-            expand_queries: flag("RECALL_EXPAND_QUERIES"),
+            expand_queries: omnimem_core::flag::RECALL_EXPAND_QUERIES.get(),
             stale_memory_days: number("STALE_MEMORY_DAYS", d.stale_memory_days).max(0),
             auto_maintenance_interval: number(
                 "AUTO_MAINTENANCE_INTERVAL",
@@ -579,8 +573,7 @@ impl EngineConfig {
             )
             .max(0),
             skill_scan_min_pool: number("SKILL_SCAN_MIN_POOL", d.skill_scan_min_pool).max(1),
-            skill_scan_cross_project: text("SKILL_SCAN_CROSS_PROJECT")
-                .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0" | "no")),
+            skill_scan_cross_project: omnimem_core::flag::SKILL_SCAN_CROSS_PROJECT.get(),
             update_check: crate::release::update_check_enabled(),
         }
     }

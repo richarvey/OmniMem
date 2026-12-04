@@ -366,12 +366,7 @@ pub(crate) fn check_revision(revision: &str) -> Result<(), EmbedError> {
 
 /// `HF_HUB_OFFLINE` set to a true value.
 pub(crate) fn offline() -> bool {
-    omnimem_core::env::var("HF_HUB_OFFLINE").is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
+    omnimem_core::flag::HF_HUB_OFFLINE.get()
 }
 
 pub(crate) fn is_commit(s: &str) -> bool {

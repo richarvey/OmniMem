@@ -402,15 +402,12 @@ fn is_text_form(head: &[u8]) -> bool {
 
 /// The setting that says Cursor's own store may be read, as the engine
 /// hands it on.
-pub const STORE_SETTING: &str = "DAYDREAM_CURSOR_STORE";
+pub const STORE_SETTING: &str = omnimem_core::flag::DAYDREAM_CURSOR_STORE.name;
 
+/// The value comes through the adapter's `Env`, never OmniMem's settings;
+/// only the reading of it is shared.
 fn store_wanted(env: &Env) -> bool {
-    env.var(STORE_SETTING).is_some_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "on" | "true" | "1" | "yes"
-        )
-    })
+    omnimem_core::flag::DAYDREAM_CURSOR_STORE.parse(env.var(STORE_SETTING))
 }
 
 /// The operating systems Cursor's user folder differs on.
