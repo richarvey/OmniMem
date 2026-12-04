@@ -204,7 +204,7 @@ AllowedIPs = 10.66.66.0/24
 
 ### 2. On OmniMem
 
-As root on a server installed from the package or the cloud image:
+As root on a server installed from the `.deb` or `.rpm` (7.2 or later) or the cloud image. It needs `wireguard-tools` for `wg`:
 
 ```bash
 sudo omnimem-tunnel peer.conf
@@ -223,13 +223,21 @@ OmniMem goes on listening where it did, and also listens on its tunnel address o
 
 ### 3. On the proxy
 
-Forward the name to that address. In Traefik 3, with a wildcard certificate for the names (a DNS challenge):
+Forward your own name, say `omnimem.example.com`, to that address. In Caddy, which fetches and renews the certificate itself:
+
+```caddyfile
+omnimem.example.com {
+    reverse_proxy 10.66.66.2:8765
+}
+```
+
+Or in Traefik 3, with a certificate resolver you've already set up (`le` here):
 
 ```yaml
 http:
   routers:
     omnimem:
-      rule: "HostRegexp(`^[a-z0-9-]+\\.tunnel\\.omnimem\\.cloud$`)"
+      rule: "Host(`omnimem.example.com`)"
       tls: { certResolver: le }
       service: omnimem
   services:
@@ -242,10 +250,12 @@ http:
 Then tell OmniMem its public name, so it accepts it as a `Host`, and give clients that:
 
 ```bash
-MCP_PUBLIC_URL=https://something.tunnel.omnimem.cloud
+MCP_PUBLIC_URL=https://omnimem.example.com
 ```
 
 To reach the settings panel through the proxy as well, name the proxy's tunnel address in `ADMIN_TRUSTED_PROXIES` (`10.66.66.1` here), so its word that the request arrived over HTTPS counts.
+
+None of this needs OmniMem Cloud: the server, the proxy and the name are all yours. [The WireGuard guide](../guides/omnimem-setup-linux-wireguard.md) walks through it from a fresh VPS. OmniMem Cloud uses the same machinery to [hand out a tunnel from its dashboard](cloud.md#a-tunnel-from-the-dashboard), but that's a separate thing.
 
 ### What it deliberately doesn't do
 

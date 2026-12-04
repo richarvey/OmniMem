@@ -102,6 +102,7 @@ cp -a $pack/server/. %{buildroot}/
 
 %files
 /usr/bin/omnimem
+/usr/bin/omnimem-tunnel
 /usr/lib/systemd/system/omnimem.service
 /usr/lib/omnimem
 /usr/share/omnimem
@@ -216,6 +217,8 @@ install -m 0644 "$repo/packaging/linux/omnimem.service" "$server/usr/lib/systemd
 install -m 0644 "$repo/packaging/linux/omnimem.env" "$server/usr/share/omnimem/"
 install -m 0644 "$repo/packaging/linux/setup-settings.sh" "$server/usr/lib/omnimem/setup-settings"
 cp -R "$repo/packaging/cloud/." "$server/usr/lib/omnimem/cloud/"
+# The tunnel helper is for any server install, not only the cloud image.
+ln -s /usr/lib/omnimem/cloud/omnimem-tunnel "$server/usr/bin/omnimem-tunnel"
 install -m 0644 "$repo/LICENSE" "$server/usr/share/doc/omnimem/copyright"
 rm -f "$dist"/omnimem_*.deb "$dist"/omnimem-*.rpm
 extra=()
@@ -257,12 +260,16 @@ docker run --rm --volume "$dist/$deb:/tmp/omnimem.deb:ro" --volume "$repo:/work:
     grep -qx "ReadWritePaths=/var/lib/omnimem" /usr/lib/systemd/system/omnimem.service
     test "$(stat -c %U /var/lib/omnimem)" = omnimem
     su -s /bin/sh omnimem -c "omnimem --help" >/dev/null
+    # The tunnel helper is on the PATH of every server install.
+    test "$(readlink /usr/bin/omnimem-tunnel)" = /usr/lib/omnimem/cloud/omnimem-tunnel
+    test -x /usr/bin/omnimem-tunnel
     su -s /bin/sh omnimem -c "bash /work/scripts/cloud-package-check.sh"
     # Commands read the settings file and find the service'"'"'s database
     # through it, refusing to start an empty one anywhere else.
     su -s /bin/sh omnimem -c "omnimem stats" 2>&1 | grep -q "/var/lib/omnimem/omnimem.db (from OMNIMEM_DB in /etc/omnimem/omnimem.env)"
     dpkg -r omnimem >/dev/null
     test ! -e /usr/bin/omnimem
+    test ! -e /usr/bin/omnimem-tunnel
     test -d /var/lib/omnimem
 '
 echo "The .deb installs, runs as the omnimem user and removes cleanly on Debian 13"

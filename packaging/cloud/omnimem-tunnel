@@ -141,7 +141,7 @@ The tunnel is up, and OmniMem answers on http://$address:$port as well as where 
 On the server, point the proxy there. In Traefik:
   services: omnimem: loadBalancer: servers: [{ url: "http://$address:$port" }]
 Then tell OmniMem the public name, so it accepts it (in $settings, or the panel):
-  MCP_PUBLIC_URL=https://<name>.tunnel.omnimem.cloud
+  MCP_PUBLIC_URL=https://<the name the proxy serves>
 For the token and how to connect: sudo omnimem-info
 EOT
         exit 0

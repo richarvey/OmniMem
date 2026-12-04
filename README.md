@@ -101,7 +101,7 @@ The server hands its own usage guide to every agent that connects, so there's no
 - **[Hermes Agent](guides/hermes.md)**: one command adds the dead-end guard, the session briefing and daydream's hook, and OmniMem can be Hermes's memory, chosen with `hermes memory setup`.
 - **[`omnimem stdio`](docs/stdio.md)**: for clients that start a server themselves. Claude Desktop no longer needs `mcp-remote` or Node.js.
 - **[HTTPS without a proxy](docs/reverse-proxy.md#https-without-a-proxy)**: give OmniMem a certificate, or a domain name and it fetches and renews its own from Let's Encrypt.
-- **[A WireGuard tunnel to your own server](docs/remote-access.md#wireguard-tunnel-to-your-own-server)**: reach a machine that opens no ports, through a proxy at the far end.
+- **[A WireGuard tunnel to your own server](guides/omnimem-setup-linux-wireguard.md)**: reach a machine that opens no ports, through a small server of yours with a proxy on it. No OmniMem Cloud needed.
 
 The database moves to a new schema on first start, so [take a backup](docs/upgrading.md) if you might go back to 7.1.
 

@@ -44,6 +44,7 @@ On your own computer, the desktop app is the least work: macOS or Windows below.
 | [Google Cloud](omnimem-setup-gcp-linux.md) | The `.deb`, with Caddy for HTTPS |
 | [Linux with Tailscale Funnel](omnimem-setup-linux-tailscale.md) | The `.deb`, Funnel and OAuth, for claude.ai |
 | [Linux with a Cloudflare Tunnel](omnimem-setup-linux-cloudflare.md) | The `.deb`, a named tunnel on your own domain and OAuth |
+| [Linux with a WireGuard tunnel](omnimem-setup-linux-wireguard.md) | The `.deb`, a WireGuard tunnel out to a small server of yours, and Caddy for HTTPS on your own domain. No open ports |
 | [Docker](docker.md) | The single headless image |
 
 For everything else, start with the [quick start](../docs/quick-start.md).
