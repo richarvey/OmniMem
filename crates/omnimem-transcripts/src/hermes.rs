@@ -144,7 +144,9 @@ fn answer(call: &mut RawToolCall, content: &str) {
     };
     let error = match result.get("error") {
         Some(Value::String(text)) => text.trim().to_owned(),
-        Some(Value::Null) | None => String::new(),
+        // `"error": false` says there wasn't one, as the plugin reads it.
+        Some(Value::Null | Value::Bool(false)) | None => String::new(),
+        Some(Value::Bool(true)) => "error".to_owned(),
         Some(other) => compact_json(other),
     };
     if call.kind == ToolKind::Shell {
@@ -362,7 +364,11 @@ fn read_db(path: &Path) -> Result<Parsed, ParseError> {
         "tool_call_id",
         "tool_calls",
     ];
+    // Both tables are read and ordered by `id`, so a file without it is
+    // another program's.
     if !session_columns.contains("started_at")
+        || !session_columns.contains("id")
+        || !message_columns.contains("id")
         || needed.iter().any(|name| !message_columns.contains(*name))
     {
         return Err(ParseError::NotThisFormat(FORMAT));
@@ -536,6 +542,19 @@ mod tests {
         );
         assert_eq!(call.status, ToolStatus::Ok);
         assert_eq!(call.exit_code, Some(0));
+    }
+
+    #[test]
+    fn an_error_of_false_is_no_error() {
+        let mut call = tool_call("terminal", &json!({"command": "ls"}));
+        answer(
+            &mut call,
+            r#"{"error": false, "output": "ok", "exit_code": 0}"#,
+        );
+        assert_eq!(call.status, ToolStatus::Ok);
+        let mut call = tool_call("read_file", &json!({"path": "/a"}));
+        answer(&mut call, r#"{"error": true}"#);
+        assert_eq!(call.status, ToolStatus::Error);
     }
 
     #[test]

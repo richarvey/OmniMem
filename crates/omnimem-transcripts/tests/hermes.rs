@@ -260,6 +260,20 @@ fn a_database_that_is_somebody_elses_is_refused() {
         Hermes.parse_path(&path, &env()),
         Err(ParseError::NotThisFormat(_))
     ));
+    // Every column Hermes's are read by but the `id` both are ordered by.
+    let _ = std::fs::remove_file(&path);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (key TEXT, started_at REAL); \
+         CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, \
+         tool_call_id TEXT, tool_calls TEXT);",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(
+        Hermes.parse_path(&path, &env()),
+        Err(ParseError::NotThisFormat(_))
+    ));
     assert!(matches!(
         Hermes.parse_path(&dir.join("missing.db"), &env()),
         Err(ParseError::Unreadable)

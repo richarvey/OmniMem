@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -198,6 +199,14 @@ class McpClient:
                     data = []
                     if isinstance(message, dict) and message.get("id") == wanted:
                         return message
+            # The stream may end on its last event, with no blank line after.
+            if data:
+                try:
+                    message = json.loads("\n".join(data))
+                except ValueError:
+                    message = None
+                if isinstance(message, dict) and message.get("id") == wanted:
+                    return message
         raise McpError("OmniMem closed the connection without answering")
 
     def _request(self, method: str, params: dict, timeout: float) -> dict:
@@ -263,8 +272,28 @@ class McpClient:
 
 
 def _clip(text: Any, limit: int) -> str:
+    """At most `limit` characters, cut where a word ends. A run with no
+    break in it that is longer than that (a key, a token) is left out rather
+    than cut, so no part of one is ever sent on its own."""
     text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)
-    return text if len(text) <= limit else text[:limit] + " […]"
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    breaks = [match.start() for match in re.finditer(r"\s", head)]
+    if not breaks or breaks[-1] == 0:
+        return "[…]"
+    return head[: breaks[-1]].rstrip() + " […]"
+
+
+# What OmniMem takes as a project's name.
+PROJECT_NAME = re.compile(r"[A-Za-z0-9._ -]{1,200}")
+
+
+def _project_name(text: Any) -> str:
+    """A project name OmniMem will take, or none: never one changed to fit,
+    which could file two folders' memories as one project."""
+    text = str(text or "").strip()
+    return text if PROJECT_NAME.fullmatch(text) else ""
 
 
 def _words(content: Any) -> str:
@@ -282,10 +311,13 @@ def _words(content: Any) -> str:
 
 def session_turns(messages: list) -> list:
     """Hermes's messages (OpenAI's shape) as the turns OmniMem's submit_session_log takes."""
+    # A result without an id answers no call in particular.
     results = {
-        message.get("tool_call_id"): _words(message.get("content"))
+        message["tool_call_id"]: _words(message.get("content"))
         for message in messages
-        if isinstance(message, dict) and message.get("role") == "tool"
+        if isinstance(message, dict)
+        and message.get("role") == "tool"
+        and message.get("tool_call_id")
     }
     turns: list = []
     for message in messages:
@@ -313,7 +345,8 @@ def session_turns(messages: list) -> list:
             if isinstance(arguments, dict):
                 asked = arguments.get("command") or arguments.get("path") or arguments
             turn = {"role": "assistant", "text": "", "tool": name, "input": _clip(asked, INPUT_CHARS)}
-            output = results.get(call.get("id"))
+            call_id = call.get("id")
+            output = results.get(call_id) if call_id else None
             if output is not None:
                 turn["output"] = _clip(output, OUTPUT_CHARS)
                 failed = False
@@ -381,6 +414,8 @@ class OmniMemProvider(MemoryProvider):
         self._session_logs = False
         self._primary = True
         self._threads: list[threading.Thread] = []
+        # Hermes may call hooks from more than one thread.
+        self._threads_lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -400,9 +435,9 @@ class OmniMemProvider(MemoryProvider):
         self._session_id = session_id or ""
         self._session_logs = str(config.get("session_logs", "off")).lower() in ("on", "true", "1")
         self._primary = kwargs.get("agent_context") in (None, "", "primary")
-        project = str(config.get("project") or "").strip()
+        project = _project_name(config.get("project"))
         if not project and kwargs.get("cwd"):
-            project = Path(str(kwargs["cwd"])).name
+            project = _project_name(Path(str(kwargs["cwd"])).name)
         self._project = project
 
     def system_prompt_block(self) -> str:
@@ -470,9 +505,10 @@ class OmniMemProvider(MemoryProvider):
             except Exception as error:
                 logger.warning("OmniMem %s failed: %s", name, error)
 
-        self._threads = [thread for thread in self._threads if thread.is_alive()]
         thread = spawn_context_thread(run, name=f"omnimem-{name}")
-        self._threads.append(thread)
+        with self._threads_lock:
+            self._threads = [kept for kept in self._threads if kept.is_alive()]
+            self._threads.append(thread)
         thread.start()
 
     def on_memory_write(self, action: str, target: str, content: str, metadata: Optional[dict] = None) -> None:
@@ -510,9 +546,10 @@ class OmniMemProvider(MemoryProvider):
         # A write in flight (a session log handed over as Hermes closes) gets
         # as long as a write is allowed, or it would be cut off mid-request.
         deadline = time.monotonic() + WRITE_SECONDS
-        for thread in self._threads:
+        with self._threads_lock:
+            threads, self._threads = self._threads, []
+        for thread in threads:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
-        self._threads = []
 
     def get_config_schema(self) -> list:
         return [
@@ -544,6 +581,7 @@ class OmniMemProvider(MemoryProvider):
     def save_config(self, values: dict, hermes_home: str) -> None:
         keep = {key: values[key] for key in ("url", "project", "session_logs") if key in values}
         path = Path(hermes_home) / CONFIG_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         current = read_config(hermes_home)
         current.update(keep)
         partial = path.with_name(path.name + ".partial")
