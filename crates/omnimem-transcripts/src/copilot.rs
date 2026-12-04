@@ -60,24 +60,15 @@ use crate::model::{
     Client, RawFileChange, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
 use crate::text::{
-    compact_json, contains, file_name, input_text, millis_to_secs, output_text, turn_text,
+    DECLINED_MARK, INTERRUPTED_MARK, compact_json, contains, file_name, flag, input_text,
+    millis_to_secs, output_text, text_of, turn_text,
 };
 
 pub struct Copilot;
 
 const FORMAT: &str = "VS Code chat session";
-const DECLINED_MARK: &str = "[declined by the user]\n";
-const INTERRUPTED_MARK: &str = "[interrupted]\n";
 /// The most `workspace.json` may be: it holds one URI.
 const MAX_WORKSPACE_JSON: u64 = 1024 * 1024;
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool) == Some(true)
-}
 
 /// Text that may be a string or a Markdown string, `{"value": …}`.
 fn markdown(value: Option<&Value>) -> &str {

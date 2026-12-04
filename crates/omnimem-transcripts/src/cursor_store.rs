@@ -57,7 +57,8 @@ use crate::model::{
 use crate::report::kind_from_name;
 use crate::sqlite;
 use crate::text::{
-    compact_json, folder_name, input_text, millis_to_secs, output_text, parse_rfc3339, turn_text,
+    DECLINED_MARK, compact_json, folder_name, input_text, millis_to_secs, output_text,
+    parse_rfc3339, text_of, turn_text,
 };
 
 pub(crate) const FORMAT: &str = "Cursor chat store";
@@ -79,12 +80,6 @@ const MAX_BUBBLE_BYTES: i64 = 8 * 1024 * 1024;
 /// A conversation's page of headers holds this many, and no more pages are
 /// read than this.
 const MAX_HEADER_PAGES: i64 = 256;
-/// What a declined call's output starts with, as the other adapters write it.
-const DECLINED_MARK: &str = "[declined by the user]\n";
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// A field that is JSON in a string in current stores and was an object in
 /// older ones: either, as a value. A string that isn't JSON is nothing.

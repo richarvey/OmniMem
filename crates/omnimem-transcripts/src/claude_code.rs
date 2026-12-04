@@ -30,7 +30,9 @@ use crate::jsonl;
 use crate::model::{
     Client, RawFileChange, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
-use crate::text::{compact_json, folder_name, input_text, output_text, parse_rfc3339, turn_text};
+use crate::text::{
+    INTERRUPTED_MARK, compact_json, folder_name, input_text, output_text, parse_rfc3339, turn_text,
+};
 
 pub struct ClaudeCode;
 
@@ -129,7 +131,7 @@ impl Builder {
             == Some(true);
         if interrupted {
             failed = true;
-            output.insert_str(0, "[interrupted]\n");
+            output.insert_str(0, INTERRUPTED_MARK);
         }
         let exit_code = exit_code_of(&output);
         let output = output_text(&output);
@@ -260,7 +262,7 @@ impl Builder {
 
 /// `Exit code 101` at the start of a failed command's output.
 fn exit_code_of(output: &str) -> Option<i64> {
-    let rest = output.strip_prefix("[interrupted]\n").unwrap_or(output);
+    let rest = output.strip_prefix(INTERRUPTED_MARK).unwrap_or(output);
     let rest = rest.trim_start().strip_prefix("Exit code ")?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()

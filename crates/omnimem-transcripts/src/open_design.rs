@@ -54,7 +54,7 @@ use crate::model::{
 };
 use crate::report::kind_from_name;
 use crate::sqlite;
-use crate::text::{compact_json, contains, file_name, input_text, output_text, turn_text};
+use crate::text::{compact_json, contains, file_name, input_text, output_text, text_of, turn_text};
 
 pub struct OpenDesign;
 
@@ -74,10 +74,6 @@ const READ_ELSEWHERE: [&str; 7] = [
 /// for one message: a store that claims more is damaged or hostile.
 const MAX_MESSAGES: usize = 20_000;
 const MAX_BATCHES: usize = 10_000;
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 fn first_text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter()
@@ -598,12 +594,7 @@ impl Adapter for OpenDesign {
 
     fn parse_path(&self, path: &Path, _env: &Env) -> Result<Parsed, ParseError> {
         // A database by its first bytes, whatever it is called.
-        let mut magic = [0u8; 16];
-        let is_db = std::fs::File::open(path)
-            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
-            .is_ok()
-            && &magic == sqlite::MAGIC;
-        if is_db {
+        if sqlite::is_database(path) {
             return read_db(path);
         }
         let bytes = read_file(path)?;

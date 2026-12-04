@@ -225,6 +225,27 @@ mod tests {
     }
 
     #[test]
+    fn the_marks_adapters_write_are_the_marks_read_here() {
+        use crate::text::{DECLINED_MARK, INTERRUPTED_MARK};
+        assert_eq!(
+            class(
+                None,
+                ToolStatus::Error,
+                &format!("{DECLINED_MARK}rm -rf build")
+            ),
+            Some(ErrorClass::Declined),
+        );
+        assert_eq!(
+            class(
+                None,
+                ToolStatus::Error,
+                &format!("{INTERRUPTED_MARK}cargo test")
+            ),
+            Some(ErrorClass::Interrupted),
+        );
+    }
+
+    #[test]
     fn output_in_any_script_is_classified_and_never_cut_mid_character() {
         // A status code with accented, Cyrillic, CJK or box-drawing text in
         // the bytes before it: the look back must land on a character.

@@ -56,7 +56,7 @@ use crate::jsonl;
 use crate::model::{
     Client, RawFileChange, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
-use crate::text::{compact_json, contains, file_name, folder_name, input_text, turn_text};
+use crate::text::{compact_json, contains, file_name, folder_name, input_text, text_of, turn_text};
 
 pub struct Cursor;
 
@@ -64,10 +64,6 @@ const FORMAT: &str = "Cursor agent transcript";
 const TRANSCRIPTS: &str = "agent-transcripts";
 /// How many paths from tool inputs are kept to find the working folder among.
 const MAX_PATHS: usize = 256;
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// What is between `<tag>` and `</tag>`, when both are there.
 fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -549,12 +545,7 @@ impl Adapter for Cursor {
 
     fn parse_path(&self, path: &Path, _env: &Env) -> Result<Parsed, ParseError> {
         // The store by its first bytes, whatever it is called.
-        let mut magic = [0u8; 16];
-        let is_db = std::fs::File::open(path)
-            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
-            .is_ok()
-            && &magic == crate::sqlite::MAGIC;
-        if is_db {
+        if crate::sqlite::is_database(path) {
             return crate::cursor_store::read(path);
         }
         let bytes = crate::adapter::read_file(path)?;

@@ -58,7 +58,8 @@ use crate::model::{
 };
 use crate::patch;
 use crate::text::{
-    compact_json, file_name, folder_name, input_text, output_text, parse_rfc3339, turn_text,
+    DECLINED_MARK, INTERRUPTED_MARK, compact_json, file_name, folder_name, input_text, output_text,
+    parse_rfc3339, text_of, turn_text,
 };
 
 pub struct Codex;
@@ -76,12 +77,6 @@ const DECLINED: [&str; 3] = [
     "patch rejected by user",
     "rejected by user",
 ];
-const DECLINED_MARK: &str = "[declined by the user]\n";
-const INTERRUPTED_MARK: &str = "[interrupted]\n";
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// How a call ended, when something other than its result said so.
 struct Verdict {

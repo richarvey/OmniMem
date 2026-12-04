@@ -48,7 +48,7 @@ use crate::patch;
 use crate::report::kind_from_name;
 use crate::sqlite;
 use crate::text::{
-    compact_json, contains, file_name, folder_name, input_text, output_text, turn_text,
+    compact_json, contains, file_name, folder_name, input_text, output_text, text_of, turn_text,
 };
 
 pub struct Hermes;
@@ -60,10 +60,6 @@ const DETECT_BYTES: usize = 1024 * 1024;
 /// Columns of Hermes's own that no other client's `sessions` and `messages`
 /// tables have together.
 const MARKERS: [&[u8]; 3] = [b"system_prompt_hash", b"tool_call_id", b"parent_session_id"];
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// A message's words. A message with an attachment is a JSON list of parts,
 /// of which the `text` ones are the words.

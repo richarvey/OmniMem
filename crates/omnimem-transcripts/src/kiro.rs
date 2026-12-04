@@ -53,21 +53,16 @@ use crate::model::{
 };
 use crate::sqlite;
 use crate::text::{
-    compact_json, contains, file_name, folder_name, input_text, millis_to_secs, output_text,
-    parse_rfc3339, turn_text,
+    DECLINED_MARK, compact_json, contains, file_name, folder_name, input_text, millis_to_secs,
+    output_text, parse_rfc3339, text_of, turn_text,
 };
 
 pub struct Kiro;
 
 const FORMAT: &str = "Amazon Q CLI conversation";
-const DECLINED_MARK: &str = "[declined by the user]\n";
 /// How much of a database is searched for its table's name when asked
 /// whether it is this one.
 const DETECT_BYTES: usize = 1024 * 1024;
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// A tool use from its name and arguments, with no result yet.
 fn tool_call(name: &str, args: &Value) -> RawToolCall {
@@ -537,12 +532,7 @@ impl Adapter for Kiro {
 
     fn parse_path(&self, path: &Path, _env: &Env) -> Result<Parsed, ParseError> {
         // A database by its first bytes, whatever it is called.
-        let mut magic = [0u8; 16];
-        let is_db = std::fs::File::open(path)
-            .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
-            .is_ok()
-            && &magic == sqlite::MAGIC;
-        if is_db {
+        if sqlite::is_database(path) {
             return read_db(path);
         }
         let bytes = read_file(path)?;

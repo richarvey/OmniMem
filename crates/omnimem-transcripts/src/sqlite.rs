@@ -18,6 +18,18 @@ use crate::adapter::ParseError;
 /// The sixteen bytes every SQLite file starts with.
 pub(crate) const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
+/// Whether the file is an SQLite database by its first bytes, whatever it
+/// is called. A file that can't be read, or is shorter than the header,
+/// isn't one.
+pub(crate) fn is_database(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut magic = [0u8; 16];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == MAGIC
+}
+
 /// The most one value may be. A query asks for a longer one as NULL
 /// ([`bounded`]), so it never reaches this program's own memory. (SQLite
 /// itself still loads a value to measure it, up to its own limit.)

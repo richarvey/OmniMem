@@ -52,8 +52,8 @@ use crate::model::{
 use crate::patch;
 use crate::sqlite;
 use crate::text::{
-    compact_json, contains, file_name, folder_name, input_text, millis_to_secs, output_text,
-    turn_text,
+    compact_json, contains, file_name, flag, folder_name, input_text, millis_to_secs, output_text,
+    text_of, turn_text,
 };
 
 pub struct OpenCode;
@@ -64,14 +64,6 @@ const FORMAT: &str = "OpenCode session store";
 const DETECT_BYTES: usize = 1024 * 1024;
 /// The most one file of the JSON tree may be.
 const MAX_TREE_FILE: u64 = 64 * 1024 * 1024;
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool) == Some(true)
-}
 
 /// A session being put together from its rows or files.
 #[derive(Default)]

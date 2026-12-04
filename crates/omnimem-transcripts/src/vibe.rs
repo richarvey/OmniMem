@@ -59,8 +59,8 @@ use crate::model::{
     Client, RawFileChange, RawSession, RawToolCall, RawTurn, Role, SourceRef, ToolKind, ToolStatus,
 };
 use crate::text::{
-    compact_json, contains, file_name, folder_name, input_text, millis_to_secs, output_text,
-    parse_iso_or_utc, turn_text,
+    DECLINED_MARK, INTERRUPTED_MARK, compact_json, contains, file_name, flag, folder_name,
+    input_text, millis_to_secs, output_text, parse_iso_or_utc, text_of, turn_text,
 };
 
 pub struct Vibe;
@@ -77,16 +77,6 @@ const MAX_CHUNKS: usize = 4_096;
 const MAX_CHUNK_BYTES: u64 = 512 * 1024 * 1024;
 /// The most `config.toml` may be.
 const MAX_CONFIG: u64 = 1024 * 1024;
-const DECLINED_MARK: &str = "[declined by the user]\n";
-const INTERRUPTED_MARK: &str = "[interrupted]\n";
-
-fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool) == Some(true)
-}
 
 fn present(value: &Value, key: &str) -> bool {
     value.get(key).is_some_and(|v| !v.is_null())

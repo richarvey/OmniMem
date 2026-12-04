@@ -14,6 +14,22 @@ pub(crate) const TEXT_CHARS: usize = 400_000;
 /// How far back from a cut a break between words is looked for.
 const BACK_OFF_CHARS: usize = 512;
 
+/// What a declined call's output starts with, whichever adapter wrote it.
+/// `classify` reads these back to class the call, which a test there checks.
+pub(crate) const DECLINED_MARK: &str = "[declined by the user]\n";
+/// What an interrupted call's output starts with.
+pub(crate) const INTERRUPTED_MARK: &str = "[interrupted]\n";
+
+/// A JSON object's string field, or `""` when it is missing or not a string.
+pub(crate) fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
+    value.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether a JSON object's field is `true`: missing, or anything else, isn't.
+pub(crate) fn flag(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool) == Some(true)
+}
+
 /// A tool call's input, cut to the length every adapter keeps.
 pub(crate) fn input_text(text: &str) -> RawText {
     RawText::new(clip_head(text, INPUT_CHARS))
