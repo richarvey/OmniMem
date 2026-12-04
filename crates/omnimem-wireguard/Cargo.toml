@@ -11,3 +11,6 @@ publish.workspace = true
 
 [dependencies]
 omnimem-core.workspace = true
+
+[lints]
+workspace = true

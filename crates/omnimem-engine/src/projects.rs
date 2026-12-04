@@ -152,7 +152,7 @@ impl Engine {
     /// Propose domains from the project's stack and recurring tags, with the
     /// evidence for each. Nothing is stored.
     pub fn suggest_domains_for_project(&self, name: &str, limit: usize) -> Result<Suggestion> {
-        let row = self.store.get(&format!("mem:project:{name}"))?;
+        let row = self.store.get(&omnimem_core::project_context_key(name))?;
         let existing = read_domains(row.as_ref());
         let stack = row
             .as_ref()
@@ -243,7 +243,7 @@ impl Engine {
         if let Some(notes) = notes {
             validate_text("notes", notes, MAX_LONG_TEXT)?;
         }
-        let key = format!("mem:project:{name}");
+        let key = omnimem_core::project_context_key(name);
         let now = now_str();
         let vector = self.embed(&format!("{description} {goals} {current_state}"))?;
         let mut fields = Fields::from([
@@ -304,7 +304,7 @@ impl Engine {
 
     pub fn get_project_context(&self, name: &str) -> Result<Value> {
         project_name(name)?;
-        let Some(data) = self.store.get(&format!("mem:project:{name}"))? else {
+        let Some(data) = self.store.get(&omnimem_core::project_context_key(name))? else {
             return Ok(json!({"status": "not_found"}));
         };
         let field = |n: &str, default: &str| data.get(n).map_or(default, String::as_str).to_owned();
@@ -423,7 +423,7 @@ impl Engine {
 
     pub fn compile_project_domains(&self, name: &str, auto_save: bool) -> Result<Value> {
         project_name(name)?;
-        let key = format!("mem:project:{name}");
+        let key = omnimem_core::project_context_key(name);
         if self.store.get(&key)?.is_none() {
             return Ok(json!({
                 "status": "not_found",
@@ -496,7 +496,7 @@ impl Engine {
         if let Some(notes) = notes {
             validate_text("notes", notes, MAX_LONG_TEXT)?;
         }
-        let key = format!("mem:project:{name}");
+        let key = omnimem_core::project_context_key(name);
         if self.store.get(&key)?.is_none() {
             return Ok(json!({"status": "not_found"}));
         }
@@ -514,7 +514,7 @@ impl Engine {
 
     /// Keys per namespace belonging to a project, the context entry only when asked.
     fn project_keys(&self, name: &str, include_context: bool) -> Result<ProjectRows> {
-        let context_key = format!("mem:project:{name}");
+        let context_key = omnimem_core::project_context_key(name);
         // The project test runs in SQL over the two project indexes, so a
         // bulk transition or delete reads only the project's own rows.
         let filter = MemoryFilter {
@@ -746,7 +746,7 @@ impl Engine {
 
     pub fn compile_project_context(&self, name: &str, auto_save: bool) -> Result<Value> {
         project_name(name)?;
-        let existing_key = format!("mem:project:{name}");
+        let existing_key = omnimem_core::project_context_key(name);
         let existing_data = self.store.get(&existing_key)?;
         let existing_context = existing_data
             .as_ref()

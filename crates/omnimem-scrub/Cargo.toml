@@ -30,3 +30,6 @@ toml.workspace = true
 omnimem-scrub = { path = ".", features = ["os-random"] }
 proptest.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

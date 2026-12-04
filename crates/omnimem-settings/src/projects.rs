@@ -57,7 +57,7 @@ pub(crate) fn check_project_name(name: &str) -> Result<(), String> {
 }
 
 fn context_key(name: &str) -> String {
-    format!("mem:project:{name}")
+    omnimem_core::project_context_key(name)
 }
 
 fn project_page(name: &str) -> String {

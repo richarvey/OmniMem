@@ -268,7 +268,7 @@ impl Engine {
         let mut result = Map::new();
 
         if let Some(p) = project {
-            match self.store.get(&format!("mem:project:{p}"))? {
+            match self.store.get(&omnimem_core::project_context_key(p))? {
                 Some(data) => {
                     let mut m = Map::new();
                     m.insert("name".into(), p.into());

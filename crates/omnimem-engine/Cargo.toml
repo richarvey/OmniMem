@@ -32,3 +32,6 @@ zip.workspace = true
 # the store's file, and captures what is logged.
 rusqlite.workspace = true
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

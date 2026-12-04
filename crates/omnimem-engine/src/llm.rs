@@ -588,14 +588,9 @@ impl Engine {
                 duplicates += 1;
                 continue;
             }
-            let mut fields = Fields::from([
-                ("content".to_owned(), fact.text.clone()),
-                ("state".to_owned(), "active".to_owned()),
-                ("surface_score".to_owned(), "0.5".to_owned()),
-                ("experience_weight".to_owned(), "1.0".to_owned()),
-                ("created_at".to_owned(), now.clone()),
-                ("updated_at".to_owned(), now.clone()),
-                ("tags".to_owned(), tags.clone()),
+            // An extracted fact surfaces below what someone wrote down.
+            let mut fields = crate::tools::new_memory_fields(&fact.text, &now, tags.clone(), "0.5");
+            fields.extend([
                 ("source_doc_id".to_owned(), source_doc_id.clone()),
                 ("enriched_from".to_owned(), key.clone()),
             ]);

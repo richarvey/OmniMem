@@ -83,8 +83,10 @@ async fn the_marker_shows_only_for_a_newer_release() {
     assert_eq!(check(&panel).await.trim(), "");
 
     record_latest_release(&store, "999.1.2").unwrap();
+    // SAFETY: this binary has this one test, so nothing reads it meanwhile.
     unsafe { std::env::set_var("UPDATE_CHECK", "false") };
     assert_eq!(check(&panel).await.trim(), "");
+    // SAFETY: as above.
     unsafe { std::env::remove_var("UPDATE_CHECK") };
     assert_marker(&check(&panel).await);
 }

@@ -87,6 +87,12 @@ pub enum KeyError {
     MissingId(String),
 }
 
+/// The key of a project's context memory. Unlike every other memory it is
+/// named by its project rather than a ULID, so a project has exactly one.
+pub fn project_context_key(name: &str) -> String {
+    format!("{KEY_PREFIX}project:{name}")
+}
+
 /// A parsed `mem:{namespace}:{id}` key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemoryKey {
@@ -142,6 +148,13 @@ impl FromStr for MemoryKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_context_is_keyed_by_its_name() {
+        // 6.x's key: stored contexts and backups depend on it.
+        assert_eq!(project_context_key("omnimem"), "mem:project:omnimem");
+        assert_eq!(project_context_key("my app"), "mem:project:my app");
+    }
 
     #[test]
     fn round_trips_6x_keys() {

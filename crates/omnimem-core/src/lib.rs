@@ -13,5 +13,5 @@ pub mod llm;
 
 pub use embedding::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 pub use hash::{content_hash, normalise_content};
-pub use key::{KeyError, MemoryKey, Namespace};
+pub use key::{KeyError, MemoryKey, Namespace, project_context_key};
 pub use llm::{LanguageModel, LlmError};

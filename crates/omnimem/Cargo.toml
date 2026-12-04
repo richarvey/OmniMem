@@ -42,3 +42,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 # Needs GTK to build on Linux; installers enable it, the headless builds
 # leave it off.
 desktop = ["dep:omnimem-desktop"]
+
+[lints]
+workspace = true

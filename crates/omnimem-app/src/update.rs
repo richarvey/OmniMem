@@ -271,12 +271,16 @@ mod tests {
         // Already stopped, so the loop (if reached) would also return at
         // once; the point is that it returns without waiting 20 seconds.
         let stop = AtomicBool::new(true);
+        // SAFETY: `env` holds the lock every environment-touching test here
+        // takes, until the drop below.
         unsafe { std::env::set_var("UPDATE_CHECK", "false") };
         let started = std::time::Instant::now();
         run_update_checks(&store, &stop);
         assert!(started.elapsed() < Duration::from_secs(2));
+        // SAFETY: as above.
         unsafe { std::env::set_var("UPDATE_CHECK", "true") };
         run_update_checks(&store, &stop);
+        // SAFETY: as above.
         unsafe { std::env::remove_var("UPDATE_CHECK") };
         assert_eq!(
             omnimem_engine::release::newer_release(&store, "7.0.5"),

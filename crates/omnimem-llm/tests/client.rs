@@ -155,8 +155,10 @@ fn the_placeholder_key_counts_as_no_key() {
     // SAFETY: every test in this file that touches these variables holds `ENV`.
     unsafe { std::env::set_var("ANTHROPIC_API_KEY", "your_key_here") };
     assert!(AnthropicConfig::from_env().is_none());
+    // SAFETY: `_env` is still held.
     unsafe { std::env::set_var("ANTHROPIC_API_KEY", " sk-real ") };
     assert_eq!(AnthropicConfig::from_env().unwrap().api_key, "sk-real");
+    // SAFETY: as above.
     unsafe { std::env::remove_var("ANTHROPIC_API_KEY") };
 }
 
@@ -169,10 +171,13 @@ fn the_base_url_comes_from_the_environment_without_its_trailing_slash() {
         std::env::set_var("ANTHROPIC_BASE_URL", " http://127.0.0.1:9/proxy/ ");
     }
     let proxied = AnthropicConfig::from_env().unwrap();
+    // SAFETY: `_env` is still held, here and below.
     unsafe { std::env::set_var("ANTHROPIC_BASE_URL", "  ") };
     let blank = AnthropicConfig::from_env().unwrap();
+    // SAFETY: as above.
     unsafe { std::env::set_var("ANTHROPIC_API_KEY", "  ") };
     let no_key = AnthropicConfig::from_env();
+    // SAFETY: as above.
     unsafe {
         std::env::remove_var("ANTHROPIC_BASE_URL");
         std::env::remove_var("ANTHROPIC_API_KEY");

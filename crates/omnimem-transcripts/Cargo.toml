@@ -22,3 +22,6 @@ zstd.workspace = true
 
 [dev-dependencies]
 omnimem-scrub = { workspace = true, features = ["os-random"] }
+
+[lints]
+workspace = true

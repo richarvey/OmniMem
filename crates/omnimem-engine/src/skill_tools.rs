@@ -439,7 +439,9 @@ impl Engine {
         project: &str,
         result: &mut Map<String, Value>,
     ) -> Result<()> {
-        let project_data = self.store.get(&format!("mem:project:{project}"))?;
+        let project_data = self
+            .store
+            .get(&omnimem_core::project_context_key(project))?;
         let context_text = project_data.as_ref().map(|data| {
             let joined = ["description", "stack", "goals", "current_state"]
                 .iter()

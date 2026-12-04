@@ -35,3 +35,6 @@ gtk.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+
+[lints]
+workspace = true

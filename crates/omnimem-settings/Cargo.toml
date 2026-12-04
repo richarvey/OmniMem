@@ -35,3 +35,6 @@ ulid.workspace = true
 [dev-dependencies]
 zip.workspace = true
 zstd.workspace = true
+
+[lints]
+workspace = true

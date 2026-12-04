@@ -512,16 +512,8 @@ impl Engine {
             self.contradiction_among(&neighbours, content, project)
         };
 
-        let mut fields = Fields::from([
-            ("content".to_owned(), content.to_owned()),
-            ("state".to_owned(), "active".to_owned()),
-            ("surface_score".to_owned(), "1.0".to_owned()),
-            ("experience_weight".to_owned(), "1.0".to_owned()),
-            ("created_at".to_owned(), now.clone()),
-            ("updated_at".to_owned(), now.clone()),
-            ("tags".to_owned(), py_json(&json!(tags.unwrap_or_default()))),
-            ("provenance".to_owned(), provenance_class.to_owned()),
-        ]);
+        let mut fields = new_memory_fields(content, &now, tags_json(tags), "1.0");
+        fields.insert("provenance".to_owned(), provenance_class.to_owned());
         fields.extend(licence_fields.clone());
         fields.extend(validity_fields.clone());
         if let Some(p) = project.filter(|p| !p.is_empty()) {
@@ -536,15 +528,15 @@ impl Engine {
 
         let classification = classification_payload(&licence_fields, provenance_class);
         if enrich_after {
-            self.store.enqueue_enrichment(&json!({
-                "key": key,
-                "namespace": namespace,
-                "project": project,
-                "tags": tags,
-                "doc_id": null,
-                "created_at": now,
-                "classification": classification,
-            }))?;
+            self.store.enqueue_enrichment(&enrichment_job(
+                &key,
+                namespace,
+                project,
+                tags,
+                None,
+                &now,
+                &classification,
+            ))?;
         }
 
         let mut result = Map::new();
@@ -645,14 +637,8 @@ impl Engine {
                 continue;
             }
             let key = MemoryKey::generate(ns).to_string();
-            let mut fields = Fields::from([
-                ("content".to_owned(), text.clone()),
-                ("state".to_owned(), "active".to_owned()),
-                ("surface_score".to_owned(), "1.0".to_owned()),
-                ("experience_weight".to_owned(), "1.0".to_owned()),
-                ("created_at".to_owned(), now.clone()),
-                ("updated_at".to_owned(), now.clone()),
-                ("tags".to_owned(), py_json(&json!(tags.unwrap_or_default()))),
+            let mut fields = new_memory_fields(text, &now, tags_json(tags), "1.0");
+            fields.extend([
                 ("doc_id".to_owned(), doc_id.clone()),
                 ("chunk_index".to_owned(), idx.to_string()),
                 ("chunk_strategy".to_owned(), chunk_strategy.to_owned()),
@@ -668,28 +654,24 @@ impl Engine {
 
         let classification = classification_payload(&licence_fields, provenance_class);
         if enrich_after && !keys.is_empty() {
+            let job = |key: &str| {
+                enrichment_job(
+                    key,
+                    namespace,
+                    project,
+                    tags,
+                    Some(&doc_id),
+                    &now,
+                    &classification,
+                )
+            };
             if batch_mode {
-                self.store.enqueue_enrichment(&json!({
-                    "key": keys[0],
-                    "namespace": namespace,
-                    "project": project,
-                    "tags": tags,
-                    "doc_id": doc_id,
-                    "created_at": now,
-                    "classification": classification,
-                    "batch_mode": true,
-                }))?;
+                let mut batch = job(&keys[0]);
+                batch["batch_mode"] = true.into();
+                self.store.enqueue_enrichment(&batch)?;
             } else {
                 for key in &keys {
-                    self.store.enqueue_enrichment(&json!({
-                        "key": key,
-                        "namespace": namespace,
-                        "project": project,
-                        "tags": tags,
-                        "doc_id": doc_id,
-                        "created_at": now,
-                        "classification": classification,
-                    }))?;
+                    self.store.enqueue_enrichment(&job(key))?;
                 }
             }
         }
@@ -1700,6 +1682,53 @@ impl Engine {
 
 /// The `classification` object an enrichment job carries: licence fields
 /// then provenance, as 6.x's payload dict was ordered.
+/// The fields every new memory starts with: active, unweighted and stamped
+/// `now`. `surface_score` is the caller's, since an extracted fact starts
+/// below what a person or agent wrote. `tags` is already JSON, as 6.x kept it.
+pub(crate) fn new_memory_fields(
+    content: &str,
+    now: &str,
+    tags: String,
+    surface_score: &str,
+) -> Fields {
+    Fields::from([
+        ("content".to_owned(), content.to_owned()),
+        ("state".to_owned(), "active".to_owned()),
+        ("surface_score".to_owned(), surface_score.to_owned()),
+        ("experience_weight".to_owned(), "1.0".to_owned()),
+        ("created_at".to_owned(), now.to_owned()),
+        ("updated_at".to_owned(), now.to_owned()),
+        ("tags".to_owned(), tags),
+    ])
+}
+
+/// A memory's tags as they are stored: a JSON list, empty for none.
+fn tags_json(tags: Option<&[String]>) -> String {
+    py_json(&json!(tags.unwrap_or_default()))
+}
+
+/// The enrichment queue's job for one stored memory, its keys in the order
+/// 6.x wrote them. `doc_id` is null for a memory that isn't a chunk.
+fn enrichment_job(
+    key: &str,
+    namespace: &str,
+    project: Option<&str>,
+    tags: Option<&[String]>,
+    doc_id: Option<&str>,
+    created_at: &str,
+    classification: &Value,
+) -> Value {
+    json!({
+        "key": key,
+        "namespace": namespace,
+        "project": project,
+        "tags": tags,
+        "doc_id": doc_id,
+        "created_at": created_at,
+        "classification": classification,
+    })
+}
+
 fn classification_payload(licence: &Fields, provenance: &str) -> Value {
     let mut m = Map::new();
     m.insert("licence".into(), licence["licence"].as_str().into());

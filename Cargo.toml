@@ -29,6 +29,21 @@ repository = "https://code.squarecows.com/ric/omnimem"
 authors = ["Ric Harvey <ric@squarecows.com>"]
 publish = false
 
+# Every crate inherits these with `[lints] workspace = true`. CI's clippy
+# runs with -D warnings, so a warning here fails the build. Crate-specific
+# rules (the no-printing ban in the scrub and transcripts crates) stay as
+# attributes in those crates' lib.rs.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+# Every unsafe block says why it is sound, in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+# Debugging leftovers.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [workspace.dependencies]
 omnimem-core = { path = "crates/omnimem-core" }
 omnimem-embed = { path = "crates/omnimem-embed" }

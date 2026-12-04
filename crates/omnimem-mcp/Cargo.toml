@@ -43,3 +43,6 @@ regex.workspace = true
 # calls build are evaluated: with nobody listening, tracing skips them.
 tracing-subscriber.workspace = true
 tower.workspace = true
+
+[lints]
+workspace = true

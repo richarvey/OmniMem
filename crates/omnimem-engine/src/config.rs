@@ -604,20 +604,42 @@ mod tests {
     /// The env reader goes through `omnimem_core::env`, so the tests set
     /// real process variables, one test at a time.
     fn with_var<T>(name: &str, value: &str, body: impl FnOnce() -> T) -> T {
-        let _guard = (DEPTH.get() == 0).then(|| {
+        /// Puts the variable back as it was, and the depth with it, when
+        /// dropped: after `body` returns or while a failing test unwinds,
+        /// so one failure can't leak its setting into the next test.
+        struct Restore<'a> {
+            name: &'a str,
+            before: Option<std::ffi::OsString>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                // SAFETY: dropped before the lock guard below it (locals drop
+                // in reverse order), so ENV_LOCK is still held.
+                unsafe {
+                    match &self.before {
+                        Some(value) => std::env::set_var(self.name, value),
+                        None => std::env::remove_var(self.name),
+                    }
+                }
+                DEPTH.set(DEPTH.get() - 1);
+            }
+        }
+
+        let _lock = (DEPTH.get() == 0).then(|| {
             ENV_LOCK
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         DEPTH.set(DEPTH.get() + 1);
+        let _restore = Restore {
+            name,
+            before: std::env::var_os(name),
+        };
         // SAFETY: every test here that sets a variable does so through this
         // function under ENV_LOCK, and the engine reads them only through
         // `from_env`, called inside `body`.
         unsafe { std::env::set_var(name, value) };
-        let out = body();
-        unsafe { std::env::remove_var(name) };
-        DEPTH.set(DEPTH.get() - 1);
-        out
+        body()
     }
 
     #[test]

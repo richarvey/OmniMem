@@ -1267,15 +1267,10 @@ mod tests {
 
     #[test]
     fn a_public_bind_without_a_token_fails_before_anything_opens() {
-        let _env = crate::test_env_lock();
-        // SAFETY: this test holds the lock for the whole run, and puts each
-        // variable back as it found it.
-        let saved_host = std::env::var_os("MCP_HOST");
-        let saved_token = std::env::var_os("MCP_AUTH_TOKEN");
-        unsafe {
-            std::env::set_var("MCP_HOST", "0.0.0.0");
-            std::env::remove_var("MCP_AUTH_TOKEN");
-        }
+        let _env = crate::TestEnv::set(&[
+            ("MCP_HOST", Some("0.0.0.0".as_ref())),
+            ("MCP_AUTH_TOKEN", None),
+        ]);
         let states = std::sync::Mutex::new(Vec::new());
         let result = run_services(
             Path::new("/nonexistent/omnimem.db"),
@@ -1285,17 +1280,6 @@ mod tests {
             Some(&|s| states.lock().unwrap().push(s)),
             &|_| {},
         );
-        // SAFETY: this test held the lock throughout.
-        unsafe {
-            match &saved_host {
-                Some(value) => std::env::set_var("MCP_HOST", value),
-                None => std::env::remove_var("MCP_HOST"),
-            }
-            match &saved_token {
-                Some(value) => std::env::set_var("MCP_AUTH_TOKEN", value),
-                None => std::env::remove_var("MCP_AUTH_TOKEN"),
-            }
-        }
         assert!(
             result
                 .unwrap_err()
@@ -1454,14 +1438,13 @@ mod tests {
     fn the_services_answer_on_their_port_until_they_are_told_to_stop() {
         // The services read their settings from the environment, which
         // other tests set.
-        let _env = crate::test_env_lock();
-        if !services_can_start_offline() {
+        if !{
+            let _env = crate::test_env_lock();
+            services_can_start_offline()
+        } {
             eprintln!("skipping: the embedding model is not in the Hugging Face cache");
             return;
         }
-        // SAFETY: this test holds the lock for the whole run, and puts the
-        // variable back as it found it.
-        let saved_admin = std::env::var_os("ADMIN_PANEL");
         // Three rounds: with the panel served (it redirects to its sign-in),
         // with ADMIN_PANEL=false (404, and the process signals watched), and
         // headless with no panel at all (also 404).
@@ -1473,13 +1456,8 @@ mod tests {
         for (i, (admin_env, with_panel, watch_signals, expected_admin)) in
             rounds.into_iter().enumerate()
         {
-            // SAFETY: this test holds the lock for the whole run.
-            unsafe {
-                match admin_env {
-                    Some(value) => std::env::set_var("ADMIN_PANEL", value),
-                    None => std::env::remove_var("ADMIN_PANEL"),
-                }
-            }
+            // Each round holds the lock, and puts ADMIN_PANEL back after.
+            let _env = crate::TestEnv::set(&[("ADMIN_PANEL", admin_env.map(AsRef::as_ref))]);
             let (states, base, engine) = services_round(
                 &format!("round{i}"),
                 with_panel.then(Panel::new),
@@ -1496,13 +1474,6 @@ mod tests {
             assert!(!base.ends_with(":0"), "{base}");
             assert_eq!(states[2], ServiceState::Stopped);
             assert_eq!(states.len(), 3, "{states:?}");
-        }
-        // SAFETY: this test held the lock throughout.
-        unsafe {
-            match &saved_admin {
-                Some(value) => std::env::set_var("ADMIN_PANEL", value),
-                None => std::env::remove_var("ADMIN_PANEL"),
-            }
         }
     }
 

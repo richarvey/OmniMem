@@ -260,7 +260,7 @@ pub fn effective_provenance(doc: &Fields, namespace: &str, key: Option<&str>) ->
     }
     if namespace == "project" {
         let context = get(doc, "project_name")
-            .is_some_and(|name| key == Some(format!("mem:project:{name}").as_str()));
+            .is_some_and(|name| key == Some(omnimem_core::project_context_key(name).as_str()));
         if context || get(doc, "stack").is_some() || get(doc, "goals").is_some() {
             return PROVENANCE_ASSERTED;
         }

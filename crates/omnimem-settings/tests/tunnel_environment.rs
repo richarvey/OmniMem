@@ -36,5 +36,6 @@ async fn removing_says_so_when_the_environment_still_names_a_tunnel() {
         "still taken out of the file: {left}"
     );
     let _ = get(&panel, "/tunnel").await;
+    // SAFETY: as when it was set: this binary has this one test.
     unsafe { std::env::remove_var("WIREGUARD_CONFIG_FILE") };
 }

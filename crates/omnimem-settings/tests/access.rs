@@ -544,6 +544,8 @@ fn access_config_from_env_reads_numbers_flags_and_proxy_addresses() {
         "ADMIN_ALLOW_HTTP",
         "ADMIN_TRUSTED_PROXIES",
     ];
+    // SAFETY: no other test in this binary sets or reads these: only this
+    // one calls `AccessConfig::from_env`, the others build their config.
     let set = |name: &str, value: &str| unsafe { std::env::set_var(name, value) };
     set("OAUTH_ADMIN_USER", "admin");
     set("OAUTH_ADMIN_PASSWORD", "hunter2");
@@ -554,6 +556,7 @@ fn access_config_from_env_reads_numbers_flags_and_proxy_addresses() {
     set("ADMIN_TRUSTED_PROXIES", " 192.0.2.4 , not-an-ip, ::1 ");
     let config = AccessConfig::from_env();
     for name in NAMES {
+        // SAFETY: as for `set` above.
         unsafe { std::env::remove_var(name) };
     }
     assert_eq!(
