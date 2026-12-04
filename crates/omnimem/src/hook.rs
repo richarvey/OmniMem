@@ -27,11 +27,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
-use clap::ValueEnum;
 use omnimem_core::{EmbeddingError, TextEmbedder};
 use omnimem_engine::{AbandonedWarning, Engine, EngineConfig, RememberOptions};
 use omnimem_store::Store;
 use serde_json::{Value, json};
+
+mod agent;
+pub(crate) use agent::Agent;
+use agent::{Answer, LogSource};
 
 /// Tools that put something in place. Read/Glob/Grep are deliberately absent.
 pub(crate) const GUARDED: [&str; 5] = ["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"];
@@ -91,6 +94,36 @@ const KIRO_GUARDED: [&str; 8] = [
 /// (`omnimem_app::hermes::HOOKS`) names the same tools.
 const HERMES_GUARDED: [&str; 3] = ["terminal", "write_file", "patch"];
 
+/// Every client's guarded tools. A call is checked when its tool is in any
+/// of them, whichever client sent it: OmniMem's OpenCode plugin speaks as
+/// Claude Code with OpenCode's names.
+const ALL_GUARDED: [&[&str]; 5] = [
+    &GUARDED,
+    &OPENCODE_GUARDED,
+    &VIBE_GUARDED,
+    &KIRO_GUARDED,
+    &HERMES_GUARDED,
+];
+
+/// The guarded tools that run a shell command, each client's name for it.
+/// Only a command that mutates is a proposal (see [`MUTATING`]).
+const SHELL_TOOLS: [&str; 10] = [
+    "Bash",
+    "bash",
+    "shell",
+    "file_system.bash",
+    "process.start",
+    "execute_bash",
+    "execute_cmd",
+    "executeBash",
+    "executePwsh",
+    "terminal",
+];
+
+fn is_guarded(tool: &str) -> bool {
+    ALL_GUARDED.iter().any(|tools| tools.contains(&tool))
+}
+
 /// Shell fragments that mean a command changes something rather than looks.
 const MUTATING: [&str; 11] = [
     "cargo add",
@@ -134,31 +167,7 @@ impl TextEmbedder for NoEmbedder {
     }
 }
 
-/// Which agent is calling, which decides how the answer is written.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Agent {
-    /// Claude Code, and OmniMem's OpenCode plugin, which speaks for OpenCode
-    /// in Claude Code's terms.
-    #[default]
-    ClaudeCode,
-    /// Mistral's Vibe CLI, whose hooks.toml hooks read `decision` and
-    /// `hook_specific_output`.
-    Vibe,
-    /// Kiro, whose hooks read exit codes: 2 blocks a tool call with stderr
-    /// as the reason, and what a hook prints otherwise joins the context.
-    Kiro,
-    /// Cursor, which only tells OmniMem that a session's work has stopped
-    /// (its `stop` hook), for daydream to read the log.
-    Cursor,
-    /// OpenCode telling OmniMem a session has gone idle, for the same.
-    #[value(name = "opencode")]
-    OpenCode,
-    /// Hermes Agent, whose shell hooks read `decision: block` for a tool
-    /// call and `context` for what a turn should start with.
-    Hermes,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Event {
     /// A tool call is about to run: deny it if it repeats a known dead end.
     PreToolUse,
@@ -396,19 +405,10 @@ pub(crate) fn proposal_text(tool: &str, input: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
-        "multiedit" => input
-            .get("edits")
-            .and_then(Value::as_array)
-            .map(|edits| {
-                edits
-                    .iter()
-                    .filter_map(|e| e.get("newString").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default(),
-        "Bash" | "bash" | "shell" | "file_system.bash" | "process.start" | "execute_bash"
-        | "execute_cmd" | "executeBash" | "executePwsh" | "terminal" => {
+        // OpenCode's edits name the new text `newString`, Claude Code's
+        // `new_string`.
+        "multiedit" => new_texts_of_edits(input, "newString"),
+        shell if SHELL_TOOLS.contains(&shell) => {
             let command = field("command");
             if bash_mutates(command) {
                 command.to_owned()
@@ -416,20 +416,25 @@ pub(crate) fn proposal_text(tool: &str, input: &Value) -> String {
                 String::new()
             }
         }
-        "MultiEdit" => input
-            .get("edits")
-            .and_then(Value::as_array)
-            .map(|edits| {
-                edits
-                    .iter()
-                    .filter_map(|e| e.get("new_string").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default(),
+        "MultiEdit" => new_texts_of_edits(input, "new_string"),
         _ => String::new(),
     };
     text.chars().take(MAX_QUERY_CHARS).collect()
+}
+
+/// Each edit's new text, from an `edits` list, one to a line.
+fn new_texts_of_edits(input: &Value, key: &str) -> String {
+    input
+        .get("edits")
+        .and_then(Value::as_array)
+        .map(|edits| {
+            edits
+                .iter()
+                .filter_map(|e| e.get(key).and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// The lines a patch adds, which are what it proposes. Like an Edit's
@@ -614,29 +619,10 @@ pub(crate) fn deny_reason(warnings: &[String], elsewhere: &[String]) -> String {
     )
 }
 
-fn decision(agent: Agent, warnings: &[AbandonedWarning]) -> Value {
+/// The refusal of a call that repeats these dead ends, in `agent`'s terms.
+fn decision(agent: Agent, warnings: &[AbandonedWarning]) -> Answer {
     let (texts, elsewhere) = split_warnings(warnings);
-    if agent == Agent::Vibe {
-        // Vibe hands `reason` to the model as the tool's error.
-        return json!({
-            "decision": "deny",
-            "reason": deny_reason(&texts, &elsewhere),
-        });
-    }
-    if agent == Agent::Hermes {
-        // Hermes hands `reason` to the model as the tool's error too.
-        return json!({
-            "decision": "block",
-            "reason": deny_reason(&texts, &elsewhere),
-        });
-    }
-    json!({
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": deny_reason(&texts, &elsewhere),
-        }
-    })
+    agent.deny(deny_reason(&texts, &elsewhere))
 }
 
 /// The sentences, and the distinct projects (sorted) any came from that are
@@ -682,12 +668,7 @@ fn proposal_for(payload: &Value) -> Option<String> {
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !GUARDED.contains(&tool)
-        && !OPENCODE_GUARDED.contains(&tool)
-        && !VIBE_GUARDED.contains(&tool)
-        && !KIRO_GUARDED.contains(&tool)
-        && !HERMES_GUARDED.contains(&tool)
-    {
+    if !is_guarded(tool) {
         return None;
     }
     let empty = json!({});
@@ -810,11 +791,10 @@ fn record_session(db: &Path, project: &str, payload: &Value) -> Result<()> {
 /// as an import files it.
 fn queue_session_log(
     db: &Path,
-    agent: Agent,
+    source: LogSource,
     project: Option<&str>,
     payload: &Value,
 ) -> Result<()> {
-    use omnimem_transcripts::Client;
     let asked = omnimem_core::env::var("DAYDREAM")
         .and_then(|mode| omnimem_engine::DaydreamMode::parse(&mode))
         .is_some_and(|mode| mode == omnimem_engine::DaydreamMode::Hooks);
@@ -825,19 +805,13 @@ fn queue_session_log(
         .get("transcript_path")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty());
-    let (client, path) = match agent {
-        Agent::ClaudeCode => (Client::ClaudeCode, transcript),
-        Agent::Cursor => (Client::Cursor, transcript),
-        // OpenCode keeps its sessions in one database, not a file each, and
-        // so does Hermes.
-        Agent::OpenCode => (Client::OpenCode, None),
-        Agent::Hermes => (Client::Hermes, None),
-        Agent::Vibe | Agent::Kiro => return Ok(()),
+    let (client, path) = match source {
+        LogSource::Transcript(client) => match transcript {
+            Some(path) => (client, Some(path)),
+            None => return Ok(()),
+        },
+        LogSource::Database(client) => (client, None),
     };
-    // Cursor sends no path when its transcripts are switched off.
-    if path.is_none() && !matches!(agent, Agent::OpenCode | Agent::Hermes) {
-        return Ok(());
-    }
     let named = project
         .map(str::to_owned)
         .or_else(|| omnimem_core::env::var("OMNIMEM_PROJECT"))
@@ -860,36 +834,6 @@ fn session_start_context(db: &Path, project: &str) -> Result<Option<String>> {
     Ok(briefing_is_worth_showing(&briefing).then(|| render_briefing(project, &briefing)))
 }
 
-/// What a session-start hook prints to hand the session `context`. Kiro
-/// takes the text itself, so it has no JSON form.
-fn session_start_answer(agent: Agent, project: &str, context: &str) -> Value {
-    match agent {
-        Agent::Kiro => Value::String(context.to_owned()),
-        // Hermes adds the context to the turn's message.
-        Agent::Hermes => json!({ "context": context }),
-        Agent::ClaudeCode | Agent::Cursor | Agent::OpenCode => json!({
-            "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": context,
-            }
-        }),
-        // Vibe adds the context to the session's first message, out of the
-        // person's sight, and shows `system_message` as the hook's line.
-        Agent::Vibe => json!({
-            "system_message": format!("Briefed on {project}"),
-            "hook_specific_output": { "additional_context": context },
-        }),
-    }
-}
-
-/// Whether a Hermes `pre_llm_call` payload is for a session's first turn.
-fn hermes_first_turn(payload: &Value) -> bool {
-    payload
-        .pointer("/extra/is_first_turn")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
 /// Read one hook payload, decide, and print. Never fails the caller: on any
 /// error it stays silent, which Claude Code reads as "carry on".
 pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) -> Result<()> {
@@ -902,30 +846,22 @@ pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) 
     let payload = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
     match event {
         Event::PreToolUse => match warnings_for(db, &payload, project) {
-            // Kiro blocks on exit code 2 and hands stderr to the model.
-            Ok(warnings) if !warnings.is_empty() && agent == Agent::Kiro => {
-                let (texts, elsewhere) = split_warnings(&warnings);
-                eprintln!("{}", deny_reason(&texts, &elsewhere));
-                std::process::exit(2);
-            }
-            Ok(warnings) if !warnings.is_empty() => println!("{}", decision(agent, &warnings)),
+            Ok(warnings) if !warnings.is_empty() => decision(agent, &warnings).print(),
             Ok(_) => {}
             // To stderr, where it reaches the hook log without being read as a
             // decision. The tool call proceeds.
             Err(error) => eprintln!("omnimem hook: {error}"),
         },
-        // Vibe's transcript isn't Claude Code's, and its hooks don't include
-        // this one, so a stray call records nothing rather than misreading it.
-        Event::SessionEnd if matches!(agent, Agent::Vibe | Agent::Kiro) => {}
         Event::SessionEnd => {
+            let Some(end) = agent.session_end() else {
+                return Ok(());
+            };
             // For daydream: hand the log to the queue and return, so the
             // reading happens after this hook has.
-            if let Err(error) = queue_session_log(db, agent, project, &payload) {
+            if let Err(error) = queue_session_log(db, end.log, project, &payload) {
                 eprintln!("omnimem hook: {error}");
             }
-            // The record a finished session leaves is read from Claude
-            // Code's transcript, which is the only one this reads.
-            if agent != Agent::ClaudeCode {
+            if !end.record {
                 return Ok(());
             }
             let Some(name) = project_name(project, &payload) else {
@@ -935,18 +871,13 @@ pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) 
                 eprintln!("omnimem hook: {error}");
             }
         }
-        // Hermes has no hook that briefs a new session, so this one runs
-        // before every turn and speaks only on a session's first.
-        Event::SessionStart if agent == Agent::Hermes && !hermes_first_turn(&payload) => {}
+        Event::SessionStart if !agent.wants_briefing(&payload) => {}
         Event::SessionStart => {
             let Some(name) = project_name(project, &payload) else {
                 return Ok(());
             };
             match session_start_context(db, &name) {
-                Ok(Some(context)) => match session_start_answer(agent, &name, &context) {
-                    Value::String(text) => println!("{text}"),
-                    answer => println!("{answer}"),
-                },
+                Ok(Some(context)) => agent.brief(&name, &context).print(),
                 Ok(None) => {}
                 Err(error) => eprintln!("omnimem hook: {error}"),
             }
@@ -958,6 +889,26 @@ pub(crate) fn run(db: &Path, event: Event, project: Option<&str>, agent: Agent) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::ValueEnum;
+
+    /// A tool added to a guarded list but not to `proposal_text` would give
+    /// an empty proposal, and so never be checked. Every guarded tool reads
+    /// something from an input that carries every field any of them uses.
+    #[test]
+    fn every_guarded_tool_proposes_something() {
+        let input = json!({
+            "new_string": "x", "newString": "x", "content": "x", "file_text": "x",
+            "new_str": "x", "text": "x", "newStr": "x", "new_source": "x",
+            "patchText": "+x", "patch": "+x", "command": "cargo add x",
+            "edits": [{"new_string": "x", "newString": "x"}],
+        });
+        for tool in ALL_GUARDED.iter().flat_map(|tools| tools.iter()) {
+            assert!(!proposal_text(tool, &input).is_empty(), "{tool}");
+        }
+        for shell in SHELL_TOOLS {
+            assert!(is_guarded(shell), "{shell} runs commands but isn't guarded");
+        }
+    }
     use omnimem_engine::GraveyardScope;
 
     #[test]
@@ -1429,7 +1380,7 @@ mod tests {
         });
         let found = guard(&engine, &payload, None).unwrap();
         assert_eq!(found.len(), 1);
-        let answer = decision(Agent::Vibe, &found);
+        let answer = decision(Agent::Vibe, &found).json();
         assert_eq!(answer["decision"], "deny");
         assert!(
             answer["reason"]
@@ -1482,7 +1433,7 @@ mod tests {
         });
         let found = guard(&engine, &payload, None).unwrap();
         assert_eq!(found.len(), 1);
-        let answer = decision(Agent::Hermes, &found);
+        let answer = decision(Agent::Hermes, &found).json();
         assert_eq!(answer["decision"], "block");
         assert!(
             answer["reason"]
@@ -1559,12 +1510,12 @@ mod tests {
                 "extra": {"is_first_turn": first, "user_message": "hello"},
             })
         };
-        assert!(hermes_first_turn(&turn(true)));
-        assert!(!hermes_first_turn(&turn(false)));
-        assert!(!hermes_first_turn(&json!({"extra": {}})));
-        assert!(!hermes_first_turn(&json!({})));
+        assert!(agent::hermes_first_turn(&turn(true)));
+        assert!(!agent::hermes_first_turn(&turn(false)));
+        assert!(!agent::hermes_first_turn(&json!({"extra": {}})));
+        assert!(!agent::hermes_first_turn(&json!({})));
         assert_eq!(
-            session_start_answer(Agent::Hermes, "alpha", "Where alpha stands"),
+            Agent::Hermes.brief("alpha", "Where alpha stands").json(),
             json!({"context": "Where alpha stands"})
         );
     }
@@ -1645,8 +1596,8 @@ mod tests {
     #[test]
     fn a_kiro_session_starts_with_the_briefing_as_plain_text() {
         assert_eq!(
-            session_start_answer(Agent::Kiro, "alpha", "Where alpha stands"),
-            Value::String("Where alpha stands".into())
+            Agent::Kiro.brief("alpha", "Where alpha stands"),
+            Answer::Text("Where alpha stands".into())
         );
     }
 
@@ -1685,7 +1636,7 @@ mod tests {
 
     #[test]
     fn a_vibe_session_starts_with_the_briefing_as_hidden_context() {
-        let answer = session_start_answer(Agent::Vibe, "alpha", "Where alpha stands");
+        let answer = Agent::Vibe.brief("alpha", "Where alpha stands").json();
         assert_eq!(
             answer,
             json!({
@@ -1693,7 +1644,7 @@ mod tests {
                 "hook_specific_output": {"additional_context": "Where alpha stands"},
             })
         );
-        let claude = session_start_answer(Agent::ClaudeCode, "alpha", "x");
+        let claude = Agent::ClaudeCode.brief("alpha", "x").json();
         assert_eq!(claude["hookSpecificOutput"]["additionalContext"], "x");
     }
 
@@ -1721,7 +1672,7 @@ mod tests {
             let found = guard(&engine, &payload, None).unwrap();
             assert_eq!(found.len(), 1, "{tool}");
             assert_eq!(
-                decision(Agent::ClaudeCode, &found)["hookSpecificOutput"]["permissionDecision"],
+                decision(Agent::ClaudeCode, &found).json()["hookSpecificOutput"]["permissionDecision"],
                 "deny"
             );
         }
@@ -1768,7 +1719,7 @@ mod tests {
         );
 
         let reason =
-            decision(Agent::ClaudeCode, &found)["hookSpecificOutput"]["permissionDecisionReason"]
+            decision(Agent::ClaudeCode, &found).json()["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap()
                 .to_owned();
@@ -2087,7 +2038,9 @@ mod tests {
 
     #[test]
     fn cursor_and_opencode_are_briefed_in_claude_codes_terms() {
-        let claude = session_start_answer(Agent::ClaudeCode, "alpha", "Where alpha stands");
+        let claude = Agent::ClaudeCode
+            .brief("alpha", "Where alpha stands")
+            .json();
         assert_eq!(
             claude,
             json!({"hookSpecificOutput": {
@@ -2096,10 +2049,7 @@ mod tests {
             }})
         );
         for agent in [Agent::Cursor, Agent::OpenCode] {
-            assert_eq!(
-                session_start_answer(agent, "alpha", "Where alpha stands"),
-                claude
-            );
+            assert_eq!(agent.brief("alpha", "Where alpha stands").json(), claude);
         }
     }
 
