@@ -27,3 +27,5 @@
 78c8978d411e51c994e17e8f60939dcf21af7571:scripts/cloud-package-check.sh:generic-api-key:54
 78c8978d411e51c994e17e8f60939dcf21af7571:crates/omnimem-wireguard/src/lib.rs:generic-api-key:668
 d3939436f0a788108faa7bfcadad9d5427ac505e:crates/omnimem-app/src/services.rs:generic-api-key:738
+# The same test, moved with services.rs's other tests into services/tests.rs.
+fcc80afd2ae90eb9823387d4d28609cc90dbe52c:crates/omnimem-app/src/services/tests.rs:generic-api-key:311
