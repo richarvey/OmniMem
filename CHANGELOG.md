@@ -58,6 +58,7 @@ Daydream: OmniMem learns from the sessions you actually had, behind a gate that 
 - **Deleting a session log takes everything said about it.** Its signals and any kept turns go with it, and the audit log's earlier rows for it keep who, when and what happened but lose their detail. Forgetting a memory that daydream proposed empties the excerpts it was made from
 
 ### Fixed
+- **The 7.2.0-rc1 cloud images weren't made.** The image's provisioning script ran `find` as the `omnimem` user from the sign-in user's home folder, which that user may no longer enter on a current Debian 13 image, and `find` fails when it can't return to where it started. The script now works from `/`. The packages, the Docker image and the release itself were unaffected
 - **The settings panel logged an error in the browser's console on every page**: its Content Security Policy was repeated in a `<meta>` with `frame-ancestors`, which a browser only honours in the header and says so. The header carried it all along; the `<meta>` now leaves it out
 - **The menu's foot could scroll out of reach.** On a screen under about 1,000 pixels high the last pages and **Sign out** were below the fold, with nothing to show it. The foot now stays in view, the list scrolls under it, and the page you are on is scrolled to
 - **The Scrub rules tab said a rule of yours replaces a built-in rule with the same id.** It doesn't: it runs beside it, as the daydream guide has always said

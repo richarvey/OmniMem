@@ -5,6 +5,11 @@
 # SSH host keys and sign-in keys, the machine id and the logs.
 set -eu
 here=/tmp/omnimem-ami
+# Packer starts this in the sign-in user's home, which the omnimem user may
+# not enter: find, run as omnimem below, fails when it can't go back to the
+# folder it was started in ("Failed to restore initial working directory"),
+# which stopped the 7.2.0-rc1 images being made. Work from one anyone may.
+cd /
 export DEBIAN_FRONTEND=noninteractive
 
 # cloud-init is still setting the machine up when Packer first signs in.
