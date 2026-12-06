@@ -2,14 +2,14 @@
 {# One list of memories with how often each was recalled. #}
 {% macro recall_table(rows, heading_id, counts, bars) %}
 <div class="table-scroll" tabindex="0" role="region" aria-labelledby="{{ heading_id }}">
-<table class="data-table">
+<table class="data-table recall-table">
   <thead>
     <tr>
-      <th scope="col">Namespace</th>
+      <th scope="col" class="col-ns">Namespace</th>
       <th scope="col">Memory</th>
-      <th scope="col">Project</th>
-      {% if counts %}<th scope="col" class="num-col">Recalls</th>{% if bars %}<th scope="col"><span class="visually-hidden">Share of the most recalled</span></th>{% endif %}
-      <th scope="col">Last recalled</th>{% else %}<th scope="col">Created</th>{% endif %}
+      <th scope="col" class="col-project">Project</th>
+      {% if counts %}<th scope="col" class="num-col col-count">Recalls</th>{% if bars %}<th scope="col" class="col-bar"><span class="visually-hidden">Share of the most recalled</span></th>{% endif %}
+      <th scope="col" class="col-when">Last recalled</th>{% else %}<th scope="col" class="col-when">Created</th>{% endif %}
     </tr>
   </thead>
   <tbody>
@@ -17,7 +17,7 @@
     <tr>
       <td><span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span></td>
       <td class="content-cell"><a href="{{ admin }}{{ m.url }}?back={{ here|urlquote }}">{{ m.content|plain }}</a></td>
-      <td class="nowrap">{{ m.project or '—' }}</td>
+      <td class="content-cell">{{ m.project or '—' }}</td>
       {% if counts %}<td class="num-col">{{ m.recall_count|thousands }}</td>{% if bars %}<td class="bar-cell" aria-hidden="true"><span class="hbar-track"><span class="hbar fill-{{ m.namespace }}" style="width: {{ m.pct }}%"></span></span></td>{% endif %}
       <td class="date-cell">{% if m.last_recalled_raw %}<time>{{ m.last_recalled_raw|epoch_datetime }}</time>{% else %}Never{% endif %}</td>{% else %}<td class="date-cell">{% if m.created_at_raw %}<time>{{ m.created_at_raw|epoch_date }}</time>{% endif %}</td>{% endif %}
     </tr>

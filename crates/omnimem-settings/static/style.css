@@ -2688,3 +2688,14 @@ h2.review-source { font-size: inherit; font-weight: inherit; }
 .panel > .stack-form { margin-top: 0.75rem; }
 .figure-row dd .text-dim { display: inline-block; }
 .fill-missed { fill: var(--yellow); background: var(--yellow); }
+
+/* The recall lists: the memory's text takes what the other columns leave, and is cut to fit, so the
+   last column is never pushed out of sight. */
+.recall-table { table-layout: fixed; }
+.recall-table .col-ns { width: 7.5rem; }
+.recall-table .col-project { width: 9.5rem; }
+.recall-table .col-count { width: 5.5rem; }
+.recall-table .col-bar { width: 6.5rem; }
+.recall-table .col-when { width: 10.5rem; }
+.recall-table .bar-cell { width: auto; min-width: 0; }
+@media (max-width: 640px) { .table-scroll > .recall-table { min-width: 46rem; } }
