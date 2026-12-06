@@ -1226,6 +1226,15 @@ impl omnimem_settings::CloudBackups for ForPanel {
         })
     }
 
+    fn tunnel(&self) -> Option<omnimem_settings::CloudTunnel> {
+        let offer = crate::cloud_tunnel::applied(&self.data_dir);
+        Some(omnimem_settings::CloudTunnel {
+            asks: crate::cloud_tunnel::enabled(),
+            public_url: offer.as_ref().map(|offer| offer.public_url.clone()),
+            withdrawn: offer.is_some_and(|offer| offer.withdrawn),
+        })
+    }
+
     fn make_key(&self, code: Option<&str>) -> Result<String, String> {
         words(setup(&self.data_dir, code)).map(|key| key.code())
     }

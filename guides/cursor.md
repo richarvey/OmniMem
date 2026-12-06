@@ -126,9 +126,9 @@ The hook hands the session's transcript to OmniMem only when you've set `DAYDREA
 
 Without the hook, read them when you like: `omnimem logs import --client cursor` reads the transcripts under `~/.cursor/projects`.
 
-![The Session logs page of OmniMem's settings panel, with a row for each client and a Read now button beside those with files to read](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, with a card for each client and a Read now button on those with files to read](../docs/images/guides/panel-daydream-sources.webp)
 
-*The Session logs page. The Cursor row says where its transcripts are, with **Read now** beside it.*
+*The **Daydream** page's **Sources** tab. Cursor's card says where its transcripts are, with **Read now** on it.*
 
 Two things to know about the transcripts. Cursor's transcript holds what the agent was asked to run but not what came back, so without the store described below OmniMem sees a command repeated but not that it failed. And Cursor doesn't publish the transcript's format: the adapter is built from what its users and staff have reported, so it is the least certain of them all and hasn't been checked against a real install. If it reads your sessions wrongly, or not at all, please open an issue.
 

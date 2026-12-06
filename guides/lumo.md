@@ -104,9 +104,9 @@ you did, each tool you used with its input and whether it worked. Keep
 remembering decisions with remember() as you go; this is as well, not instead.
 ```
 
-![The Session logs page in OmniMem's settings panel, where clients with no files to read have a What to tell the agent box](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, where clients with no files to read each open to the lines to give their agent](../docs/images/guides/panel-daydream-sources.webp)
 
-*On the **Session logs** page, a client with no files to read has the lines to give its agent under **What to tell the agent**.*
+*On the **Daydream** page's **Sources** tab, a client with no files to read opens to the lines to give its agent, under **What to tell the agent**.*
 
 OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
 

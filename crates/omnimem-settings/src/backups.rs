@@ -89,39 +89,21 @@ pub(crate) async fn list(
     State(state): State<PanelState>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    render(&state, query, None).await
-}
-
-/// The page, with a recovery code on it when one was just made or asked
-/// for (and whether it was made just now).
-pub(crate) async fn render(
-    state: &PanelState,
-    query: HashMap<String, String>,
-    recovery_code: Option<(String, bool)>,
-) -> Response {
-    let Some(dir) = backup_dir(state) else {
-        return starting(state);
+    let Some(dir) = backup_dir(&state) else {
+        return starting(&state);
     };
     // A directory scan with a stat per file: off the workers.
     let backups = match off_runtime(move || listing(&dir)).await {
         Ok(backups) => backups,
         Err(failure) => return failure,
     };
-    let cloud = crate::cloud_backups::section(state).await;
     let param = |name: &str| query.get(name).cloned().unwrap_or_default();
-    let (code, code_is_new) = match recovery_code {
-        Some((code, made)) => (code, made),
-        None => (String::new(), false),
-    };
     page(
         state.templates(),
         "backups.html",
         context! {
             current_page => "backups",
             backups,
-            cloud,
-            recovery_code => code,
-            recovery_code_is_new => code_is_new,
             message => param("message"),
             error => param("error"),
         },

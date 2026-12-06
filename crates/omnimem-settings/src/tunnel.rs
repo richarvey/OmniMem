@@ -191,11 +191,29 @@ pub(crate) async fn page(
                 "endpoint": p.endpoint,
                 "allowed_ips": p.allowed_ips,
                 "handshake_age": p.handshake_age,
-                "rx": p.rx,
-                "tx": p.tx,
+                "handshake": p.handshake_age.map(age_words),
+                // WireGuard shakes hands again every two minutes while there
+                // is traffic: one older than three is a peer that has gone.
+                "stale": p.handshake_age.is_none_or(|age| age > 180),
+                "rx": bytes_words(p.rx),
+                "tx": bytes_words(p.tx),
             })).collect::<Vec<_>>()).unwrap_or_default(),
         })
     });
+    // What OmniMem Cloud offers an enrolled instance, which a config of the
+    // person's own takes the place of.
+    let enrolled = crate::cloud_backups::enrolled(&state);
+    let cloud = state
+        .cloud_backups()
+        .filter(|_| enrolled)
+        .and_then(|cloud| cloud.tunnel())
+        .map(|tunnel| {
+            json!({
+                "asks": tunnel.asks,
+                "public_url": tunnel.public_url,
+                "withdrawn": tunnel.withdrawn,
+            })
+        });
     render(
         state.templates(),
         "tunnel.html",
@@ -208,8 +226,34 @@ pub(crate) async fn page(
             config,
             report,
             cannot,
+            cloud,
         },
     )
+}
+
+/// How long ago a handshake was: `12 s ago`, `3 min ago`, `2 h ago`.
+fn age_words(seconds: u64) -> String {
+    match seconds {
+        0..120 => format!("{seconds} s ago"),
+        120..7200 => format!("{} min ago", seconds / 60),
+        7200..172_800 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
+/// A count of bytes for a person: `512 B`, `4.2 KB`, `18.0 MB`.
+fn bytes_words(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
 }
 
 #[derive(serde::Deserialize)]

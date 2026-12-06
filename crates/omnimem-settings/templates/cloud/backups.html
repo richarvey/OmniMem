@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+
+{% block title %}Cloud backups — OmniMem{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1>Cloud backups</h1>
+    <p class="page-intro">A backup a day to OmniMem Cloud, kept for two months, with every memory, your reading list and your settings. Each is sealed on this machine before it leaves, with a key OmniMem Cloud never sees, so nobody there can read one.</p>
+  </div>
+  {% if cloud.enrolled and cloud.key_ready %}
+  <div class="header-actions">
+    <form method="POST" action="{{ admin }}/cloud/backups/code">
+      <button type="submit" class="btn btn-secondary btn-sm">Show the recovery code</button>
+    </form>
+    <form method="POST" action="{{ admin }}/cloud/backups/now">
+      <button type="submit" class="btn btn-primary btn-sm">Back up now</button>
+    </form>
+  </div>
+  {% endif %}
+</header>
+
+{% if message %}
+<div class="flash flash-success" role="status">
+  {{ message }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if error %}
+<div class="flash flash-error" role="alert">
+  {{ error }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if recovery_code %}
+<section class="callout callout-accent code-card" role="status" aria-labelledby="code-h">
+  <h2 id="code-h" class="section-heading">{% if recovery_code_is_new %}This is your recovery code. Write it down now{% else %}Your recovery code{% endif %}</h2>
+  <p class="mono recovery-code" id="recovery-code">{{ recovery_code }}</p>
+  <p>Keep it somewhere that isn't this machine: a password manager, or paper. Every backup is sealed with it. If this machine is lost and you don't have the code, the backups can't be opened by you, by OmniMem Cloud or by anyone. There is no reset.</p>
+  <p><button type="button" class="btn btn-secondary btn-sm" data-copy-target="recovery-code">Copy</button></p>
+</section>
+{% endif %}
+
+{% if cloud.problem %}
+<div class="callout callout-danger" role="alert"><strong>OmniMem Cloud couldn't be asked.</strong> {{ cloud.problem }}</div>
+{% endif %}
+
+{% if cloud.enrolled is defined and not cloud.enrolled %}
+<section class="empty-panel" aria-labelledby="enrol-h">
+  <h2 id="enrol-h" class="section-heading">This OmniMem isn't enrolled with OmniMem Cloud</h2>
+  <p>Make a code in the OmniMem Cloud dashboard, then run this on the machine OmniMem runs on:</p>
+  <p class="mono snippet">omnimem cloud enrol &lt;code&gt;</p>
+  <p class="text-dim">Nothing needs restarting: this page and the Cloud section of the menu appear within a few seconds. Backups you keep on this machine are on the <a href="{{ admin }}/backups">Backups</a> page.</p>
+</section>
+
+{% elif cloud.enrolled and not cloud.key_ready %}
+<ol class="steps steps-setup" aria-label="Setting up cloud backups">
+  <li class="step"><span class="step-link step-done"><span class="step-num" aria-hidden="true">&#10003;</span><span class="step-label">Enrolled</span><span class="step-hint">This OmniMem is known to OmniMem Cloud</span></span></li>
+  <li class="step"><span class="step-link step-now"><span class="step-num" aria-hidden="true">2</span><span class="step-label">Make the backup key</span><span class="step-hint">Below. It never leaves this machine</span></span></li>
+  <li class="step"><span class="step-link"><span class="step-num" aria-hidden="true">3</span><span class="step-label">Keep the recovery code</span><span class="step-hint">The only way back in if this machine is lost</span></span></li>
+  <li class="step"><span class="step-link"><span class="step-num" aria-hidden="true">4</span><span class="step-label">A backup a day</span><span class="step-hint">Paid for and timed in the dashboard</span></span></li>
+</ol>
+<div class="dash-grid">
+  <section class="panel" aria-labelledby="newkey-h">
+    <h2 id="newkey-h" class="section-heading">Start afresh</h2>
+    <p class="panel-caption panel-caption-spaced">This machine has no backup key yet. Making one shows you its recovery code, which is yours to keep.</p>
+    <form method="POST" action="{{ admin }}/cloud/backups/key" class="stack-form">
+      <button type="submit" class="btn btn-primary btn-sm">Make the backup key</button>
+    </form>
+  </section>
+  <section class="panel" aria-labelledby="oldkey-h">
+    <h2 id="oldkey-h" class="section-heading">Carry on from a machine that was lost</h2>
+    <form method="POST" action="{{ admin }}/cloud/backups/key" class="stack-form">
+      <label class="field-label" for="cloud-code">The recovery code you kept</label>
+      <input id="cloud-code" name="code" type="text" class="form-input mono" autocomplete="off" spellcheck="false" autocapitalize="characters" required placeholder="7Q2M-…" aria-describedby="cloud-code-help">
+      <p class="field-help" id="cloud-code-help">With it, this machine can open that machine's backups and carries them on.</p>
+      <button type="submit" class="btn btn-secondary btn-sm">Use this code</button>
+    </form>
+  </section>
+</div>
+
+{% elif cloud.enrolled %}
+{% set s = cloud.summary %}
+{% if s.count %}
+{% if s.overdue %}
+<p class="note-bar note-warn"><strong>The newest backup is {{ s.newest_ago }}.</strong> One is made each day while backups are paid for and this OmniMem is running. Check the OmniMem Cloud dashboard, or press Back up now.</p>
+{% endif %}
+<dl class="figure-row">
+  <div><dt>Backups held</dt><dd>{{ s.count|thousands }}</dd></div>
+  <div><dt>Newest</dt><dd>{{ s.newest_ago }} <span class="text-dim">{{ s.newest_at|epoch_datetime }}</span></dd></div>
+  <div><dt>In it</dt><dd>{% if s.newest_records is not none %}{{ s.newest_records|thousands }} <span class="text-dim">records</span>{% else %}<span class="text-dim">not said</span>{% endif %}</dd></div>
+  <div><dt>All of them</dt><dd>{{ s.total }} <span class="text-dim">sealed</span></dd></div>
+  <div><dt>The oldest goes</dt><dd>{{ s.oldest_goes_at|epoch_date }}</dd></div>
+</dl>
+
+{% set c = cloud.chart %}
+{% if c.days > 1 %}
+<section class="panel" aria-labelledby="sizes-h">
+  <div class="panel-head">
+    <h2 id="sizes-h" class="section-heading">A backup a day</h2>
+    <span class="panel-meta">the last {{ c.days }} days by size; the largest is {{ c.peak }}</span>
+  </div>
+  <div class="chart-wrap chart-wrap-plain">
+    <svg class="chart chart-short" viewBox="0 0 {{ c.width }} {{ c.height }}" role="img" aria-labelledby="sizes-h sizes-desc" preserveAspectRatio="none">
+      <desc id="sizes-desc">The sealed size of each day's backup for {{ c.days }} days. The largest is {{ c.peak }}.{% if c.missed %} {{ c.missed }} day{{ ' has' if c.missed == 1 else 's have' }} no backup.{% endif %}</desc>
+      <line x1="0" x2="{{ c.width }}" y1="{{ c.height }}" y2="{{ c.height }}" class="chart-axis"/>
+      {% for col in c.columns %}{% if col.held %}
+      <rect x="{{ col.x }}" y="{{ col.y }}" width="{{ col.w }}" height="{{ col.h }}" rx="1.5" class="{{ 'fill-neutral' if col.opens else 'fill-faint' }}"><title>{{ col.label }}: {{ col.size }}{% if col.records is not none %}, {{ col.records }} records{% endif %}{% if not col.opens %}, sealed with another recovery code{% endif %}</title></rect>
+      {% else %}
+      <rect x="{{ col.x }}" y="{{ c.height - 4 }}" width="{{ col.w }}" height="4" class="fill-missed"><title>{{ col.label }}: no backup</title></rect>
+      {% endif %}{% endfor %}
+    </svg>
+    <div class="chart-x" aria-hidden="true">
+      {% for col in c.columns %}{% if col.tick %}<span style="left: {{ col.left }}%">{{ col.label }}</span>{% endif %}{% endfor %}
+    </div>
+  </div>
+  <p class="panel-foot">{% if c.missed %}<span class="swatch fill-missed"></span> {{ c.missed }} day{{ '' if c.missed == 1 else 's' }} with no backup: OmniMem wasn't running, or backups weren't paid for. {% endif %}A store that grows makes larger backups, so a sudden drop is worth a look before the older ones go.{% if s.unopenable %} The paler ones were sealed with another recovery code.{% endif %}</p>
+</section>
+{% endif %}
+
+<section class="list-section" aria-labelledby="held-h">
+  <h2 id="held-h" class="section-heading">Held by OmniMem Cloud <span class="count-chip">{{ s.count }}</span></h2>
+  <p class="section-note">Restoring one backs up what is here first, to the <a href="{{ admin }}/backups">Backups</a> page. A download is still sealed: <span class="mono">omnimem cloud backup restore --file</span> opens it on a machine that has the backup key.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="held-h">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Made</th>
+        <th scope="col" class="num-col">Size</th>
+        <th scope="col" class="num-col">Records</th>
+        <th scope="col">Kept until</th>
+        <th scope="col"><span class="visually-hidden">Actions</span></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for b in cloud.backups %}
+      <tr>
+        <th scope="row"><time>{{ b.made_at|epoch_datetime }}</time>{% if b.from %}<div class="text-dim">from {{ b.from }}</div>{% endif %}</th>
+        <td class="num-col">{{ b.size }}</td>
+        <td class="num-col">{% if b.records is not none %}{{ b.records|thousands }}{% else %}<span class="text-dim">—</span>{% endif %}</td>
+        <td><time>{{ b.kept_until_at|epoch_date }}</time></td>
+        <td class="actions-cell">
+          {% if b.opens %}
+          <form method="POST" action="{{ admin }}/cloud/backups/{{ b.id }}/restore" class="inline-form" data-confirm="Restore the backup made {{ b.made }}? What is here now is backed up first.">
+            <label class="check-inline" title="Also put back the settings the backup carries, secrets among them. They take effect at the next start.">
+              <input type="checkbox" name="settings" value="1"> and its settings
+            </label>
+            <button type="submit" class="btn btn-secondary btn-sm" aria-label="Restore the backup made {{ b.made }}">Restore</button>
+          </form>
+          {% else %}
+          <span class="badge badge-weak" title="This machine's key doesn't open it. The recovery code it was made with does.">sealed with another recovery code</span>
+          {% endif %}
+          <a href="{{ admin }}/cloud/backups/{{ b.id }}/download" class="btn btn-ghost btn-sm" title="Download it, still sealed" aria-label="Download the backup made {{ b.made }}, still sealed">Download</a>
+          <form method="POST" action="{{ admin }}/cloud/backups/{{ b.id }}/delete" class="inline-form" data-confirm="Delete the backup made {{ b.made }} from OmniMem Cloud? This cannot be undone.">
+            <button type="submit" class="btn btn-ghost btn-sm btn-ghost-danger" aria-label="Delete the backup made {{ b.made }}">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% elif not cloud.problem %}
+<section class="empty-panel" aria-labelledby="none-h">
+  <h2 id="none-h" class="section-heading">OmniMem Cloud holds no backups for your account yet</h2>
+  <p>The first arrives within a minute of backups being paid for in the OmniMem Cloud dashboard. Or make one now.</p>
+  <form method="POST" action="{{ admin }}/cloud/backups/now"><button type="submit" class="btn btn-primary btn-sm">Back up now</button></form>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

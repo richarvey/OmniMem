@@ -131,9 +131,9 @@ Set `DAYDREAM=hooks` (the Configuration page in OmniMem's settings panel, or `om
 
 OmniMem opens Hermes's database read-only and writes nothing to it or beside it.
 
-![The Session logs page, listing each client, where its sessions are kept and a Read now button](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page, with a card for each client, where its sessions are kept and a Read now button](../docs/images/guides/panel-daydream-sources.webp)
 
-*The **Session logs** page of the settings panel. Hermes Agent has a row of its own further down, and **Daydream now** reads every client at once.*
+*The **Sources** tab of the settings panel's **Daydream** page. Hermes Agent has a card of its own once its sessions are on this machine, and **Daydream now** reads every client at once.*
 
 You can also read past sessions whenever you like, without the hook: **Daydream now** in the settings panel, or `omnimem logs` from a terminal.
 

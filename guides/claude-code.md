@@ -213,7 +213,7 @@ With `DAYDREAM=hooks`, the SessionEnd hook hands each finished session over as i
 
 Claude Code deletes transcripts older than `cleanupPeriodDays` (30 by default) when it starts, so read them before then, or use the hook. The desktop app offers once to raise that to a year for you, in `~/.claude/settings.json` with a copy of the old file kept, and the panel's Session logs page says what it is now.
 
-![The Session logs page of OmniMem's settings panel, with Claude Code's transcripts folder in the first row](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, with a card for each client whose sessions are on this machine](../docs/images/guides/panel-daydream-sources.webp)
 
 *The Claude Code row says where its transcripts are, how many there are, and what `cleanupPeriodDays` means for them.*
 

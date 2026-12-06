@@ -124,7 +124,7 @@ copilot          GitHub Copilot     0 sessions recorded
 …
 ```
 
-You can also upload the file from **Chat: Export Chat...** on the settings panel's Session logs page.
+You can also upload the file from **Chat: Export Chat...** on the **Upload** tab of the settings panel's **Daydream** page.
 
 The adapter is built from VS Code's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
 

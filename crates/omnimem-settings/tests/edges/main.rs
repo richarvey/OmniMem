@@ -10,6 +10,7 @@ mod dashboard;
 mod feeds;
 mod logs;
 mod management;
+mod preview;
 mod skills;
 mod support;
 mod tunnel;

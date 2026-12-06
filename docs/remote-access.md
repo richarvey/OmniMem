@@ -215,7 +215,7 @@ It copies the config to `/var/lib/omnimem/wireguard/omnimem.conf` (readable by O
 | Command | What it does |
 |---|---|
 | `sudo omnimem-tunnel peer.conf` | Sets the tunnel up from a config file, as above |
-| `sudo omnimem-tunnel --allow` | Run once, then paste the config into the panel's **Tunnel** page, which shows the handshake and the traffic afterwards |
+| `sudo omnimem-tunnel --allow` | Run once, then paste the config into the panel's **Tunnel** page (at `/admin/tunnel`; it is in the menu only on an instance enrolled with OmniMem Cloud), which shows the handshake and the traffic afterwards |
 | `sudo omnimem-tunnel --off` | Takes the tunnel away again |
 | `sudo omnimem-tunnel --forbid` | Removes the permission. The cloud image has it from the start, so there the Tunnel page works without `--allow` |
 

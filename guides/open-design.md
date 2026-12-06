@@ -111,11 +111,11 @@ Open Design drives other agents for you (Claude Code, Codex, OpenCode and more),
 
 And the adapter is built from Open Design's source and hasn't been checked against a real install yet, including where the data folder is. If it reads your sessions wrongly, or not at all, please open an issue.
 
-A project's `.transcript.jsonl`, which Open Design writes when you finalise or hand off a design, can be uploaded on the settings panel's Session logs page instead.
+A project's `.transcript.jsonl`, which Open Design writes when you finalise or hand off a design, can be uploaded on the settings panel's **Daydream** page instead.
 
-![The Session logs page in OmniMem's settings panel, with its Sources, Upload, Scrub rules and History tabs](../docs/images/guides/panel-session-logs.webp)
+![The Daydream page in OmniMem's settings panel, with its Overview, Sessions, Sources, Upload and Scrub rules tabs](../docs/images/guides/panel-daydream.webp)
 
-*The **Session logs** page. A `.transcript.jsonl` goes in on the **Upload** tab.*
+*The **Daydream** page. A `.transcript.jsonl` goes in on the **Upload** tab.*
 
 ### OmniMem on another machine
 

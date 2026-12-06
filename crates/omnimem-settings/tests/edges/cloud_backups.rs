@@ -1,4 +1,4 @@
-//! The OmniMem Cloud half of `/backups`, against a stand-in for the app:
+//! `/cloud/backups` and the menu's Cloud section, against a stand-in for the app:
 //! what the page shows at each stage, that a recovery code is only ever in
 //! the page that answers the click, and where a restore's settings go.
 
@@ -21,6 +21,7 @@ struct Cloud {
     key: Mutex<bool>,
     unreachable: bool,
     deleted: Mutex<Vec<String>>,
+    tunnel: Option<omnimem_settings::CloudTunnel>,
 }
 
 impl CloudBackups for Cloud {
@@ -84,6 +85,9 @@ impl CloudBackups for Cloud {
         self.deleted.lock().unwrap().push(id.to_owned());
         Ok(())
     }
+    fn tunnel(&self) -> Option<omnimem_settings::CloudTunnel> {
+        self.tunnel.clone()
+    }
 }
 
 fn with(cloud: Cloud) -> (omnimem_settings::Panel, Arc<Cloud>) {
@@ -97,41 +101,106 @@ fn location(response: &axum::http::Response<Vec<u8>>) -> String {
     response.headers()["location"].to_str().unwrap().to_owned()
 }
 
+/// Nothing of OmniMem Cloud is in the menu, or on the Backups page, of an
+/// instance that isn't enrolled. Enrolled, the section appears without a
+/// restart, and goes again when the enrolment does.
 #[tokio::test]
-async fn the_page_has_no_cloud_section_until_the_app_offers_one() {
-    let (panel, _engine) = panel();
-    let page = text(&get(&panel, "/backups").await);
-    assert!(!page.contains("OmniMem Cloud"), "{page}");
+async fn the_menu_has_a_cloud_section_only_on_an_enrolled_instance() {
+    let cloud_link = r#"href="/admin/cloud/backups""#;
+    // The app gave the panel no way to OmniMem Cloud at all.
+    let (bare, _engine) = panel();
+    for uri in ["/", "/backups", "/tunnel"] {
+        let page = text(&get(&bare, uri).await);
+        assert!(!page.contains(cloud_link), "{uri}: {page}");
+        assert!(!page.contains(r#"nav-section-label">Cloud<"#), "{uri}");
+        assert!(!page.contains(r#"<span class="nav-label">Tunnel"#), "{uri}");
+    }
+    assert!(!text(&get(&bare, "/backups").await).contains("OmniMem Cloud"));
+    // The page itself isn't there either.
+    assert_eq!(get(&bare, "/cloud/backups").await.status(), 404);
+
+    // Offered, and not enrolled: still nothing in the menu or on Backups.
+    let (panel, _) = with(Cloud::default());
+    for uri in ["/", "/backups", "/tunnel"] {
+        let page = text(&get(&panel, uri).await);
+        assert!(!page.contains(cloud_link), "{uri}: {page}");
+        assert!(!page.contains(r#"<span class="nav-label">Tunnel"#), "{uri}");
+    }
+    // By its address, the page says how to enrol and offers nothing else.
+    let page = text(&get(&panel, "/cloud/backups").await);
+    assert!(page.contains("isn't enrolled with OmniMem Cloud"), "{page}");
+    assert!(page.contains("omnimem cloud enrol"), "{page}");
+    assert!(!page.contains("Make the backup key") && !page.contains("Back up now"));
+
+    // Enrolled: the section, with both its pages, on every page's menu.
+    let (panel, _) = with(Cloud {
+        enrolled: true,
+        ..Cloud::default()
+    });
+    for uri in ["/", "/backups", "/tunnel", "/daydream"] {
+        let page = text(&get(&panel, uri).await);
+        assert!(
+            page.contains(r#"nav-section-label">Cloud<"#),
+            "{uri}: {page}"
+        );
+        assert!(page.contains(cloud_link), "{uri}");
+        assert!(
+            page.contains(r#"href="/admin/tunnel" class="nav-link"#),
+            "{uri}"
+        );
+    }
+    // Each is marked as the page you are on, and Backups points across.
+    assert!(
+        text(&get(&panel, "/cloud/backups").await)
+            .contains(r#"aria-current="page"><span class="nav-label">Cloud backups"#)
+    );
+    assert!(
+        text(&get(&panel, "/tunnel").await)
+            .contains(r#"aria-current="page"><span class="nav-label">Tunnel"#)
+    );
+    assert!(
+        text(&get(&panel, "/backups").await)
+            .contains("are under <a href=\"/admin/cloud/backups\">Cloud backups</a>")
+    );
+    // A stylesheet needs no look at the enrolment.
+    assert_eq!(get(&panel, "/static/style.css").await.status(), 200);
 }
 
 #[tokio::test]
-async fn it_says_how_to_enrol_then_offers_a_key_then_lists_what_is_held() {
-    let (panel, _) = with(Cloud::default());
-    let page = text(&get(&panel, "/backups").await);
-    assert!(page.contains("isn't enrolled with OmniMem Cloud"));
-    assert!(!page.contains("Make the backup key"));
-
+async fn it_offers_a_key_then_lists_what_is_held_with_its_figures() {
     let (panel, cloud) = with(Cloud {
         enrolled: true,
         ..Cloud::default()
     });
-    let page = text(&get(&panel, "/backups").await);
+    let page = text(&get(&panel, "/cloud/backups").await);
     assert!(page.contains("Make the backup key") && page.contains("Use this code"));
     assert!(!page.contains("Back up now"), "nothing to seal with yet");
+    // The steps say where it has got to.
+    assert!(page.contains("Enrolled") && page.contains("Keep the recovery code"));
 
     *cloud.key.lock().unwrap() = true;
-    let page = text(&get(&panel, "/backups").await);
+    let page = text(&get(&panel, "/cloud/backups").await);
     assert!(page.contains("Back up now") && page.contains("Show the recovery code"));
+    assert!(page.contains("8,500") && page.contains("9.5 MB"), "{page}");
+    assert!(page.contains("from the old box"));
+    // The figures at the top: two held, 19 MB between them, and the newest
+    // is from long before today, which is said.
+    assert!(page.contains("<dt>Backups held</dt><dd>2</dd>"), "{page}");
+    assert!(page.contains("19.0 MB"), "{page}");
+    assert!(page.contains("The newest backup is"), "{page}");
+    // The chart is a column a day up to today, so the days since the
+    // newest backup show as days with none.
+    assert!(page.contains("A backup a day"), "{page}");
     assert!(
-        page.contains("8500") && page.contains("9742.0 KB"),
+        page.contains("class=\"fill-missed\"") && page.contains(": no backup</title>"),
         "{page}"
     );
-    assert!(page.contains("from the old box"));
+    assert!(page.contains("with no backup: OmniMem wasn"), "{page}");
     // One it can't open is listed, to download or delete, not to restore.
-    assert!(page.contains("/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore"));
-    assert!(!page.contains("/backups/cloud/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/restore"));
-    assert!(page.contains("Sealed with another recovery code"));
-    assert!(page.contains("/backups/cloud/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/download"));
+    assert!(page.contains("/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore"));
+    assert!(!page.contains("/cloud/backups/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/restore"));
+    assert!(page.contains("sealed with another recovery code"));
+    assert!(page.contains("/cloud/backups/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/download"));
     assert!(!page.contains(CODE), "never shown unasked");
 }
 
@@ -141,7 +210,7 @@ async fn a_recovery_code_is_only_in_the_page_that_answers_the_click() {
         enrolled: true,
         ..Cloud::default()
     });
-    let made = post(&panel, "/backups/cloud/key", "").await;
+    let made = post(&panel, "/cloud/backups/key", "").await;
     assert_eq!(made.status(), 200, "the page itself, not a redirect");
     assert_eq!(made.headers()["cache-control"], "no-store");
     assert!(!made.headers().contains_key("location"));
@@ -149,15 +218,15 @@ async fn a_recovery_code_is_only_in_the_page_that_answers_the_click() {
     assert!(page.contains(CODE) && page.contains("Write it down now"));
     assert!(page.contains("There is no reset"));
 
-    let shown = post(&panel, "/backups/cloud/code", "").await;
+    let shown = post(&panel, "/cloud/backups/code", "").await;
     assert_eq!(shown.status(), 200);
     assert_eq!(shown.headers()["cache-control"], "no-store");
     assert!(text(&shown).contains(CODE));
     // And gone again on the next look.
-    assert!(!text(&get(&panel, "/backups").await).contains(CODE));
+    assert!(!text(&get(&panel, "/cloud/backups").await).contains(CODE));
 
     // A code typed in wrong is refused in words, without the code in them.
-    let wrong = post(&panel, "/backups/cloud/key", "code=ABCD-EFGH").await;
+    let wrong = post(&panel, "/cloud/backups/key", "code=ABCD-EFGH").await;
     assert_eq!(wrong.status(), 303);
     let to = location(&wrong);
     assert!(to.contains("error=") && to.contains("mistake"), "{to}");
@@ -180,7 +249,7 @@ async fn a_restore_puts_settings_back_only_when_asked_and_secrets_where_secrets_
 
     let plain = post(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
         "",
     )
     .await;
@@ -195,7 +264,7 @@ async fn a_restore_puts_settings_back_only_when_asked_and_secrets_where_secrets_
 
     let asked = post(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
         "settings=1",
     )
     .await;
@@ -213,7 +282,7 @@ async fn a_restore_puts_settings_back_only_when_asked_and_secrets_where_secrets_
 
     let other = post(
         &panel,
-        "/backups/cloud/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/restore",
+        "/cloud/backups/bkp_bbbbbbbbbbbbbbbbbbbbbbbb/restore",
         "settings=1",
     )
     .await;
@@ -234,7 +303,7 @@ async fn without_a_secret_store_a_restores_secrets_are_left_out_not_written_in_p
 
     let asked = post(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
         "settings=1",
     )
     .await;
@@ -270,7 +339,7 @@ async fn settings_that_cant_be_put_back_are_said_beside_the_records_that_were() 
 
     let asked = post(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/restore",
         "settings=1",
     )
     .await;
@@ -312,12 +381,12 @@ async fn it_backs_up_downloads_and_deletes_and_says_when_the_cloud_cannot_be_rea
         key: Mutex::new(true),
         ..Cloud::default()
     });
-    let now = post(&panel, "/backups/cloud/now", "").await;
+    let now = post(&panel, "/cloud/backups/now", "").await;
     assert!(location(&now).contains("message=Backed%20up%208500"));
 
     let file = get(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/download",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/download",
     )
     .await;
     assert_eq!(file.status(), 200);
@@ -329,7 +398,7 @@ async fn it_backs_up_downloads_and_deletes_and_says_when_the_cloud_cannot_be_rea
 
     let gone = post(
         &panel,
-        "/backups/cloud/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/delete",
+        "/cloud/backups/bkp_aaaaaaaaaaaaaaaaaaaaaaaa/delete",
         "",
     )
     .await;
@@ -345,10 +414,76 @@ async fn it_backs_up_downloads_and_deletes_and_says_when_the_cloud_cannot_be_rea
         unreachable: true,
         ..Cloud::default()
     });
-    let page = text(&get(&panel, "/backups").await);
+    let page = text(&get(&panel, "/cloud/backups").await);
     assert!(page.contains("could not reach https://api.omnimem.cloud"));
     assert!(
-        page.contains("Create backup"),
-        "the rest of the page still works"
+        page.contains("OmniMem Cloud couldn&#x27;t be asked.")
+            || page.contains("couldn't be asked."),
+        "{page}"
     );
+    // What can still be done is still offered, and the local page is untouched.
+    assert!(page.contains("Back up now"), "{page}");
+    assert!(
+        text(&get(&panel, "/backups").await).contains("Create backup"),
+        "the Backups page doesn't wait on OmniMem Cloud"
+    );
+}
+
+/// The tunnel page says what OmniMem Cloud offers an enrolled instance,
+/// beside a config of the person's own, and nothing of it to anyone else.
+#[tokio::test]
+async fn the_tunnel_page_says_what_omnimem_cloud_offers_an_enrolled_instance() {
+    let offered = |asks, public_url: Option<&str>, withdrawn| Cloud {
+        enrolled: true,
+        tunnel: Some(omnimem_settings::CloudTunnel {
+            asks,
+            public_url: public_url.map(str::to_owned),
+            withdrawn,
+        }),
+        ..Cloud::default()
+    };
+    // Not enrolled, the page is the person's own WireGuard server and no more.
+    let (panel, _) = with(Cloud {
+        tunnel: offered(true, Some("https://harbour.tunnel.omnimem.cloud"), false).tunnel,
+        ..Cloud::default()
+    });
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(!page.contains("OmniMem Cloud"), "{page}");
+    assert!(page.contains("Your WireGuard server"), "{page}");
+
+    // Enrolled and asking, with nothing offered yet.
+    let (panel, _) = with(offered(true, None, false));
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(
+        page.contains("asks OmniMem Cloud about once a minute"),
+        "{page}"
+    );
+    assert!(page.contains("Your own WireGuard server"), "{page}");
+    assert!(page.contains("No tunnel is running."), "{page}");
+
+    // Offered: the name it will be reached by, before the tunnel is up.
+    let (panel, _) = with(offered(
+        true,
+        Some("https://harbour.tunnel.omnimem.cloud"),
+        false,
+    ));
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(
+        page.contains("https://harbour.tunnel.omnimem.cloud"),
+        "{page}"
+    );
+    assert!(page.contains("it isn't up yet"), "{page}");
+    assert!(page.contains("in force"), "{page}");
+
+    // Taken back by OmniMem Cloud, and switched off from this side.
+    let (panel, _) = with(offered(
+        true,
+        Some("https://harbour.tunnel.omnimem.cloud"),
+        true,
+    ));
+    assert!(text(&get(&panel, "/tunnel").await).contains("has taken its tunnel back"));
+    let (panel, _) = with(offered(false, None, false));
+    let page = text(&get(&panel, "/tunnel").await);
+    assert!(page.contains("CLOUD_TUNNEL"), "{page}");
+    assert!(page.contains(r#"href="/admin/configuration#setting-CLOUD_TUNNEL""#));
 }

@@ -189,9 +189,9 @@ omnimem logs import --client opencode        # read them
 
 With `DAYDREAM=hooks` and the plugin installed, OpenCode tells OmniMem when a session goes idle and it is read then.
 
-![The Session logs page in OmniMem's settings panel, listing each client, where its sessions are and a Read now button](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, with a card for each client, where its sessions are and a Read now button](../docs/images/guides/panel-daydream-sources.webp)
 
-*The same thing without a terminal: the **Session logs** page lists each client and where its sessions are, with **Read now** beside it.*
+*The same thing without a terminal: the **Sources** tab of the **Daydream** page has a card for each client whose sessions are here, with **Read now** on it.*
 
 The adapter is built from OpenCode's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
 

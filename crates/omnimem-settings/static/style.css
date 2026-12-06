@@ -2667,3 +2667,24 @@ h2.review-source { font-size: inherit; font-weight: inherit; }
   .config-toolbar .jump-list { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 0.25rem; }
   .config-toolbar .domain-chip { white-space: nowrap; }
 }
+
+/* Cloud: backups held by OmniMem Cloud, and the tunnel. */
+.code-card { display: grid; gap: 0.6rem; margin-bottom: 1.25rem; max-width: 48rem; white-space: normal; }
+.recovery-code { font-size: 16px; line-height: 1.9; color: var(--text-heading); word-spacing: 0.2rem; user-select: all; overflow-wrap: anywhere; }
+.steps-setup .step-link { cursor: default; }
+.steps-setup .step-link:hover { background: var(--surface-card); border-color: var(--border-card); }
+.steps-setup .step:last-child .step-link { border-color: var(--border-card); box-shadow: none; }
+.steps-setup .step-done .step-num { color: var(--green); }
+.steps-setup .step .step-now, .steps-setup .step .step-now:hover { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.fill-faint { fill: var(--text-faint); background: var(--text-faint); }
+.chart-wrap-plain { padding-left: 0; }
+.btn-ghost-danger { color: var(--red); }
+.btn-ghost-danger:hover { color: var(--red); background: rgba(215, 106, 85, 0.1); }
+.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; font-size: 14px; color: var(--text); margin-bottom: 0.75rem; }
+.status-line:last-child { margin-bottom: 0; }
+.tunnel-now, .tunnel-now ~ .panel { margin-bottom: 1rem; }
+.panel > p:not([class]) { font-size: 14px; color: var(--text-body); }
+.panel > .props { margin-bottom: 0.9rem; }
+.panel > .stack-form { margin-top: 0.75rem; }
+.figure-row dd .text-dim { display: inline-block; }
+.fill-missed { fill: var(--yellow); background: var(--yellow); }

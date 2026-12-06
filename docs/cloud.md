@@ -93,7 +93,7 @@ It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This i
 - **It never reroutes your machine**: only the tunnel's own network goes down it
 - **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
 
-A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's **Tunnel** page shows whichever is running. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
+A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's **Tunnel** page, in the sidebar's **Cloud** section once the instance is enrolled, shows whichever is running, the name it is reached by, and what OmniMem Cloud offers. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
 
 ## Backups
 
@@ -101,7 +101,7 @@ For $3 a month an instance, OmniMem Cloud keeps a backup a day for two months. I
 
 ### Switching them on
 
-Switch backups on for the instance in the dashboard, then make its key. In the instance's settings panel that is **Backups**, under OmniMem Cloud, **Make the backup key**; or on the machine:
+Switch backups on for the instance in the dashboard, then make its key. In the instance's settings panel that is **Cloud backups**, in the sidebar's **Cloud** section, then **Make the backup key**; or on the machine:
 
 ```bash
 omnimem cloud backup setup
@@ -109,7 +109,7 @@ omnimem cloud backup setup
 
 Either way it makes the key and shows the recovery code, 14 groups of four characters. Put it in a password manager or on paper, somewhere that isn't this machine. `omnimem cloud backup code` prints it again for as long as the machine is alive. A running OmniMem tells the control plane the key is ready within a minute, takes the first backup straight away and then one a day at the time you set in the dashboard.
 
-The panel's Backups page then lists what OmniMem Cloud holds for your account, each to restore (with its settings, if you tick the box), download or delete, with **Back up now** and **Show the recovery code** above the list. The same from the command line:
+The **Cloud backups** page then lists what OmniMem Cloud holds for your account, each to restore (with its settings, if you tick the box), download or delete, with **Back up now** and **Show the recovery code** at the top. Above the list it says how many are held, how long ago the newest was made and when the oldest goes, and draws a column for each day, so a day with no backup shows. The **Cloud** section, with this page and **Tunnel**, is in the sidebar only on an enrolled instance, and appears within a few seconds of `omnimem cloud enrol` without a restart. The same from the command line:
 
 | Command | What it does |
 |---|---|

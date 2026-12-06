@@ -156,7 +156,7 @@ async fn the_page_describes_a_saved_config_without_its_keys() {
         "{page}"
     );
     assert!(
-        page.contains("routing <span class=\"mono\">10.66.66.0/24</span>"),
+        page.contains("<dt>Routing</dt><dd class=\"mono\">10.66.66.0/24</dd>"),
         "{page}"
     );
     assert!(
@@ -183,7 +183,10 @@ async fn the_page_says_how_a_running_tunnel_is_doing() {
     panel.set_tunnel_status(cell.clone());
 
     let page = text(&get(&panel, "/tunnel").await);
-    assert!(page.contains("connected"), "{page}");
+    assert!(
+        page.contains(r#"<span class="indicator ok">Connected</span>"#),
+        "{page}"
+    );
     assert!(page.contains("http://10.66.66.2:8765"), "{page}");
     assert!(
         page.contains("192.0.2.1:51820") && page.contains("40 s ago"),

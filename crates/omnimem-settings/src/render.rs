@@ -140,7 +140,10 @@ pub(crate) const LOGS_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-u
 #[derive(Clone, Copy)]
 pub(crate) struct PageCsp(pub &'static str);
 
-pub(crate) fn environment(notice: Arc<RwLock<Option<String>>>) -> Environment<'static> {
+pub(crate) fn environment(
+    notice: Arc<RwLock<Option<String>>>,
+    cloud_enrolled: Arc<std::sync::atomic::AtomicBool>,
+) -> Environment<'static> {
     let mut env = Environment::new();
     env.set_auto_escape_callback(|_| AutoEscape::Html);
     env.set_formatter(|out, state, value| match value.as_str() {
@@ -220,6 +223,10 @@ pub(crate) fn environment(notice: Arc<RwLock<Option<String>>>) -> Environment<'s
             .ok()
             .and_then(|n| n.clone())
             .unwrap_or_default()
+    });
+    // Whether the menu has a Cloud section: only on an enrolled instance.
+    env.add_function("cloud_enrolled", move || {
+        cloud_enrolled.load(std::sync::atomic::Ordering::Relaxed)
     });
     for (name, source) in TEMPLATES {
         env.add_template(name, source)
@@ -303,7 +310,7 @@ mod tests {
 
     #[test]
     fn a_pager_shows_one_ellipsis_per_gap() {
-        let env = environment(Arc::default());
+        let env = environment(Arc::default(), Arc::default());
         let render = |page: i64, total_pages: i64| {
             env.get_template("partials/pagination.html")
                 .unwrap()
@@ -326,7 +333,7 @@ mod tests {
 
     #[test]
     fn escaping_matches_markupsafe() {
-        let mut env = environment(Arc::default());
+        let mut env = environment(Arc::default(), Arc::default());
         env.add_template("t", "{{ v }}").unwrap();
         let rendered = env
             .get_template("t")
@@ -338,7 +345,7 @@ mod tests {
 
     #[test]
     fn every_template_parses() {
-        let env = environment(Arc::default());
+        let env = environment(Arc::default(), Arc::default());
         assert!(env.get_template("base.html").is_ok());
         assert!(
             env.get_template("partials/token_overhead_content.html")
@@ -349,7 +356,7 @@ mod tests {
 
     #[test]
     fn query_values_are_percent_encoded_by_the_filter() {
-        let mut env = environment(Arc::default());
+        let mut env = environment(Arc::default(), Arc::default());
         env.add_template("t", "?project={{ v | urlquote }}")
             .unwrap();
         let rendered = env
@@ -408,7 +415,7 @@ mod tests {
 
     #[test]
     fn the_base_template_sets_the_content_security_policy() {
-        let env = environment(Arc::default());
+        let env = environment(Arc::default(), Arc::default());
         let html = env
             .get_template("base.html")
             .unwrap()

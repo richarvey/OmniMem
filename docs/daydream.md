@@ -61,22 +61,38 @@ hermes           Hermes Agent       0 sessions recorded
 
 ## In the settings panel
 
-**Session logs** in the sidebar does all of the above without a terminal. **Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, marked as daydream's, with how many sessions it came from.
+**Daydream** in the sidebar, under Memory, does all of the above without a terminal. **Daydream now** is at the top of the page. What it suggests appears under **Unconfirmed**, in a group of its own, with how many sessions each came from. (Until 7.2.0-rc2 the page was **Session logs**, under System; its old address still leads here.)
 
-![The Session logs page, with the Daydream now button and the Sources tab listing each client and where its sessions are](images/guides/panel-session-logs.webp)
+![The Daydream page's Overview: the steps from sessions read to suggestions confirmed, sessions by week, what was noticed and why calls failed](images/guides/panel-daydream.webp)
 
-*The **Sources** tab: one row for each client, the folder its sessions are in, and **Read now**.*
+*The **Overview** tab. Each of the four counts at the top is a link to what it counts.*
 
 | Tab | What it does |
 |---|---|
-| **Sources** | Every client, where it keeps its sessions and what has been read. **Read now** reads one client's logs, and each folder has a switch. A client with no files to read shows the lines to give its agent |
+| **Overview** | What has been read and what came of it. Four counts in a row, each a link: sessions read, the ones something was noticed in, suggestions made, and how many you have confirmed. Under them, sessions by week (by when each took place, with the figures as a table too), what was noticed by kind and why calls failed, where the suggestions stand, what the scrub gate took out by rule, and the sessions by client and by project. A session the gate held is said at the top, with a link to it |
+| **Sessions** | The sessions read, newest first, filtered by client, by project, to the ones something was noticed in, or to the ones held. Each row opens the session's own page. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too |
+| **Sources** | A card for each client whose sessions are on this machine: the folder, how many logs and when they were last read, a switch for the folder, and **Read now**. Clients with no files to read each open to the lines to give their agent. The clients OmniMem can read that aren't on this machine are folded away at the foot |
 | **Upload** | A log, or a zip of them. When you choose a file it is scanned in your browser first, by the same rules compiled to WebAssembly, and you see what the gate finds (a count for each rule, never what it found) before anything is sent. It is scanned again when it arrives, and the upload itself is never kept |
-| **Scrub rules** | The rules in force and how often each fired in the last 30 days, your own rule files and allowlist, your own secrets, and a box to try some text against the rules |
-| **History** | The sessions read. One that was held can be released, and any can be deleted, which takes its signals and what the audit log said of it too |
+| **Scrub rules** | The rules that took something out in the last 30 days, most first, and every rule in the order they run; your own rule files and allowlist, your own secrets, and a box to try some text against the rules |
 
-On a server, **Sources** shows no folders and no **Read now**: OmniMem looks under the home of the user it runs as (`/var/lib/omnimem` for the package), the service's sandbox can't see `/home` at all, and your sessions are on the machine you work on. They reach a server by **Upload**, or by the agent reporting its own session with `submit_session_log`, and the page says so.
+![The Sources tab, with a card for each client whose sessions are on this machine and the others folded away](images/guides/panel-daydream-sources.webp)
 
-To see what daydream has made, open **Memories**, then **More filters**, and pick **Daydreamed from session logs** under *Where it came from* (the History tab links there). Each such row is marked *daydreamed*, with *unconfirmed* until you have accepted it. A suggestion comes from a pattern across several sessions, so it isn't tied to one log.
+*The **Sources** tab: a card for each client that is here, the folder its sessions are in, and **Read now**.*
+
+### A session's own page
+
+Opening a session shows what OmniMem keeps of it, which is an index and none of its words:
+
+- **Turn by turn**: a strip with a square for each turn, marked where a call failed, where it was put right, and where you corrected the agent.
+- **What was noticed**: each thing a detector found, with the turn it was at, what kind it is, why the call failed, and whether that was known from the log or read from what the call printed.
+- **Suggestions it counted towards**: the memories daydream made from patterns this session was part of, each a link, and each saying whether you have confirmed it. The memory's own page has the same link the other way, under **Where daydream saw this**, listing every session it was seen in.
+- **What the gate took out**, by rule, and where the session came from.
+
+![A session's page: a strip of its turns, what was noticed at each, and the suggestions it counted towards](images/guides/panel-daydream-session.webp)
+
+On a server, **Sources** has no cards and no **Read now**: OmniMem looks under the home of the user it runs as (`/var/lib/omnimem` for the package), the service's sandbox can't see `/home` at all, and your sessions are on the machine you work on. They reach a server by **Upload**, or by the agent reporting its own session with `submit_session_log`, and the page says so.
+
+To see what daydream has made, follow **suggestions made** on the Overview, or open **Memories**, then **More filters**, and pick **Daydreamed from session logs** under *Where it came from*. Each such row is marked *daydreamed*, with *unconfirmed* until you have accepted it. A suggestion comes from a pattern across several sessions, so it isn't tied to one log.
 
 ## In the tray menu
 

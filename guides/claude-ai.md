@@ -118,9 +118,9 @@ remembering decisions with remember() as you go; this is as well, not instead.
 
 OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while `DAYDREAM=off`.
 
-![The Session logs page of OmniMem's settings panel, with a row for each client](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, with the clients that have no files to read listed under the ones that do](../docs/images/guides/panel-daydream-sources.webp)
 
-*The Session logs page. The claude.ai row has no folder to read: its sessions come from the agent.*
+*The **Daydream** page's **Sources** tab. claude.ai is under **Clients with no files to read**: its sessions come from the agent.*
 
 ## How the sign-in works
 

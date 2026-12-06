@@ -87,7 +87,9 @@ pub use access::{
     AccessConfig, PRINTED_CODE_LIFETIME, TRAY_CODE_LIFETIME, admin_panel_enabled,
     mint_sign_in_code, sign_in_url,
 };
-pub use cloud_backups::{CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored};
+pub use cloud_backups::{
+    CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored, CloudTunnel,
+};
 pub use configuration::{
     SecretStore, SettingsFileSecrets, secret_settings, set_file_setting, setting_names,
 };
@@ -140,6 +142,10 @@ pub(crate) struct Shared {
     tunnel_status: RwLock<TunnelStatusCell>,
     /// The app's way to OmniMem Cloud's backups, when it has one.
     cloud_backups: RwLock<Option<Arc<dyn CloudBackups>>>,
+    /// Whether this instance is enrolled with OmniMem Cloud, as last read,
+    /// which is what puts the Cloud section in the menu; and when it was.
+    cloud_enrolled: Arc<std::sync::atomic::AtomicBool>,
+    cloud_checked: Mutex<Option<Instant>>,
     /// A note from the app for every page (no tray icon, say).
     notice: Arc<RwLock<Option<String>>>,
     templates: Environment<'static>,
@@ -236,6 +242,7 @@ impl Default for Panel {
 impl Panel {
     pub fn new() -> Self {
         let notice = Arc::new(RwLock::new(None));
+        let cloud_enrolled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state = PanelState(Arc::new(Shared {
             engine: RwLock::new(None),
             failure: RwLock::new(None),
@@ -246,8 +253,10 @@ impl Panel {
             data_dir: RwLock::new(None),
             tunnel_status: RwLock::new(Arc::new(Mutex::new(None))),
             cloud_backups: RwLock::new(None),
+            cloud_enrolled: cloud_enrolled.clone(),
+            cloud_checked: Mutex::new(None),
             notice: notice.clone(),
-            templates: render::environment(notice),
+            templates: render::environment(notice, cloud_enrolled),
             caches: Mutex::new(Caches::default()),
         }));
         let router = Router::new()
@@ -399,12 +408,13 @@ impl Panel {
             .route("/backups/{filename}/download", get(backups::download))
             .route("/backups/{filename}/restore", post(backups::restore))
             .route("/backups/{filename}/delete", post(backups::delete))
-            .route("/backups/cloud/key", post(cloud_backups::make_key))
-            .route("/backups/cloud/code", post(cloud_backups::recovery_code))
-            .route("/backups/cloud/now", post(cloud_backups::now))
-            .route("/backups/cloud/{id}/restore", post(cloud_backups::restore))
-            .route("/backups/cloud/{id}/download", get(cloud_backups::download))
-            .route("/backups/cloud/{id}/delete", post(cloud_backups::delete))
+            .route("/cloud/backups", get(cloud_backups::list))
+            .route("/cloud/backups/key", post(cloud_backups::make_key))
+            .route("/cloud/backups/code", post(cloud_backups::recovery_code))
+            .route("/cloud/backups/now", post(cloud_backups::now))
+            .route("/cloud/backups/{id}/restore", post(cloud_backups::restore))
+            .route("/cloud/backups/{id}/download", get(cloud_backups::download))
+            .route("/cloud/backups/{id}/delete", post(cloud_backups::delete))
             .route(
                 "/configuration",
                 get(configuration::form).post(configuration::save),
@@ -413,6 +423,10 @@ impl Panel {
         let router = router
             .fallback(pages::pending)
             .layer(axum::middleware::from_fn(pages::remember_here))
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                cloud_backups::refresh_enrolment,
+            ))
             .with_state(state.clone());
         Self { state, router }
     }

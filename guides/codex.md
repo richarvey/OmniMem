@@ -206,9 +206,9 @@ omnimem logs import --client codex        # read them
 
 Codex has no hook for a session ending, so there is nothing to set up: read them when you like.
 
-![The Session logs page in OmniMem's settings panel, listing each client, where its sessions are and a Read now button](../docs/images/guides/panel-session-logs.webp)
+![The Sources tab of the Daydream page in OmniMem's settings panel, with a card for each client, where its sessions are and a Read now button](../docs/images/guides/panel-daydream-sources.webp)
 
-*The same thing without a terminal: **Read now** on Codex's row of the **Session logs** page.*
+*The same thing without a terminal: **Read now** on Codex's card, on the **Sources** tab of the **Daydream** page.*
 
 The adapter is built from Codex's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.
 

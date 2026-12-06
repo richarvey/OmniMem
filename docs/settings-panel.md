@@ -64,7 +64,7 @@ In the order the sidebar lists them:
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Namespace counts and state breakdowns, recent activity, the enrichment queue, and a version check (a marker in the sidebar, from `UPDATE_CHECK`). Counts are cached for `DASHBOARD_STATS_TTL` seconds (60) |
+| **Dashboard** | What needs your attention, memories added by week, namespace counts and state breakdowns, the busiest projects, experience, article intake, daydream, recent activity, the enrichment queue, and a version check (a marker in the sidebar, from `UPDATE_CHECK`). Counts are cached for `DASHBOARD_STATS_TTL` seconds (60) |
 | **New memory** | Store a memory, with the duplicate check shown inline and the namespace defaults for licence and provenance |
 | **Search** | Semantic search through the full recall pipeline, weak matches marked. **True on** and **Known on** ask what was true, or what OmniMem believed, on a day ([bi-temporal memory](bitemporal.md)). A memory's own page shows when it was true and lets you change it |
 | **Unconfirmed** | Facts and preferences OmniMem concluded for itself that nothing has vouched for yet, and what daydream suggests from your session logs. You confirm the right ones and reject the wrong ones. An agent can't |
@@ -74,27 +74,39 @@ In the order the sidebar lists them:
 | A memory's own page | Full content and metadata, experience data and contradictions. Edit tags, set the licence (with an optional note) and the provenance, through the same engine as `retag`, `set_licence` and `set_provenance`, so extracted facts follow and `updated_at` isn't touched |
 | **Projects** | List, create, edit and delete projects, with domain chips, a domain filter, a **Suggest** button that drafts domains from the stack and recurring tags, and bulk deprioritise and reinstate |
 | **Skills** | Compiled skills with their rules, sources and load counts, plus **Pending proposals**: every stashed draft or diff, including ones an agent proposed over MCP, each with **Accept** and **Discard** (a count shows beside the Skills link while any wait; `HUMAN_APPROVAL` is on the Configuration page). **New skill** runs the same propose-and-accept gate as `compile_skill`, and refuses a domain that already has a skill (recompiles stay with the MCP tool, which shows the diff). Skills can be deleted but never edited |
-| **Experience** | Effort stats, outcomes, breakthroughs and the most effortful work, with the graveyard on its own page (**Graveyard**, under it in the sidebar) |
+| **Daydream** | What OmniMem has learned from your agents' session logs, and everything that decides what it may read. See [below](#daydream) |
+| **Experience** | How attempts ended (one bar, each part a link to its memories) and how hard they were (a column for each effort from 1 to 5, split by how it ended), then breakthroughs and the most effortful work, with the graveyard on its own page (**Graveyard**, under it in the sidebar) |
 | **RSS feeds** | Edit the reading list: URLs, topics, mode, project label, licence and skill influence scores. Upload or download `feeds.yml` whole. Every change is mirrored for the skill compiler and picked up by the scheduler. See [RSS feeds and the knowledge base](rss-knowledge.md) |
 | **Suppressions** | Add and remove suppressed topics |
 | **Audit log** | The log of changes (see [the audit log](audit-log.md)), newest first, filtered by key, actor, action and date. Each memory's page has a **History** section with its own rows |
-| **Telemetry** | Most recalled, gone cold (no recall in `TELEMETRY_COLD_DAYS`, 60), never recalled, skills included |
-| **Token overhead** | What OmniMem costs an agent's context before any tool is called (the instructions, tool schemas and deferred tool names, measured from what the server sends), plus per-tool call counts, durations and errors with a reset button. A button on the Telemetry page opens it |
-| **Session logs** | [Daydream](daydream.md), from 7.2. **Daydream now** is at the top of the page, and its four tabs are described [below](#session-logs) |
-| **Backups** | Create, upload (up to 100 MB), preview, restore, download and delete backups. Tick **Include RSS feeds** to put the reading list in a new backup, and **Include audit log** to put the audit log in. Restoring a backup that has an audit log adds the rows you don't have, and restoring a backup that has feeds adds the ones you don't already list (matched by URL) and leaves the rest alone. Restores go through the same path as `restore_from_file`, so every migration runs and memories are re-embedded |
-| **Configuration** | Everything a headless install sets as environment variables. See [Configuration](#configuration) below |
-| **Tunnel** | The WireGuard tunnel out to a server of your own, on a Linux server: how it is doing (the handshake, the traffic, or why it is down), and a box to paste a peer config into. A config is only taken where OmniMem could bring it up and a token or OAuth is set, and its keys are never shown again. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) |
+| **Telemetry** | Two tabs. **Recall**: how much of the store recall reaches (recalled lately, gone cold, never recalled, as one bar), then the most recalled with a bar each, what has gone cold (no recall in `TELEMETRY_COLD_DAYS`, 60) and what has never been recalled, skills included. **Token overhead**: what OmniMem costs an agent's context before any tool is called (the instructions, tool definitions and deferred tool names, measured from what the server sends, as shares of one bar), then calls, time, tokens and errors for each tool with a reset button |
+| **Backups** | Create, upload (up to 100 MB), preview, restore, download and delete the backups kept on this machine. Tick **Include RSS feeds** to put the reading list in a new backup, and **Include audit log** to put the audit log in. Restoring a backup that has an audit log adds the rows you don't have, and restoring a backup that has feeds adds the ones you don't already list (matched by URL) and leaves the rest alone. Restores go through the same path as `restore_from_file`, so every migration runs and memories are re-embedded |
+| **Configuration** | Everything a headless install sets as environment variables, with a box to find a setting by its name or what it does. See [Configuration](#configuration) below |
 
-### Session logs
+**Daydream** sits under Memory, after Skills: [daydream](daydream.md), from 7.2, with **Daydream now** at the top of the page. Its tabs are described [below](#daydream).
+
+### Cloud
+
+Two more pages appear in a **Cloud** section of the sidebar once the instance is enrolled with [OmniMem Cloud](cloud.md) (`omnimem cloud enrol <code>`), within a few seconds and without a restart. An instance that isn't enrolled has no Cloud section, and nothing about OmniMem Cloud on any page.
+
+| Page | What it does |
+|---|---|
+| **Cloud backups** | The backups OmniMem Cloud holds for the account: how many, how long ago the newest was made and what it holds, what they come to, and when the oldest goes; a chart with a column a day, so a day with no backup shows; and the list, each to restore (with its settings, if you tick the box), download still sealed, or delete. Before there is a backup key the page offers to make one or to take one from a recovery code, and shows the code once. **Back up now** and **Show the recovery code** are at the top |
+| **Tunnel** | The WireGuard tunnel OmniMem calls out along, on a Linux server: whether it is connected, the name OmniMem Cloud's proxy forwards to it, and for each server the last handshake and the traffic. Below that, what OmniMem Cloud offers, and a box to paste the peer config of a WireGuard server of your own, which takes its place. A config is only taken where OmniMem could bring it up and a token or OAuth is set, and its keys are never shown again |
+
+The Tunnel page is also there for a WireGuard server of your own on an instance that isn't enrolled, at `/admin/tunnel`: it isn't in the menu, and the dashboard links to it once a tunnel is saved or running. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server).
+
+### Daydream
 
 | Tab | What it does |
 |---|---|
-| **Sources** | Lists every client, where it keeps its sessions and what has been read, with **Read now** for each and a switch for each folder. A client with no files to read shows the lines to give its agent instead |
+| **Overview** | Sessions read, the ones something was noticed in, suggestions made and how many you have confirmed, each a link to what it counts; sessions by week; what was noticed and why calls failed; where the suggestions stand; what the scrub gate took out; and the sessions by client and by project |
+| **Sessions** | The sessions read, filtered by client, project, what was found and what is held, with **Release** for one that was held and **Delete** for any. Each opens a page of its own: a strip of its turns, what was noticed at which turn, what the gate took out by rule, and the suggestions it counted towards |
+| **Sources** | A card for each client whose sessions are on this machine, with **Read now** and a switch for each folder. A client with no files to read opens to the lines to give its agent, and the clients that aren't here are folded away |
 | **Upload** | Takes a log or a zip of them (up to `MAX_UPLOAD_MB`, 100), scans it in your browser before anything is sent and shows what the scrub gate finds, by rule and never by value, then imports it |
-| **Scrub rules** | Lists the rules in force with how often each fired in the last 30 days, takes your own rule files (gitleaks' format, refused if they don't compile), allowlist entries and secrets of your own (kept as a fingerprint: only the label, length and date are ever shown), and has a box to try a piece of text against the rules, which is checked and thrown away |
-| **History** | Lists the sessions read, with **Release** for one that was held and **Delete** for any |
+| **Scrub rules** | Lists the rules that took something out in the last 30 days and every rule in force, takes your own rule files (gitleaks' format, refused if they don't compile), allowlist entries and secrets of your own (kept as a fingerprint: only the label, length and date are ever shown), and has a box to try a piece of text against the rules, which is checked and thrown away |
 
-What daydream suggests appears under **Unconfirmed**, marked as daydream's.
+What daydream suggests appears under **Unconfirmed**, in a group of its own, and a suggested memory's page lists the sessions it was seen in.
 
 ### Skill export and import
 
