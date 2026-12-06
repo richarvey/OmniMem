@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block title %}Daydream — OmniMem{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1>Daydream</h1>
+    <p class="page-intro">OmniMem learning from the sessions you actually had. It reads a log when you ask it to, takes the secrets out before anything is stored, and keeps an index and not the conversation. What it finds is only a suggestion until you accept it.</p>
+  </div>
+  <div class="header-actions">
+    <form method="POST" action="{{ admin }}/daydream/now">
+      <button type="submit" class="btn btn-primary btn-sm"{% if data.mode == 'off' %} disabled aria-describedby="daydream-off"{% endif %}>Daydream now</button>
+    </form>
+  </div>
+</header>
+
+{% if message %}
+<div class="flash flash-success" role="status">
+  {{ message }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if error %}
+<div class="flash flash-error" role="alert">
+  {{ error }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if data.gate_error %}
+<div class="callout callout-danger" role="alert">
+  <strong>No log can be read at the moment.</strong> {{ data.gate_error }} Fix or switch off the rule file under <a href="{{ admin }}/daydream?tab=rules">Scrub rules</a>: OmniMem won't read a log with fewer rules than you asked for.
+</div>
+{% endif %}
+
+{% if data.mode == 'off' %}
+<p class="note-bar" id="daydream-off">Daydream is switched off (<span class="mono">DAYDREAM=off</span>), so nothing here reads a log. <a href="{{ admin }}/configuration#setting-DAYDREAM">Switch it on in Configuration</a></p>
+{% endif %}
+
+<nav class="tabs" aria-label="Daydream sections">
+  {% for id, label in [('overview', 'Overview'), ('sessions', 'Sessions'), ('sources', 'Sources'), ('upload', 'Upload'), ('rules', 'Scrub rules')] %}
+  <a href="{{ admin }}/daydream?tab={{ id }}" class="tab"{% if tab == id %} aria-current="page"{% endif %}>{{ label }}{% if id == 'sessions' and data.total_sessions %} <span class="count-chip">{{ data.total_sessions|thousands }}</span>{% endif %}</a>
+  {% endfor %}
+</nav>
+
+{% if tab == 'overview' %}{% include "daydream/_overview.html" %}
+{% elif tab == 'sessions' %}{% include "daydream/_sessions.html" %}
+{% elif tab == 'sources' %}{% include "daydream/_sources.html" %}
+{% elif tab == 'upload' %}{% include "daydream/_upload.html" %}
+{% else %}{% include "daydream/_rules.html" %}
+{% endif %}
+{% endblock %}
+
+{% block scripts %}{% if tab == 'upload' %}<script src="{{ admin }}/static/logs.js?v={{ asset_version }}"></script>{% endif %}{% endblock %}

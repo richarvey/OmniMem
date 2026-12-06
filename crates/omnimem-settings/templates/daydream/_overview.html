@@ -1,0 +1,201 @@
+{% set o = data.overview %}
+{% if o.sessions == 0 %}
+<section class="empty-panel" aria-labelledby="start-h">
+  <h2 id="start-h" class="section-heading">Nothing has been read yet</h2>
+  <p>Daydream needs sessions to learn from. There are three ways to give it some:</p>
+  <ol class="start-steps">
+    <li><a href="{{ admin }}/daydream?tab=sources">Read a client's own logs</a>, where one keeps them on this machine.</li>
+    <li><a href="{{ admin }}/daydream?tab=upload">Upload a log</a> or an export of your conversations.</li>
+    <li>Have an agent report its own session, with the lines under <a href="{{ admin }}/daydream?tab=sources">Sources</a>.</li>
+  </ol>
+  <p class="text-dim">A pattern is suggested once it has turned up in {{ data.min_sessions }} session{{ '' if data.min_sessions == 1 else 's' }} or more, so the first log read rarely suggests anything.</p>
+</section>
+{% else %}
+
+{% if o.held %}
+<p class="note-bar note-warn"><strong>{{ o.held }} session{{ ' is' if o.held == 1 else 's are' }} held.</strong> The scrub gate dropped several turns from {{ 'it' if o.held == 1 else 'each' }}, so {{ 'it doesn\'t' if o.held == 1 else 'they don\'t' }} count until you have looked. <a href="{{ admin }}/daydream?tab=sessions&amp;held=1">Review {{ 'it' if o.held == 1 else 'them' }}</a></p>
+{% endif %}
+
+<section aria-labelledby="steps-h">
+  <h2 id="steps-h" class="visually-hidden">From sessions to memories</h2>
+  <ol class="steps">
+    {% for s in o.steps %}
+    <li class="step">
+      <a class="step-link" href="{{ admin }}{{ s.href }}">
+        <span class="step-num">{{ s.count|thousands }}</span>
+        <span class="step-label">{{ s.label }}</span>
+        <span class="step-hint">{{ s.hint }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+
+<div class="dash-grid">
+  <section class="panel dash-wide" aria-labelledby="weeks-h">
+    <div class="panel-head">
+      <h2 id="weeks-h" class="section-heading">Sessions by week</h2>
+      <span class="panel-meta">{{ o.weeks.total|thousands }} in the last {{ o.weeks.count }} weeks{% if o.last_read %}, last read {{ o.last_read|epoch_date }}{% endif %}</span>
+    </div>
+    {% if o.weeks.total > 0 %}
+    {% set w = o.weeks %}
+    <div class="chart-wrap">
+      <div class="chart-plot">
+        <span class="chart-y" style="top: 0">{{ w.peak|thousands }}</span>
+        {% if w.peak > 1 %}<span class="chart-y" style="top: {{ (w.half_y / w.height * 100)|round(1) }}%">{{ w.half|thousands }}</span>{% endif %}
+        <span class="chart-y" style="top: 100%">0</span>
+        <svg class="chart chart-short" viewBox="0 0 {{ w.width }} {{ w.height }}" role="img" aria-labelledby="weeks-h weeks-desc" preserveAspectRatio="none">
+          <desc id="weeks-desc">Sessions that took place each week for {{ w.count }} weeks; the busiest week had {{ w.peak }}.</desc>
+          <line x1="0" x2="{{ w.width }}" y1="0.5" y2="0.5" class="chart-grid"/>
+          {% if w.peak > 1 %}<line x1="0" x2="{{ w.width }}" y1="{{ w.half_y }}" y2="{{ w.half_y }}" class="chart-grid"/>{% endif %}
+          <line x1="0" x2="{{ w.width }}" y1="{{ w.height }}" y2="{{ w.height }}" class="chart-axis"/>
+          {% for c in w.columns %}{% if c.sessions %}
+          <rect x="{{ c.x }}" y="{{ c.y }}" width="{{ c.w }}" height="{{ c.h }}" rx="2" class="fill-neutral"><title>Week of {{ c.label }}: {{ c.sessions }} session{{ '' if c.sessions == 1 else 's' }}, {{ c.signals }} signal{{ '' if c.signals == 1 else 's' }}</title></rect>
+          {% endif %}{% endfor %}
+        </svg>
+      </div>
+      <div class="chart-x" aria-hidden="true">
+        {% for c in w.columns %}{% if c.tick %}<span style="left: {{ c.left }}%"{% if c.tick_minor %} class="tick-minor"{% endif %}>{{ c.label }}</span>{% endif %}{% endfor %}
+      </div>
+    </div>
+    <p class="panel-foot">By when each session took place, not when it was read.</p>
+    <details class="chart-data">
+      <summary>Show data</summary>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Table, scrolls sideways">
+      <table class="data-table compact-table">
+        <thead><tr><th scope="col">Week of</th><th scope="col" class="num-col">Sessions</th><th scope="col" class="num-col">Signals</th></tr></thead>
+        <tbody>{% for c in w.columns %}<tr><td>{{ c.label }}</td><td class="num-col">{{ c.sessions }}</td><td class="num-col">{{ c.signals }}</td></tr>{% endfor %}</tbody>
+      </table>
+      </div>
+    </details>
+    {% else %}
+    <p class="empty-state">No session read took place in the last {{ o.weeks.count }} weeks. <a href="{{ admin }}/daydream?tab=sessions">All sessions</a></p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="noticed-h">
+    <div class="panel-head">
+      <h2 id="noticed-h" class="section-heading">What it noticed</h2>
+      <a class="panel-link" href="{{ admin }}/daydream?tab=sessions&amp;found=1">Sessions with signals</a>
+    </div>
+    {% if o.detectors.rows %}
+    <ul class="hbars hbars-described">
+      {% for r in o.detectors.rows %}
+      <li class="hbar-row hbar-static">
+        <span class="hbar-name" title="{{ r.meaning }}">{{ r.label }}</span>
+        <span class="hbar-track" aria-hidden="true"><span class="hbar hbar-{{ 'good' if r.name == 'recovery' else ('warn' if r.name in ['user_correction', 'revert'] else 'bad') }}" style="width: {{ r.pct }}%"></span></span>
+        <span class="hbar-value">{{ r.signals|thousands }} <span class="hbar-total">in {{ r.sessions|thousands }} session{{ '' if r.sessions == 1 else 's' }}</span></span>
+        {% if r.meaning %}<span class="hbar-note">{{ r.meaning }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty-state">Nothing yet. A session with no failed call and no correction leaves nothing to notice.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="classes-h">
+    <div class="panel-head">
+      <h2 id="classes-h" class="section-heading">Why calls failed</h2>
+      <span class="panel-meta">failed calls, by kind</span>
+    </div>
+    {% if o.classes.rows %}
+    <ul class="hbars hbar-fixed">
+      {% for r in o.classes.rows %}
+      <li class="hbar-row hbar-static">
+        <span class="hbar-name">{{ r.label }}</span>
+        <span class="hbar-track" aria-hidden="true"><span class="hbar hbar-bad" style="width: {{ r.pct }}%"></span></span>
+        <span class="hbar-value">{{ r.signals|thousands }} <span class="hbar-total">in {{ r.sessions|thousands }}<span class="visually-hidden"> session{{ '' if r.sessions == 1 else 's' }}</span></span></span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if o.classes.hidden %}<p class="panel-foot">And {{ o.classes.hidden }} more kind{{ '' if o.classes.hidden == 1 else 's' }}, with {{ o.classes.rest|thousands }} between them.</p>{% endif %}
+    {% else %}
+    <p class="empty-state">No failed call in any session read.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="standing-h">
+    <div class="panel-head">
+      <h2 id="standing-h" class="section-heading">Where its suggestions stand</h2>
+      <a class="panel-link" href="{{ admin }}/memories?origin=daydream">All {{ o.standing.total|thousands }}</a>
+    </div>
+    {% set t = o.standing %}
+    {% if t.total > 0 %}
+    <span class="split-bar" role="img" aria-label="{{ t.confirmed }} confirmed, {{ t.waiting }} waiting, {{ t.rejected }} rejected">
+      <span class="seg hbar-good{% if t.confirmed %} seg-min{% endif %}" style="width: {{ t.confirmed_pct }}%"></span><span class="seg seg-waiting{% if t.waiting %} seg-min{% endif %}" style="width: {{ t.waiting_pct }}%"></span><span class="seg hbar-bad{% if t.rejected %} seg-min{% endif %}" style="width: {{ t.rejected_pct }}%"></span>
+    </span>
+    <ul class="legend legend-values">
+      <li><span class="swatch hbar-good"></span>{{ t.confirmed }} confirmed</li>
+      <li><a href="{{ admin }}/unconfirmed"><span class="swatch seg-waiting"></span>{{ t.waiting }} waiting for you</a></li>
+      <li><span class="swatch hbar-bad"></span>{{ t.rejected }} rejected</li>
+    </ul>
+    <p class="panel-foot">A pattern is suggested once, when it has been seen in {{ data.min_sessions }} session{{ '' if data.min_sessions == 1 else 's' }} or more. Rejecting one doesn't bring it back.</p>
+    {% else %}
+    <p class="empty-state">No suggestion yet. A pattern has to turn up in {{ data.min_sessions }} session{{ '' if data.min_sessions == 1 else 's' }} or more before daydream suggests it.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="taken-h">
+    <div class="panel-head">
+      <h2 id="taken-h" class="section-heading">What the scrub gate took out</h2>
+      <a class="panel-link" href="{{ admin }}/daydream?tab=rules">Scrub rules</a>
+    </div>
+    {% if o.rules.rows %}
+    <p class="panel-caption">{{ o.taken|thousands }} value{{ '' if o.taken == 1 else 's' }} in sessions read in the last 30 days, by the rule that caught {{ 'it' if o.taken == 1 else 'them' }}</p>
+    <ul class="hbars">
+      {% for r in o.rules.rows %}
+      <li class="hbar-row hbar-static">
+        <span class="hbar-name mono" title="{{ r.id }}">{{ r.id }}</span>
+        <span class="hbar-track" aria-hidden="true"><span class="hbar hbar-neutral" style="width: {{ r.pct }}%"></span></span>
+        <span class="hbar-value">{{ r.hits|thousands }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if o.rules.hidden %}<p class="panel-foot">And {{ o.rules.hidden }} more rule{{ '' if o.rules.hidden == 1 else 's' }}, with {{ o.rules.rest|thousands }} between them.</p>{% endif %}
+    {% else %}
+    <p class="empty-state">Nothing in the last 30 days. Every log is scanned all the same, before anything is stored.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="clients-h">
+    <div class="panel-head">
+      <h2 id="clients-h" class="section-heading">By client</h2>
+      <a class="panel-link" href="{{ admin }}/daydream?tab=sources">Sources</a>
+    </div>
+    <ul class="hbars">
+      {% for r in o.clients.rows %}
+      <li><a class="hbar-row" href="{{ admin }}/daydream?tab=sessions&amp;client={{ r.id|urlquote }}">
+        <span class="hbar-name">{{ r.label }}</span>
+        <span class="hbar-track" aria-hidden="true"><span class="hbar hbar-neutral" style="width: {{ r.pct }}%"></span></span>
+        <span class="hbar-value">{{ r.sessions|thousands }}<span class="visually-hidden"> session{{ '' if r.sessions == 1 else 's' }}</span></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% if o.clients.hidden %}<p class="panel-foot">And {{ o.clients.hidden }} more, with {{ o.clients.rest|thousands }} sessions between them.</p>{% endif %}
+  </section>
+
+  <section class="panel" aria-labelledby="dd-projects-h">
+    <div class="panel-head">
+      <h2 id="dd-projects-h" class="section-heading">By project</h2>
+      <a class="panel-link" href="{{ admin }}/daydream?tab=sessions">All sessions</a>
+    </div>
+    <ul class="hbars">
+      {% for r in o.projects.rows %}
+      <li><a class="hbar-row" href="{{ admin }}/daydream?tab=sessions&amp;project={{ (r.name or '-')|urlquote }}">
+        <span class="hbar-name">{% if r.name %}{{ r.name }}{% else %}<span class="text-dim">No project</span>{% endif %}</span>
+        <span class="hbar-track" aria-hidden="true"><span class="hbar" style="width: {{ r.pct }}%"></span></span>
+        <span class="hbar-value">{{ r.sessions|thousands }}<span class="visually-hidden"> session{{ '' if r.sessions == 1 else 's' }}</span></span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% if o.projects.hidden %}<p class="panel-foot">And {{ o.projects.hidden }} more, with {{ o.projects.rest|thousands }} sessions between them.</p>{% endif %}
+  </section>
+</div>
+
+{% if data.retention_days %}
+<p class="section-note">Each session's scrubbed turns are kept for {{ data.retention_days }} day{{ '' if data.retention_days == 1 else 's' }} (<span class="mono">TRANSCRIPT_RETENTION</span>).</p>
+{% else %}
+<p class="section-note">No text from a session is kept: only which sessions were read, what the gate took out, and what was found.</p>
+{% endif %}
+{% endif %}

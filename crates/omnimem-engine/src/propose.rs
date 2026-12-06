@@ -94,6 +94,18 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// A memory daydream suggested, and where it stands (`Engine::daydream_suggested`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Suggested {
+    pub key: String,
+    pub namespace: &'static str,
+    pub project: String,
+    /// `waiting` for a person, `confirmed` or `rejected` by one.
+    pub standing: &'static str,
+    /// The sessions it was seen in: each client's id and the session's.
+    pub sessions: Vec<(String, String)>,
+}
+
 /// What the detectors have found, counted (`Engine::daydream_noticed`).
 #[derive(Debug, Default, Serialize)]
 pub struct Noticed {
@@ -684,6 +696,68 @@ impl Engine {
                 })
                 .collect(),
         })
+    }
+
+    /// Every memory daydream suggested, whatever became of it, newest first:
+    /// what a person has confirmed, rejected and not yet looked at. For the
+    /// panel, which is where a person reads them; the sessions each was seen
+    /// in are named by client and id, never quoted.
+    pub fn daydream_suggested(&self) -> Result<Vec<Suggested>> {
+        use omnimem_core::Namespace;
+        use omnimem_store::MemoryFilter;
+        let filter = MemoryFilter {
+            present_any: vec!["daydream_id".to_owned()],
+            ..MemoryFilter::default()
+        };
+        let fields = [
+            "origin",
+            "trust",
+            "trust_prior",
+            "source_refs",
+            "project",
+            "state",
+        ];
+        let mut out = Vec::new();
+        for namespace in [Namespace::Episodic, Namespace::Preference] {
+            for (key, row) in self.store.list_memories(namespace, &filter, &fields)? {
+                if row.get("origin").map(String::as_str) != Some(ORIGIN) {
+                    continue;
+                }
+                let mut sessions: BTreeSet<(String, String)> = BTreeSet::new();
+                let refs = row
+                    .get("source_refs")
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+                for seen in refs
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(client), Some(session)) =
+                        (seen["client"].as_str(), seen["session"].as_str())
+                    {
+                        sessions.insert((client.to_owned(), session.to_owned()));
+                    }
+                }
+                let trust = omnimem_store::trust_of(&row);
+                out.push(Suggested {
+                    standing: if unaccepted_suggestion(&row) {
+                        "waiting"
+                    } else if trust == crate::trust::REJECTED {
+                        "rejected"
+                    } else {
+                        "confirmed"
+                    },
+                    namespace: namespace.as_str(),
+                    project: row.get("project").cloned().unwrap_or_default(),
+                    sessions: sessions.into_iter().collect(),
+                    key,
+                });
+            }
+        }
+        // Keys are ULIDs, so key order is time order.
+        out.sort_by(|a, b| b.key.rsplit(':').next().cmp(&a.key.rsplit(':').next()));
+        Ok(out)
     }
 
     /// How many suggestions are waiting for a person, for the dashboard.

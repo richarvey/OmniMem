@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+
+{% block title %}{{ session.client_label }} session, {{ (session.started_at or session.imported_at)|epoch_datetime }} — OmniMem{% endblock %}
+
+{% block content %}
+<nav class="back-nav" aria-label="Back">
+  <a href="{{ admin }}{{ back }}" class="back-link">&larr; {{ back_label }}</a>
+</nav>
+
+{% if message %}
+<div class="flash flash-success" role="status">
+  {{ message }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+<header class="detail-head">
+  <div class="detail-head-main">
+    <div class="detail-badges">
+      <span class="badge badge-weak">session</span>
+      {% if session.quarantined %}<span class="badge badge-warn">held</span>{% endif %}
+      {% if session.agent_reported %}<span class="badge badge-weak" title="An agent's own account of a session, which OmniMem couldn't check against a log. It counts half towards a suggestion.">reported by its agent</span>{% endif %}
+    </div>
+    <h1 class="detail-title">{{ session.client_label }}{% if session.project %} <span class="text-dim">in</span> {{ session.project }}{% endif %}</h1>
+    <p class="page-intro"><time>{{ (session.started_at or session.imported_at)|epoch_datetime }}</time>{% if session.duration %}, {{ session.duration }}{% endif %}. {{ session.turns|thousands }} turn{{ '' if session.turns == 1 else 's' }}.</p>
+  </div>
+  <div class="detail-actions">
+    {% if session.quarantined %}
+    <form method="POST" action="{{ admin }}/daydream/session" data-confirm="Let this session count? It was held because the gate dropped several turns from it.">
+      <input type="hidden" name="id" value="{{ session.id }}">
+      <input type="hidden" name="action" value="release">
+      <input type="hidden" name="from" value="session">
+      <button type="submit" class="btn btn-primary btn-sm">Release</button>
+    </form>
+    {% endif %}
+    <form method="POST" action="{{ admin }}/daydream/session" data-confirm="Delete what OmniMem knows of this session? Its signals go with it.">
+      <input type="hidden" name="id" value="{{ session.id }}">
+      <input type="hidden" name="action" value="delete">
+      <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+    </form>
+  </div>
+</header>
+
+{% if session.quarantined %}
+<div class="callout callout-warn" role="status">
+  <strong>This session is held.</strong> The scrub gate dropped {{ session.dropped }} turn{{ '' if session.dropped == 1 else 's' }} from it whole, which is more than a session usually loses. Nothing in it counts towards a suggestion until you release it. If it shouldn't have been read at all, delete it.
+</div>
+{% endif %}
+
+<div class="detail-layout">
+  <div class="detail-main">
+    <section class="detail-section" aria-labelledby="strip-h">
+      <h2 id="strip-h" class="eyebrow-heading">Turn by turn</h2>
+      {% if session.strip.cells %}
+      <div class="turn-strip" role="img" aria-label="{{ session.turns }} turns: {{ session.noticed|length }} signal{{ '' if session.noticed|length == 1 else 's' }}{% if session.noticed %}, at turn{{ '' if session.noticed|length == 1 else 's' }} {% for n in session.noticed %}{{ n.turn }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}">
+        {% for c in session.strip.cells %}<span class="turn{% if c %} turn-{{ c }}{% endif %}"></span>{% endfor %}
+      </div>
+      <ul class="legend" aria-hidden="true">
+        <li><span class="swatch turn"></span>{% if session.strip.per_cell > 1 %}{{ session.strip.per_cell }} turns{% else %}a turn{% endif %}</li>
+        <li><span class="swatch turn-failed"></span>a call failed</li>
+        <li><span class="swatch turn-recovered"></span>put right</li>
+        <li><span class="swatch turn-corrected"></span>you corrected it</li>
+      </ul>
+      {% else %}
+      <p class="empty-state">This session has no turns recorded.</p>
+      {% endif %}
+    </section>
+
+    <section class="detail-section" aria-labelledby="noticed-h">
+      <h2 id="noticed-h" class="eyebrow-heading">What was noticed <span class="count-chip">{{ session.noticed|length }}</span></h2>
+      {% if session.noticed %}
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Signals, scrolls sideways">
+      <table class="data-table compact-table">
+        <caption class="visually-hidden">What the detectors found, in the order it happened</caption>
+        <thead><tr><th scope="col" class="num-col">Turn</th><th scope="col">What</th><th scope="col">Why the call failed</th><th scope="col">Known from</th></tr></thead>
+        <tbody>
+          {% for n in session.noticed %}
+          <tr>
+            <td class="num-col">{{ n.turn }}</td>
+            <th scope="row"><span class="dot dot-{{ 'good' if n.detector == 'recovery' else ('warn' if n.detector in ['user_correction', 'revert'] else 'bad') }}" aria-hidden="true"></span>{{ n.label }}{% if n.meaning %}<div class="text-dim">{{ n.meaning }}</div>{% endif %}</th>
+            <td>{{ n.class or '—' }}</td>
+            <td>{% if n.quiet %}<span title="The client had the call down as having worked. The failure was read from what the call printed.">its output</span>{% else %}the log{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <p class="section-note">Which turn, what kind and why, and nothing of what was said: OmniMem keeps an index of a session, not its words.</p>
+      {% elif session.quarantined %}
+      <p class="empty-state">A held session isn't looked at until you release it.</p>
+      {% else %}
+      <p class="empty-state">Nothing. No call failed in it and nothing was corrected.</p>
+      {% endif %}
+    </section>
+
+    <section class="detail-section" aria-labelledby="led-h">
+      <h2 id="led-h" class="eyebrow-heading">Suggestions it counted towards <span class="count-chip">{{ session.suggestions|length }}</span></h2>
+      {% if session.suggestions %}
+      <ul class="recent-list">
+        {% for m in session.suggestions %}
+        <li class="recent-row">
+          <span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span>
+          <a class="recent-content" href="{{ admin }}/memory/{{ m.key|urlsegment }}?back={{ here|urlquote }}">{{ m.content|plain }}</a>
+          <span class="badge {{ 'badge-good' if m.standing == 'confirmed' else ('badge-bad' if m.standing == 'rejected' else 'badge-weak') }}">{{ m.standing }}</span>
+          <span class="recent-meta">in {{ m.sessions }} session{{ '' if m.sessions == 1 else 's' }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty-state">None yet. What was noticed here is suggested once the same thing has turned up in enough other sessions.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="detail-rail" aria-label="About this session">
+    <section class="rail-section">
+      <h2 class="eyebrow-heading">What the gate took out</h2>
+      {% if session.taken.rows %}
+      <ul class="hbars hbars-rail">
+        {% for r in session.taken.rows %}
+        <li class="hbar-row hbar-static">
+          <span class="hbar-name mono" title="{{ r.id }}">{{ r.id }}</span>
+          <span class="hbar-track" aria-hidden="true"><span class="hbar hbar-neutral" style="width: {{ r.pct }}%"></span></span>
+          <span class="hbar-value">{{ r.hits|thousands }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if session.taken.hidden %}<p class="meta-hint">And {{ session.taken.rest|thousands }} by {{ session.taken.hidden }} more rule{{ '' if session.taken.hidden == 1 else 's' }}.</p>{% endif %}
+      {% else %}
+      <p class="meta-hint">Nothing: no rule matched anything in it.</p>
+      {% endif %}
+      {% if session.dropped %}<p class="meta-hint">{{ session.dropped }} turn{{ '' if session.dropped == 1 else 's' }} dropped whole.</p>{% endif %}
+      <p class="meta-hint"><a href="{{ admin }}/daydream?tab=rules">Scrub rules</a></p>
+    </section>
+
+    <section class="rail-section">
+      <h2 class="eyebrow-heading">Session</h2>
+      <dl class="props props-narrow">
+        <div><dt>Client</dt><dd><a href="{{ admin }}/daydream?tab=sessions&amp;client={{ session.client|urlquote }}">{{ session.client_label }}</a>{% if session.client_version %} <span class="text-dim">{{ session.client_version }}</span>{% endif %}</dd></div>
+        {% if session.project %}<div><dt>Project</dt><dd><a href="{{ admin }}/daydream?tab=sessions&amp;project={{ session.project|urlquote }}">{{ session.project }}</a></dd></div>{% endif %}
+        {% if session.models %}<div><dt>Model{{ '' if session.models|length == 1 else 's' }}</dt><dd class="mono">{{ session.models|join(', ') }}</dd></div>{% endif %}
+        <div><dt>Arrived</dt><dd>{{ session.origin }}</dd></div>
+        {% if session.started_at %}<div><dt>Started</dt><dd><time>{{ session.started_at|epoch_datetime }}</time></dd></div>{% endif %}
+        {% if session.ended_at %}<div><dt>Ended</dt><dd><time>{{ session.ended_at|epoch_datetime }}</time></dd></div>{% endif %}
+        <div><dt>Read</dt><dd><time>{{ session.imported_at|epoch_datetime }}</time></dd></div>
+        <div><dt>Its words</dt><dd>{% if session.retained %}Scrubbed turns kept for now{% else %}Not kept{% endif %}</dd></div>
+      </dl>
+    </section>
+
+    <section class="rail-section">
+      <h2 class="eyebrow-heading">Where it was read from</h2>
+      <p class="mono source-path">{{ session.source_path or 'No file: it was uploaded or reported' }}</p>
+      <p class="meta-hint">Session id <span class="mono">{{ session.session_id }}</span></p>
+    </section>
+  </aside>
+</div>
+{% endblock %}

@@ -151,6 +151,7 @@ fn telemetry_data(engine: &Engine, project: &str) -> omnimem_engine::Result<Valu
             .total_cmp(&counted[*b].last_recalled_at)
     });
     never_list.sort_by(|a, b| counted[*a].created_at.total_cmp(&counted[*b].created_at));
+    let cold_total = gone_cold.len();
     most_recalled.truncate(15);
     gone_cold.truncate(15);
     never_list.truncate(20);
@@ -210,7 +211,21 @@ fn telemetry_data(engine: &Engine, project: &str) -> omnimem_engine::Result<Valu
             "created_at_raw": c.created_at,
         })
     };
-    let most_recalled: Vec<Value> = most_recalled.iter().map(entry).collect();
+    // The most recalled memory's count is the bar every other is drawn against.
+    let recall_peak = most_recalled
+        .first()
+        .map_or(0, |i| counted[*i].recall_count.max(0) as u64);
+    let most_recalled: Vec<Value> = most_recalled
+        .iter()
+        .map(|i| {
+            let mut row = entry(i);
+            row["pct"] = json!(crate::chart::pct(
+                counted[*i].recall_count.max(0) as u64,
+                recall_peak
+            ));
+            row
+        })
+        .collect();
     let gone_cold: Vec<Value> = gone_cold.iter().map(entry).collect();
     let never_list: Vec<Value> = never_list.iter().map(entry).collect();
     Ok(json!({
@@ -218,6 +233,17 @@ fn telemetry_data(engine: &Engine, project: &str) -> omnimem_engine::Result<Valu
         "total_recalls": total_recalls,
         "unique_recalled": unique_recalled,
         "never_recalled": never_recalled,
+        // How much of the store recall reaches: recalled lately, recalled
+        // once and gone cold, and never recalled, as shares of everything
+        // counted (skills among them, as they are in the lists below).
+        "coverage": {
+            "recent": unique_recalled - cold_total,
+            "cold": cold_total,
+            "never": never_recalled,
+            "recent_pct": crate::chart::pct((unique_recalled - cold_total) as u64, (unique_recalled + never_recalled) as u64),
+            "cold_pct": crate::chart::pct(cold_total as u64, (unique_recalled + never_recalled) as u64),
+            "never_pct": crate::chart::pct(never_recalled as u64, (unique_recalled + never_recalled) as u64),
+        },
         "most_recalled": most_recalled,
         "gone_cold": gone_cold,
         "never_recalled_list": never_list,
@@ -291,9 +317,22 @@ fn tool_metrics(engine: &Engine) -> omnimem_engine::Result<Vec<Value>> {
             "avg_response_tokens": avg_chars / CHARS_PER_TOKEN,
             "error_count": count(row.get(ERROR_COUNT)),
             "last_called_at": minutes(row.get(LAST_CALLED_AT)),
+            "last_called_raw": number(row.get(LAST_CALLED_AT)),
         }));
     }
     metrics.sort_by(|a, b| b["call_count"].as_i64().cmp(&a["call_count"].as_i64()));
+    // Each tool's share of the most any one tool has put into a context.
+    let peak = metrics
+        .iter()
+        .filter_map(|m| m["total_response_tokens"].as_u64())
+        .max()
+        .unwrap_or(0);
+    for metric in &mut metrics {
+        metric["pct"] = json!(crate::chart::pct(
+            metric["total_response_tokens"].as_u64().unwrap_or(0),
+            peak
+        ));
+    }
     Ok(metrics)
 }
 
@@ -374,6 +413,9 @@ fn token_data(
         "tool_schemas_tokens": tokens(overhead.tool_schemas_chars),
         "deferred_names_chars": deferred,
         "deferred_names_tokens": tokens(deferred),
+        "instructions_pct": crate::chart::pct(tokens(overhead.instructions_chars) as u64, static_tokens as u64),
+        "tool_schemas_pct": crate::chart::pct(tokens(overhead.tool_schemas_chars) as u64, static_tokens as u64),
+        "deferred_names_pct": crate::chart::pct(tokens(deferred) as u64, static_tokens as u64),
         "static_total_chars": static_chars,
         "static_total_tokens": static_tokens,
         "total_memories": total_memories,

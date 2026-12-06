@@ -10,6 +10,47 @@
     return id ? document.getElementById(id) : null;
   }
 
+  // The page you are on, in view in a menu taller than the window.
+  (function () {
+    var current = document.querySelector('.sidebar .nav-link.active');
+    var sidebar = current && current.closest('.sidebar');
+    if (!sidebar || sidebar.scrollHeight <= sidebar.clientHeight) return;
+    var foot = sidebar.querySelector('.sidebar-foot');
+    var hidden = current.getBoundingClientRect().bottom -
+      (sidebar.getBoundingClientRect().bottom - (foot ? foot.offsetHeight : 0));
+    if (hidden > 0) sidebar.scrollTop += hidden + 12;
+  })();
+
+  // Configuration: find a setting by its label, its name or what its help
+  // says. Hidden fields still belong to the form, so saving loses nothing.
+  (function () {
+    var find = document.querySelector('[data-settings-find]');
+    if (!find) return;
+    var box = find.querySelector('input');
+    var said = byId('settings-found');
+    var settings = Array.prototype.slice.call(document.querySelectorAll('[data-setting]'));
+    var groups = Array.prototype.slice.call(document.querySelectorAll('.config-group'));
+    find.hidden = false;
+    function apply() {
+      var words = box.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      var shown = 0;
+      settings.forEach(function (setting) {
+        var text = setting.textContent.toLowerCase();
+        var match = words.every(function (word) { return text.indexOf(word) !== -1; });
+        setting.hidden = !match;
+        if (match) shown += 1;
+      });
+      groups.forEach(function (group) {
+        group.hidden = !group.querySelector('[data-setting]:not([hidden])');
+      });
+      said.textContent = words.length ? (shown === 1 ? '1 setting' : shown + ' settings') : '';
+    }
+    box.addEventListener('input', apply);
+    box.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && box.value) { box.value = ''; apply(); }
+    });
+  })();
+
   // Sidebar collapse, remembered per browser.
   (function () {
     var KEY = 'omnimem-sidebar-collapsed';

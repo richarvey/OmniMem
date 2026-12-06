@@ -2450,3 +2450,220 @@ dialog.modal-backdrop::backdrop { background: transparent; }
 .sidebar-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sidebar-links .icon { display: block; width: 15px; height: 15px; }
 @media (prefers-reduced-motion: reduce) { .sidebar-links a { transition: none; } }
+
+/* ===================================================================
+   7.2: Daydream, tabs, and the pieces the charts share
+   =================================================================== */
+
+/* The menu's foot (Sign out, the outside links) stays in view on a short
+   screen: the list scrolls under it, and the page you are on is scrolled to
+   by panel.js. */
+@media (min-width: 769px) {
+  .sidebar { padding-bottom: 0; }
+  .sidebar-foot {
+    position: sticky; bottom: 0; z-index: 1; margin: 0.4rem 0 0; padding: 0.55rem 1.2rem 0.75rem;
+    background: var(--bg-sidebar); border-top: 1px solid var(--border-subtle);
+  }
+}
+
+/* Tabs: the sections of one page. Links, so each has its own address. */
+.tabs {
+  display: flex; gap: 0.25rem; margin: 0 0 1.25rem; border-bottom: 1px solid var(--border);
+  overflow-x: auto; scrollbar-width: thin;
+}
+.tab {
+  display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; text-decoration: none;
+  min-height: 40px; padding: 0 0.85rem; margin-bottom: -1px;
+  font-family: var(--font-mono); font-size: 13px; color: var(--text-body);
+  border-bottom: 2px solid transparent; border-radius: var(--radius-nav) var(--radius-nav) 0 0;
+}
+.tab:hover { color: var(--text); background: var(--surface-raised); }
+.tab[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); }
+:root[data-theme="light"] .tab[aria-current="page"] { color: var(--accent-hover); }
+.tab:focus-visible { outline-offset: -2px; }
+
+/* From sessions to memories: four counts in a row, each a link to what it
+   counts, with an arrow between them. */
+.steps { list-style: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.4rem; margin-bottom: 1.25rem; }
+.step { position: relative; min-width: 0; }
+.step + .step::before {
+  content: "\2192"; position: absolute; left: -1.05rem; top: 50%; transform: translateY(-50%);
+  font-family: var(--font-mono); font-size: 14px; color: var(--text-faint);
+}
+.step-link {
+  display: grid; gap: 0.15rem; height: 100%; padding: 0.9rem 1rem; text-decoration: none;
+  background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-window);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.step-link:hover { background: var(--surface-hover); border-color: var(--accent); }
+.step-num { font-size: 28px; font-weight: 700; line-height: 1.1; color: var(--text-heading); font-variant-numeric: tabular-nums; }
+.step-label { font-family: var(--font-mono); font-size: 13px; color: var(--text); }
+.step-hint { font-size: 13px; color: var(--text-body); }
+.step:last-child .step-link { border-color: var(--accent-edge); box-shadow: inset 3px 0 0 var(--accent); }
+@media (max-width: 900px) {
+  .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
+  .step + .step::before { content: none; }
+}
+@media (max-width: 480px) { .steps { grid-template-columns: 1fr; } }
+
+/* Bars that aren't a namespace's are neutral, or say how a thing went:
+   green put right, amber a person stepping in, coral a failure. */
+.fill-neutral { fill: var(--text-muted); background: var(--text-muted); }
+.hbar-neutral { background: var(--text-muted); }
+.hbar-good { background: var(--green); }
+.hbar-warn { background: var(--yellow); }
+.hbar-bad { background: var(--red); }
+.seg-waiting { background: var(--text-faint); }
+.hbar-static:hover { background: none; }
+.hbars-described .hbar-row { grid-template-columns: minmax(6rem, 9rem) minmax(0, 1fr) 9rem; row-gap: 0.1rem; }
+.hbar-fixed .hbar-row { grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr) 4.5rem; }
+.hbar-note { grid-column: 1 / -1; font-size: 12px; color: var(--text-muted); }
+.hbars-rail .hbar-row { grid-template-columns: minmax(0, 1fr) 4rem auto; gap: 0.5rem; padding-left: 0; padding-right: 0; }
+.hbars-rail .hbar-name { font-size: 12px; }
+.chart-short { height: 150px; }
+.bar-cell { width: 22%; min-width: 5rem; }
+.bar-cell .hbar-track { display: block; }
+.num-col { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.data-table th.num-col { text-align: right; }
+
+/* Status badges and dots, in the status colours. */
+.badge-warn { color: var(--yellow); background: rgba(214, 164, 74, 0.1); border: 1px solid rgba(214, 164, 74, 0.4); text-decoration: none; }
+.badge-good { color: var(--green); background: var(--accent-tint); border: 1px solid var(--accent-edge); }
+.badge-bad { color: var(--red); background: rgba(215, 106, 85, 0.1); border: 1px solid rgba(215, 106, 85, 0.4); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.5rem; background: var(--text-muted); }
+.dot-good { background: var(--green); }
+.dot-warn { background: var(--yellow); }
+.dot-bad { background: var(--red); }
+.note-warn { border-color: rgba(214, 164, 74, 0.45); box-shadow: inset 3px 0 0 var(--yellow); }
+
+/* A table whose rows lead somewhere: the first cell's link covers the row,
+   and the row's own buttons sit above it. */
+.row-links tbody tr { position: relative; }
+.row-links tbody tr:hover { background: var(--surface-hover); }
+.row-link { color: var(--text); font-weight: 500; text-decoration: none; }
+.row-link::after { content: ""; position: absolute; inset: 0; }
+.row-link:hover { color: var(--accent-text); }
+.row-link:focus-visible { outline: none; }
+.row-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-nav); }
+.row-links .actions-cell > *, .row-links td a { position: relative; z-index: 1; }
+.row-links th[scope="row"] { font-weight: 400; text-align: left; }
+
+/* A session's turns as a strip of squares. */
+.turn-strip { display: flex; flex-wrap: wrap; gap: 3px; }
+.turn { width: 12px; height: 18px; border-radius: 2px; background: var(--surface-hover); border: 1px solid var(--border); }
+.turn-failed { background: var(--red); border-color: var(--red); }
+.turn-recovered { background: var(--green); border-color: var(--green); }
+.turn-corrected { background: var(--yellow); border-color: var(--yellow); }
+.swatch.turn { width: 10px; height: 10px; }
+
+/* A row's own heading reads as the row does, not as a column heading. */
+.data-table tbody th {
+  font-family: inherit; font-size: inherit; text-transform: none; letter-spacing: 0; font-weight: 500;
+  color: var(--text); background: none; border-bottom: 1px solid var(--border-row); vertical-align: top;
+}
+.data-table tbody th.mono { font-family: var(--font-mono); font-size: 12px; font-weight: 400; }
+.detail-rail > .rail-section:first-child { padding-top: 0; border-top: 0; }
+.props-narrow > div { grid-template-columns: 5rem minmax(0, 1fr); }
+.source-path { overflow-wrap: anywhere; font-size: 12px; color: var(--text-soft); }
+
+/* Sources: a card for each client whose sessions can be read here. */
+.source-list { list-style: none; display: grid; gap: 0.75rem; margin-bottom: 1.5rem; }
+.source-card {
+  padding: 1rem 1.1rem; display: grid; gap: 0.55rem; font-size: 13px;
+  background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-window);
+}
+.source-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 0.9rem; }
+.source-name { font-size: 16px; font-weight: 600; color: var(--text-heading); }
+.source-count { font-family: var(--font-mono); font-size: 12px; }
+.source-roots { list-style: none; display: grid; gap: 0.4rem; }
+.source-roots li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.9rem; }
+.source-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem 0.75rem; padding-top: 0.55rem; border-top: 1px solid var(--border-subtle); }
+.source-actions:empty { display: none; }
+.sub-heading { font-size: 15px; font-weight: 600; color: var(--text-heading); margin: 1.5rem 0 0.35rem; }
+.fold-list { list-style: none; display: grid; gap: 0.5rem; margin-bottom: 1.25rem; }
+.fold-list .fold { margin: 0; }
+.fold-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+.snippet { font-size: 12px; line-height: 1.6; color: var(--text-soft); padding: 0.6rem 0.75rem; background: var(--surface-terminal); border: 1px solid var(--border); border-radius: var(--radius-nav); }
+.plain-list { list-style: none; display: grid; gap: 0.5rem; font-size: 13px; overflow-wrap: anywhere; }
+.plain-list .mono { font-size: 12px; color: var(--text-soft); }
+
+/* A page or a tab with nothing in it yet says what to do next. */
+.empty-panel {
+  display: grid; gap: 0.7rem; justify-items: start; padding: 1.5rem; font-size: 14px; color: var(--text-body);
+  background: var(--surface-card); border: 1px dashed var(--border-strong); border-radius: var(--radius-window);
+}
+.start-steps { padding-left: 1.25rem; display: grid; gap: 0.35rem; color: var(--text); }
+.check-inline { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 38px; font-size: 13px; color: var(--text-body); }
+.check-inline input { width: 16px; height: 16px; accent-color: var(--accent); }
+
+@media (max-width: 640px) {
+  /* A bar under its name and figure, as the dashboard's are on a phone. */
+  .hbars-described .hbar-row, .hbar-fixed .hbar-row, .hbars-rail .hbar-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .hbar-note { grid-row: 3; }
+  .table-scroll > .row-links { min-width: 44rem; }
+  .row-links td { overflow-wrap: normal; }
+  .source-actions { justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) { .step-link { transition: none; } }
+
+/* Telemetry */
+.list-section { margin-top: 1.75rem; }
+.list-section > .section-heading { margin-bottom: 0.35rem; }
+.list-section > .section-heading + .table-scroll, .list-section > .section-heading + .empty-state { margin-top: 0.6rem; }
+.coverage-figures { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem 1rem; margin-top: 0.8rem; font-size: 13px; color: var(--text-body); }
+.coverage-figures a { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.45rem; padding: 0.3rem 0.4rem; border-radius: var(--radius-nav); color: inherit; text-decoration: none; }
+.coverage-figures a:hover { background: var(--surface-hover); color: var(--text); }
+.coverage-figures strong { font-size: 20px; color: var(--text-heading); font-variant-numeric: tabular-nums; }
+.coverage-figures .swatch { align-self: center; }
+.split-bar-spaced { margin-top: 0.7rem; }
+.legend-rows { display: grid; gap: 0.35rem; }
+.legend-rows li { display: flex; }
+.legend-figure { margin-left: auto; padding-left: 1rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.panel-caption-spaced { margin: 0.5rem 0 0; }
+.text-bad { color: var(--red); }
+.figure-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.75rem; margin: 0.75rem 0 1rem; }
+.figure-row > div { padding: 0.75rem 0.9rem; background: var(--surface-card); border: 1px solid var(--border-card); border-radius: var(--radius-panel); }
+.figure-row dt { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); margin-bottom: 0.2rem; }
+.figure-row dd { font-size: 20px; font-weight: 600; color: var(--text-heading); font-variant-numeric: tabular-nums; }
+.figure-row dd .text-dim { font-size: 13px; font-weight: 400; }
+.state-bars-plain { max-width: 40rem; }
+.data-table tfoot th, .data-table tfoot td { border-top: 2px solid var(--border); border-bottom: 0; font-weight: 600; background: none; }
+.data-table tfoot th { font-family: inherit; font-size: inherit; text-transform: none; letter-spacing: 0; color: var(--text); text-align: left; padding: 0.65rem 0.75rem; }
+.filter-bar > .field-help { flex-basis: 100%; margin: 0; }
+@media (max-width: 640px) { .coverage-figures { grid-template-columns: 1fr; } }
+
+/* Experience */
+.effort-cols-stacked { height: 120px; }
+.effort-stack { display: flex; flex-direction: column; justify-content: flex-end; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; overflow: hidden; background: var(--surface-raised); }
+.effort-stack > span { display: block; width: 100%; }
+.section-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; margin-bottom: 0.75rem; }
+.inline-filter { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 13px; color: var(--text-body); }
+.inline-filter .form-select { width: auto; }
+
+.hbar.fill-episodic { background: var(--ns-episodic); }
+.hbar.fill-knowledge { background: var(--ns-knowledge); }
+.hbar.fill-preference { background: var(--ns-preference); }
+.hbar.fill-project { background: var(--ns-project); }
+.hbar.fill-skill { background: var(--ns-skill); }
+.nowrap { white-space: nowrap; }
+.spark-neutral { stroke: var(--text-soft); }
+.review-group-note { padding: 0.6rem 1rem 0; font-size: 13px; color: var(--text-body); }
+h2.review-source { font-size: inherit; font-weight: inherit; }
+
+/* Configuration: the sections and a search stay in reach down a long page. */
+.config-toolbar {
+  position: sticky; top: 0; z-index: 5; display: grid; gap: 0.6rem; margin: 0 -0.5rem 1.25rem; padding: 0.6rem 0.5rem;
+  background: var(--bg); border-bottom: 1px solid var(--border-subtle);
+}
+.config-toolbar .jump-list { margin-bottom: 0; }
+.settings-find { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; }
+.settings-find .form-input { flex: 1 1 18rem; max-width: 28rem; }
+.settings-find[hidden], [data-setting][hidden], .config-group[hidden] { display: none; }
+.config-group { scroll-margin-top: 7.5rem; }
+[id^="setting-"] { scroll-margin-top: 9rem; }
+@media (max-width: 768px) {
+  /* The top bar is sticky on a phone, so this isn't: two would leave no page. */
+  .config-toolbar { position: static; }
+  .config-toolbar .jump-list { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 0.25rem; }
+  .config-toolbar .domain-chip { white-space: nowrap; }
+}

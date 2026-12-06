@@ -1,0 +1,5 @@
+{# The two halves of Telemetry, as tabs. `active` is `recall` or `tokens`. #}
+<nav class="tabs" aria-label="Telemetry sections">
+  <a href="{{ admin }}/telemetry{% if project_filter %}?project={{ project_filter|urlquote }}{% endif %}" class="tab"{% if active == 'recall' %} aria-current="page"{% endif %}>Recall</a>
+  <a href="{{ admin }}/token-overhead{% if project_filter %}?project={{ project_filter|urlquote }}{% endif %}" class="tab"{% if active == 'tokens' %} aria-current="page"{% endif %}>Token overhead</a>
+</nav>

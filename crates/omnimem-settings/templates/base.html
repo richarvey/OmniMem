@@ -8,7 +8,7 @@
   <link rel="preload" href="{{ admin }}/static/fonts/geist-mono-variable-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="icon" href="{{ admin }}/static/images/favicon.ico?v={{ asset_version }}" sizes="any">
   <meta name="theme-color" content="#0b0c0e">
-  <meta http-equiv="Content-Security-Policy" content="{% if page_csp is defined and page_csp %}{{ page_csp }}{% else %}default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'{% endif %}">
+  <meta http-equiv="Content-Security-Policy" content="{{ (page_csp if page_csp is defined and page_csp else csp)|csp_meta }}">
   <link rel="stylesheet" href="{{ admin }}/static/style.css?v={{ asset_version }}">
   <script src="{{ admin }}/static/htmx.min.js?v={{ asset_version }}"></script>
   <script src="{{ admin }}/static/theme.js?v={{ asset_version }}"></script>
@@ -44,6 +44,7 @@
         <li><a href="{{ admin }}/memories?namespace=preference" class="nav-link{% if current_page == 'preferences' %} active{% endif %}"{% if current_page == 'preferences' %} aria-current="page"{% endif %}><span class="nav-label">Preferences</span></a></li>
         <li><a href="{{ admin }}/projects" class="nav-link{% if current_page == 'projects' %} active{% endif %}"{% if current_page == 'projects' %} aria-current="page"{% endif %}><span class="nav-label">Projects</span></a></li>
         <li><a href="{{ admin }}/skills" class="nav-link{% if current_page == 'skills' %} active{% endif %}"{% if current_page == 'skills' %} aria-current="page"{% endif %}><span class="nav-label">Skills</span><span class="nav-badge" id="nav-count-skills"></span></a></li>
+        <li><a href="{{ admin }}/daydream" class="nav-link{% if current_page == 'daydream' %} active{% endif %}"{% if current_page == 'daydream' %} aria-current="page"{% endif %}><span class="nav-label">Daydream</span><span class="nav-badge" id="nav-count-daydream"></span></a></li>
         <li class="nav-section-label">Learning</li>
         <li><a href="{{ admin }}/experience" class="nav-link{% if current_page == 'experience' %} active{% endif %}"{% if current_page == 'experience' %} aria-current="page"{% endif %}><span class="nav-label">Experience</span></a></li>
         <li><a href="{{ admin }}/experience/graveyard" class="nav-link{% if current_page == 'graveyard' %} active{% endif %}"{% if current_page == 'graveyard' %} aria-current="page"{% endif %}><span class="nav-label">Graveyard</span></a></li>
@@ -55,7 +56,6 @@
         <li><a href="{{ admin }}/suppressions" class="nav-link{% if current_page == 'suppressions' %} active{% endif %}"{% if current_page == 'suppressions' %} aria-current="page"{% endif %}><span class="nav-label">Suppressions</span></a></li>
         <li><a href="{{ admin }}/audit" class="nav-link{% if current_page == 'audit' %} active{% endif %}"{% if current_page == 'audit' %} aria-current="page"{% endif %}><span class="nav-label">Audit log</span></a></li>
         <li><a href="{{ admin }}/telemetry" class="nav-link{% if current_page == 'telemetry' or current_page == 'token_overhead' %} active{% endif %}"{% if current_page == 'telemetry' or current_page == 'token_overhead' %} aria-current="page"{% endif %}><span class="nav-label">Telemetry</span></a></li>
-        <li><a href="{{ admin }}/logs" class="nav-link{% if current_page == 'logs' %} active{% endif %}"{% if current_page == 'logs' %} aria-current="page"{% endif %}><span class="nav-label">Session logs</span></a></li>
         <li><a href="{{ admin }}/backups" class="nav-link{% if current_page == 'backups' %} active{% endif %}"{% if current_page == 'backups' %} aria-current="page"{% endif %}><span class="nav-label">Backups</span></a></li>
         <li><a href="{{ admin }}/configuration" class="nav-link{% if current_page == 'configuration' %} active{% endif %}"{% if current_page == 'configuration' %} aria-current="page"{% endif %}><span class="nav-label">Configuration</span></a></li>
         <li><a href="{{ admin }}/tunnel" class="nav-link{% if current_page == 'tunnel' %} active{% endif %}"{% if current_page == 'tunnel' %} aria-current="page"{% endif %}><span class="nav-label">Tunnel</span></a></li>

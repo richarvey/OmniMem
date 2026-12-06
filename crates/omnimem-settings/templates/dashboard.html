@@ -22,7 +22,7 @@
 </header>
 
 {# What waits on a person comes first: everything a review page would list, and nothing else. #}
-{% set waiting = attention.unconfirmed + attention.contradictions + attention.wording + attention.proposals + attention.suggestions + duplicates_found %}
+{% set waiting = attention.unconfirmed + attention.contradictions + attention.wording + attention.proposals + attention.suggestions + duplicates_found + daydream.held %}
 {% if tunnel %}
 <p class="note-bar">
   WireGuard tunnel <span class="mono">{{ tunnel.interface }}</span>:
@@ -48,6 +48,13 @@
       <span class="attention-num">{{ num(attention.daydreamed) }}</span>
       <span class="attention-label">daydream suggestion{{ '' if attention.daydreamed == 1 else 's' }}</span>
       <span class="attention-hint">Seen in more than one of your sessions. Nothing is believed until you say so.</span>
+    </a></li>
+    {% endif %}
+    {% if daydream.held > 0 %}
+    <li><a class="attention-tile" href="{{ admin }}/daydream?tab=sessions&amp;held=1">
+      <span class="attention-num">{{ num(daydream.held) }}</span>
+      <span class="attention-label">session{{ '' if daydream.held == 1 else 's' }} held</span>
+      <span class="attention-hint">The scrub gate dropped several turns from {{ 'it' if daydream.held == 1 else 'each' }}. Release or delete {{ 'it' if daydream.held == 1 else 'them' }}.</span>
     </a></li>
     {% endif %}
     {% if attention.contradictions > 0 %}
@@ -87,7 +94,7 @@
     {% endif %}
   </ul>
   {% else %}
-  <p class="attention-clear">Nothing needs your attention. Facts to confirm, contradictions, duplicates from a scan, skill proposals and skill suggestions show here when they arrive.</p>
+  <p class="attention-clear">Nothing needs your attention. Facts and daydream suggestions to confirm, contradictions, duplicates from a scan, held sessions, skill proposals and skill suggestions show here when they arrive.</p>
   {% endif %}
 </section>
 
@@ -238,6 +245,26 @@
     </svg>
     {% endif %}
     <p class="panel-foot"><a href="{{ admin }}/memories?namespace=knowledge&amp;source=rss">Articles</a> &middot; <a href="{{ admin }}/memories?namespace=knowledge&amp;source=learned">Learned knowledge</a></p>
+  </section>
+
+  <section class="panel" aria-labelledby="daydream-h">
+    <div class="panel-head">
+      <h2 id="daydream-h" class="section-heading">Daydream</h2>
+      <a class="panel-link" href="{{ admin }}/daydream">Details</a>
+    </div>
+    {% if daydream.sessions > 0 %}
+    <p class="big-number">{{ daydream.sessions|thousands }} <span class="big-number-label">session{{ '' if daydream.sessions == 1 else 's' }} read, {{ daydream.signals|thousands }} thing{{ '' if daydream.signals == 1 else 's' }} noticed</span></p>
+    {% if daydream.recent > 0 %}
+    <svg class="sparkline" viewBox="0 0 240 40" role="img" aria-label="Sessions each week for {{ daydream.weeks }} weeks" preserveAspectRatio="none">
+      <polyline points="{{ daydream.spark }}" class="spark-line spark-neutral"/>
+    </svg>
+    {% endif %}
+    <p class="panel-foot">{% if attention.daydreamed %}<a href="{{ admin }}/unconfirmed">{{ attention.daydreamed }} suggestion{{ '' if attention.daydreamed == 1 else 's' }} waiting for you</a>{% else %}No suggestion is waiting{% endif %} &middot; <a href="{{ admin }}/daydream?tab=sessions">Sessions</a></p>
+    {% elif daydream.on %}
+    <p class="empty-state">No session read yet. <a href="{{ admin }}/daydream">Read your agents' logs</a> and OmniMem suggests what keeps going wrong, and what put it right.</p>
+    {% else %}
+    <p class="empty-state">Switched off (<span class="mono">DAYDREAM=off</span>). <a href="{{ admin }}/configuration#setting-DAYDREAM">Configuration</a></p>
+    {% endif %}
   </section>
 
 </div>

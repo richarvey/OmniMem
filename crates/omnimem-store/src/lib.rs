@@ -44,10 +44,10 @@ pub use store::{
     valid_from_of, valid_to_known_at, valid_to_of, valid_to_recorded_at,
 };
 pub use transcripts::{
-    DaydreamRestore, DaydreamSignal, Detail, NewSession, NewSignal, Origin, Recorded,
-    RetainedToolCall, RetainedTurn, ScrubFingerprint, ScrubRule, ScrubRuleKind, SourceKind,
-    SourceState, StoredToolCall, StoredTurn, TRANSCRIPT_KEY_PREFIX, TranscriptSession,
-    TranscriptSource,
+    DaydreamRestore, DaydreamSignal, DaydreamTallies, Detail, NewSession, NewSignal, Origin,
+    Recorded, RetainedToolCall, RetainedTurn, ScrubFingerprint, ScrubRule, ScrubRuleKind,
+    SessionFilter, SourceKind, SourceState, StoredToolCall, StoredTurn, TRANSCRIPT_KEY_PREFIX,
+    Tally, TranscriptSession, TranscriptSource,
 };
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;

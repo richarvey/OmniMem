@@ -34,9 +34,16 @@
 
 <p class="note-bar">Saved to <span class="mono">{{ settings_path }}</span>, secrets to {{ secret_place }}. Changes apply the next time OmniMem starts.</p>
 
-<nav class="jump-list" aria-label="Sections">
-  {% for group in groups %}<a href="#group-{{ loop.index }}" class="domain-chip">{{ group.title }}</a>{% endfor %}
-</nav>
+<div class="config-toolbar">
+  <div class="settings-find" role="search" data-settings-find hidden>
+    <label class="visually-hidden" for="settings-find">Find a setting</label>
+    <input type="search" id="settings-find" class="form-input" placeholder="Find a setting by its name or what it does" autocomplete="off" aria-describedby="settings-found">
+    <span id="settings-found" class="text-dim" role="status" aria-live="polite"></span>
+  </div>
+  <nav class="jump-list" aria-label="Sections">
+    {% for group in groups %}<a href="#group-{{ loop.index }}" class="domain-chip">{{ group.title }}</a>{% endfor %}
+  </nav>
+</div>
 
 {% if not secrets_available %}
 <div class="flash flash-warning" role="status">
@@ -52,7 +59,7 @@
   <section class="panel config-group" id="group-{{ loop.index }}" aria-labelledby="group-{{ loop.index }}-h">
     <h2 id="group-{{ loop.index }}-h" class="section-heading config-group-h">{{ group.title }}</h2>
     {% for s in group.settings %}
-    <div class="form-group">
+    <div class="form-group" data-setting>
       <label for="setting-{{ s.name }}">
         {{ s.label }}
         <span class="mono setting-name">{{ s.name }}</span>
@@ -62,7 +69,7 @@
       </label>
       {% if s.kind == "secret" %}
       <div class="inline-form">
-        <input type="password" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"
+        <input type="password" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"{% if s.help %} aria-describedby="help-{{ s.name }}"{% endif %}
                autocomplete="off" {% if not secrets_available %}disabled{% endif %}
                placeholder="{% if s.stored %}Saved. Type to replace it{% else %}Not set{% endif %}">
         {% if s.stored %}
@@ -72,25 +79,25 @@
         {% endif %}
       </div>
       {% elif s.kind == "flag" %}
-      <select id="setting-{{ s.name }}" name="{{ s.name }}" class="form-select field-narrow">
+      <select id="setting-{{ s.name }}" name="{{ s.name }}" class="form-select field-narrow"{% if s.help %} aria-describedby="help-{{ s.name }}"{% endif %}>
         <option value="">{% if s.default %}Default ({{ s.default }}){% else %}Not set{% endif %}</option>
         <option value="true"{% if s.value == "true" %} selected{% endif %}>On</option>
         <option value="false"{% if s.value == "false" %} selected{% endif %}>Off</option>
       </select>
       {% elif s.kind == "choice" %}
-      <select id="setting-{{ s.name }}" name="{{ s.name }}" class="form-select field-narrow">
+      <select id="setting-{{ s.name }}" name="{{ s.name }}" class="form-select field-narrow"{% if s.help %} aria-describedby="help-{{ s.name }}"{% endif %}>
         <option value="">Default ({{ s.default }})</option>
         {% for choice in s.choices %}
         <option value="{{ choice }}"{% if s.value == choice %} selected{% endif %}>{{ choice }}</option>
         {% endfor %}
       </select>
       {% else %}
-      <input type="text" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"
+      <input type="text" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"{% if s.help %} aria-describedby="help-{{ s.name }}"{% endif %}
              {% if s.kind == "integer" or s.kind == "decimal" %}inputmode="decimal"{% endif %} {% if s.kind == "integer" or s.kind == "decimal" %}data-narrow{% endif %}
              value="{{ s.value }}" placeholder="{{ s.default or 'Not set' }}">
       {% endif %}
       {% if s.help %}
-      <small class="field-help setting-help">{{ s.help }}</small>
+      <small class="field-help setting-help" id="help-{{ s.name }}">{{ s.help }}</small>
       {% endif %}
     </div>
     {% endfor %}

@@ -1931,3 +1931,187 @@ fn an_append_truncates_findings_once_the_report_is_full() {
         omnimem_scrub::MAX_FINDINGS
     );
 }
+
+/// Record a session the gate holds: one private key block is enough for a
+/// gate told to hold at one. It has no project and no times of its own.
+fn put_held(store: &Store, session_id: &str, sha: &str) -> i64 {
+    let gate = Scrubber::builder()
+        .placeholder_key([1; 32])
+        .quarantine_blocks(1)
+        .build()
+        .unwrap();
+    let mut scan = gate.session();
+    scan.scan(&RawText::from(concat!(
+        "-----BEGIN PRIVATE",
+        " KEY-----\nMIIE\n-----END PRIVATE KEY-----"
+    )));
+    let report = scan.finish();
+    assert!(report.quarantined);
+    let empty = CleanText::default();
+    store
+        .transcript_session_put(&NewSession {
+            client: "cursor",
+            session_id: &clean(&gate, session_id),
+            client_version: &empty,
+            models: &[],
+            project: &empty,
+            origin: Origin::Upload,
+            started_at: None,
+            ended_at: None,
+            source_path: "upload.jsonl",
+            source_sha256: sha,
+            byte_start: 0,
+            byte_end: 64,
+            turn_count: 1,
+            report: &report,
+            gate: &gate,
+            retain: None,
+            digest: &CleanText::from_static("[]"),
+            append: false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// What the panel's charts are drawn from: sessions and signals counted by
+/// client, project, detector, error class and week, with a held session's
+/// signals left out, as the reinforcement gate leaves them out.
+#[test]
+fn tallies_count_what_was_read_and_leave_a_held_sessions_signals_out() {
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    // `put` starts every session at 10 seconds, so the chart's first week
+    // starts at zero and they all fall in it.
+    let first = put(&store, &gate, "s-1", "a", None).id();
+    let second = put(&store, &gate, "s-2", "b", None).id();
+    put(&store, &gate, "s-3", "c", None);
+    store
+        .daydream_signals_put(
+            first,
+            &[signal(&gate, "tool_error:x"), signal(&gate, "tool_error:y")],
+        )
+        .unwrap();
+    let mut recovered = signal(&gate, "recovery:x");
+    recovered.detector = "recovery";
+    store.daydream_signals_put(second, &[recovered]).unwrap();
+
+    let tallies = store.daydream_tallies(0.0, 3).unwrap();
+    assert_eq!((tallies.sessions, tallies.held), (3, 0));
+    assert_eq!((tallies.signals, tallies.sessions_with_signals), (3, 2));
+    assert_eq!(tallies.weekly, vec![(3, 3), (0, 0), (0, 0)]);
+    let by = |rows: &[omnimem_store::Tally]| -> Vec<(String, usize, usize)> {
+        rows.iter()
+            .map(|t| (t.name.clone(), t.sessions, t.signals))
+            .collect()
+    };
+    assert_eq!(by(&tallies.by_client), [("claude-code".to_owned(), 3, 3)]);
+    assert_eq!(by(&tallies.by_project), [("omnimem".to_owned(), 3, 3)]);
+    // Most signals first, and only failed calls are counted by why they failed.
+    assert_eq!(
+        by(&tallies.by_detector),
+        [
+            ("tool_error".to_owned(), 1, 2),
+            ("recovery".to_owned(), 1, 1)
+        ]
+    );
+    assert_eq!(by(&tallies.by_error_class), [("http_4xx".to_owned(), 1, 2)]);
+    assert!(tallies.last_read.is_some());
+
+    // A week that starts after them has none of them; no weeks is no columns.
+    assert_eq!(
+        store.daydream_tallies(1_000_000.0, 2).unwrap().weekly,
+        vec![(0, 0), (0, 0)]
+    );
+    assert!(store.daydream_tallies(0.0, 0).unwrap().weekly.is_empty());
+
+    // Held, a session is counted as read, and what was found in it isn't.
+    let held = put_held(&store, "q-1", "sha-q");
+    store
+        .daydream_signals_put(held, &[signal(&gate, "tool_error:z")])
+        .unwrap();
+    let tallies = store.daydream_tallies(0.0, 3).unwrap();
+    assert_eq!((tallies.sessions, tallies.held), (4, 1));
+    assert_eq!((tallies.signals, tallies.sessions_with_signals), (3, 2));
+    assert_eq!(
+        by(&tallies.by_client),
+        [
+            ("claude-code".to_owned(), 3, 3),
+            ("cursor".to_owned(), 1, 0)
+        ]
+    );
+    // It has no project: an empty name, which the panel shows as "No project".
+    assert_eq!(
+        tallies.by_project[1],
+        omnimem_store::Tally {
+            name: String::new(),
+            sessions: 1,
+            signals: 0
+        }
+    );
+    assert_eq!(by(&tallies.by_error_class), [("http_4xx".to_owned(), 1, 2)]);
+}
+
+/// The Sessions list: every condition asked for must hold, the count is of
+/// everything that matches, and a page is a slice of it.
+#[test]
+fn sessions_are_listed_by_client_project_what_was_found_and_what_is_held() {
+    use omnimem_store::SessionFilter;
+    let store = Store::open_in_memory().unwrap();
+    let gate = gate(&store);
+    let first = put(&store, &gate, "s-1", "a", None).id();
+    put(&store, &gate, "s-2", "b", None);
+    let held = put_held(&store, "q-1", "sha-q");
+    store
+        .daydream_signals_put(first, &[signal(&gate, "tool_error:x")])
+        .unwrap();
+
+    let ids = |filter: &SessionFilter| -> Vec<i64> {
+        store
+            .transcript_sessions_matching(filter, 10, 0)
+            .unwrap()
+            .0
+            .iter()
+            .map(|s| s.id)
+            .collect()
+    };
+    let all = SessionFilter::default();
+    // Newest first by when it took place: the held one has no time of its
+    // own, so it is placed by when it was read, which is now.
+    assert_eq!(ids(&all).len(), 3);
+    assert_eq!(ids(&all)[0], held);
+    let with = |change: fn(&mut SessionFilter)| {
+        let mut filter = SessionFilter::default();
+        change(&mut filter);
+        filter
+    };
+    assert_eq!(ids(&with(|f| f.with_signals = true)), [first]);
+    assert_eq!(ids(&with(|f| f.held = true)), [held]);
+    assert_eq!(ids(&with(|f| f.client = Some("cursor".into()))), [held]);
+    assert_eq!(
+        ids(&with(|f| {
+            f.client = Some("claude-code".into());
+            f.project = Some("omnimem".into());
+        }))
+        .len(),
+        2
+    );
+    // An empty project name is the sessions with none.
+    assert_eq!(ids(&with(|f| f.project = Some(String::new()))), [held]);
+    assert!(ids(&with(|f| f.client = Some("codex".into()))).is_empty());
+    assert!(
+        ids(&with(|f| {
+            f.held = true;
+            f.with_signals = true;
+        }))
+        .is_empty()
+    );
+    // A value with a quote in it is a value, not SQL.
+    assert!(ids(&with(|f| f.client = Some("x' OR '1'='1".into()))).is_empty());
+
+    // A page is a slice, and the count is of everything that matches.
+    let (page, total) = store.transcript_sessions_matching(&all, 2, 2).unwrap();
+    assert_eq!((page.len(), total), (1, 3));
+    let (none, total) = store.transcript_sessions_matching(&all, 2, 10).unwrap();
+    assert!(none.is_empty());
+    assert_eq!(total, 3);
+}

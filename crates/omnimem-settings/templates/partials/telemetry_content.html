@@ -1,109 +1,78 @@
 {% from "partials/macros.html" import num %}
-<div class="stats-grid">
-  <div class="stat-card">
-    <div class="stat-ns">Active memories</div>
-    <div class="stat-total">{{ num(total_memories) }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-ns">Total recalls</div>
-    <div class="stat-total">{{ num(total_recalls) }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-ns">Unique recalled</div>
-    <div class="stat-total">{{ num(unique_recalled) }}</div>
-  </div>
-  <div class="stat-card">
-    <div class="stat-ns">Never recalled</div>
-    <div class="stat-total">{{ num(never_recalled) }}</div>
-  </div>
+{# One list of memories with how often each was recalled. #}
+{% macro recall_table(rows, heading_id, counts, bars) %}
+<div class="table-scroll" tabindex="0" role="region" aria-labelledby="{{ heading_id }}">
+<table class="data-table">
+  <thead>
+    <tr>
+      <th scope="col">Namespace</th>
+      <th scope="col">Memory</th>
+      <th scope="col">Project</th>
+      {% if counts %}<th scope="col" class="num-col">Recalls</th>{% if bars %}<th scope="col"><span class="visually-hidden">Share of the most recalled</span></th>{% endif %}
+      <th scope="col">Last recalled</th>{% else %}<th scope="col">Created</th>{% endif %}
+    </tr>
+  </thead>
+  <tbody>
+    {% for m in rows %}
+    <tr>
+      <td><span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span></td>
+      <td class="content-cell"><a href="{{ admin }}{{ m.url }}?back={{ here|urlquote }}">{{ m.content|plain }}</a></td>
+      <td class="nowrap">{{ m.project or '—' }}</td>
+      {% if counts %}<td class="num-col">{{ m.recall_count|thousands }}</td>{% if bars %}<td class="bar-cell" aria-hidden="true"><span class="hbar-track"><span class="hbar fill-{{ m.namespace }}" style="width: {{ m.pct }}%"></span></span></td>{% endif %}
+      <td class="date-cell">{% if m.last_recalled_raw %}<time>{{ m.last_recalled_raw|epoch_datetime }}</time>{% else %}Never{% endif %}</td>{% else %}<td class="date-cell">{% if m.created_at_raw %}<time>{{ m.created_at_raw|epoch_date }}</time>{% endif %}</td>{% endif %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
 </div>
+{% endmacro %}
 
-<div class="recent-section">
-  <h2 id="most-recalled-h">Most recalled</h2>
+{% set c = coverage %}
+<section class="panel" aria-labelledby="coverage-h">
+  <div class="panel-head">
+    <h2 id="coverage-h" class="section-heading">How much of the store recall reaches</h2>
+    <span class="panel-meta">{{ total_recalls|thousands }} recall{{ '' if total_recalls == 1 else 's' }} of {{ total_memories|thousands }} active memor{{ 'y' if total_memories == 1 else 'ies' }}{% if project_filter %} in {{ project_filter }}{% endif %}</span>
+  </div>
+  {% if c.recent + c.cold + c.never > 0 %}
+  <span class="split-bar" role="img" aria-label="{{ c.recent }} recalled in the last {{ cold_days }} days, {{ c.cold }} gone cold, {{ c.never }} never recalled">
+    <span class="seg hbar-good{% if c.recent %} seg-min{% endif %}" style="width: {{ c.recent_pct }}%"></span><span class="seg hbar-warn{% if c.cold %} seg-min{% endif %}" style="width: {{ c.cold_pct }}%"></span><span class="seg seg-waiting{% if c.never %} seg-min{% endif %}" style="width: {{ c.never_pct }}%"></span>
+  </span>
+  <ul class="coverage-figures">
+    <li><a href="#most-recalled-h"><span class="swatch hbar-good"></span><strong>{{ c.recent|thousands }}</strong> recalled in the last {{ cold_days }} days <span class="text-dim">{{ c.recent_pct }}%</span></a></li>
+    <li><a href="#gone-cold-h"><span class="swatch hbar-warn"></span><strong>{{ c.cold|thousands }}</strong> gone cold <span class="text-dim">{{ c.cold_pct }}%</span></a></li>
+    <li><a href="#never-recalled-h"><span class="swatch seg-waiting"></span><strong>{{ c.never|thousands }}</strong> never recalled <span class="text-dim">{{ c.never_pct }}%</span></a></li>
+  </ul>
+  <p class="panel-foot">A memory nobody has asked for isn't wrong, but one that never comes back is worth a look: it may be a duplicate, out of date, or worded so that nothing finds it.</p>
+  {% else %}
+  <p class="empty-state">No memories{% if project_filter %} in {{ project_filter }}{% endif %} to count.</p>
+  {% endif %}
+</section>
+
+<section class="list-section" aria-labelledby="most-recalled-h">
+  <h2 id="most-recalled-h" class="section-heading">Most recalled</h2>
   {% if most_recalled %}
-  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="most-recalled-h">
-  <table class="data-table telemetry-table">
-    <thead>
-      <tr>
-        <th scope="col">Namespace</th>
-        <th scope="col">Content</th>
-        <th scope="col">Project</th>
-        <th scope="col">Count</th>
-        <th scope="col">Last Recalled</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for m in most_recalled %}
-      <tr>
-        <td><span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span></td>
-        <td class="content-cell"><a href="{{ admin }}{{ m.url }}">{{ m.content|plain }}</a></td>
-        <td>{{ m.project }}</td>
-        <td><span class="recall-badge">{{ m.recall_count }}</span></td>
-        <td class="mono">{{ m.last_recalled }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ recall_table(most_recalled, 'most-recalled-h', true, true) }}
   {% else %}
-  <p class="empty-state">No memories have been recalled yet.</p>
+  <p class="empty-state">No memory has been recalled yet. An agent's first <code>recall</code> starts the count.</p>
   {% endif %}
-</div>
+</section>
 
-{% if gone_cold %}
-<div class="recent-section" style="margin-top:2rem">
-  <h2 id="gone-cold-h">Gone cold <span style="font-size:0.75rem;color:var(--text-dim);font-weight:400">(recalled but not in last {{ cold_days }} days)</span></h2>
-  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="gone-cold-h">
-  <table class="data-table telemetry-table">
-    <thead>
-      <tr>
-        <th scope="col">Namespace</th>
-        <th scope="col">Content</th>
-        <th scope="col">Project</th>
-        <th scope="col">Count</th>
-        <th scope="col">Last Recalled</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for m in gone_cold %}
-      <tr class="cold-row">
-        <td><span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span></td>
-        <td class="content-cell"><a href="{{ admin }}{{ m.url }}">{{ m.content|plain }}</a></td>
-        <td>{{ m.project }}</td>
-        <td><span class="recall-badge">{{ m.recall_count }}</span></td>
-        <td class="mono">{{ m.last_recalled }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-</div>
-{% endif %}
+<section class="list-section" aria-labelledby="gone-cold-h">
+  <h2 id="gone-cold-h" class="section-heading">Gone cold</h2>
+  <p class="section-note">Recalled before, but not in the last {{ cold_days }} days (<span class="mono">TELEMETRY_COLD_DAYS</span>). Longest ago first.</p>
+  {% if gone_cold %}
+  {{ recall_table(gone_cold, 'gone-cold-h', true, false) }}
+  {% else %}
+  <p class="empty-state">Nothing has gone cold.</p>
+  {% endif %}
+</section>
 
-<div class="recent-section" style="margin-top:2rem">
-  <h2 id="never-recalled-h">Never recalled <span style="font-size:0.75rem;color:var(--text-dim);font-weight:400">(candidates for review)</span></h2>
+<section class="list-section" aria-labelledby="never-recalled-h">
+  <h2 id="never-recalled-h" class="section-heading">Never recalled</h2>
+  <p class="section-note">The oldest {{ never_recalled_list|length }} of {{ never_recalled|thousands }}, as candidates for review.</p>
   {% if never_recalled_list %}
-  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="never-recalled-h">
-  <table class="data-table telemetry-table">
-    <thead>
-      <tr>
-        <th scope="col">Namespace</th>
-        <th scope="col">Content</th>
-        <th scope="col">Project</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for m in never_recalled_list %}
-      <tr>
-        <td><span class="badge ns-{{ m.namespace }}">{{ m.namespace }}</span></td>
-        <td class="content-cell"><a href="{{ admin }}{{ m.url }}">{{ m.content|plain }}</a></td>
-        <td>{{ m.project }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {{ recall_table(never_recalled_list, 'never-recalled-h', false, false) }}
   {% else %}
-  <p class="empty-state">All memories have been recalled at least once.</p>
+  <p class="empty-state">Every memory has been recalled at least once.</p>
   {% endif %}
-</div>
+</section>

@@ -175,6 +175,33 @@ pub(crate) fn environment(notice: Arc<RwLock<Option<String>>>) -> Environment<'s
             .map(|t| t.format("%-d %b %Y").to_string())
             .unwrap_or_default()
     });
+    // A policy as a `<meta>` may carry it: `frame-ancestors` only works in
+    // the header, and a browser logs an error for one it finds in a meta.
+    // It is one of this file's own constants, with nothing in it an
+    // attribute needs escaping for, so it is written as it is.
+    env.add_filter("csp_meta", |policy: String| {
+        minijinja::Value::from_safe_string(
+            policy
+                .split(';')
+                .map(str::trim)
+                .filter(|directive| !directive.starts_with("frame-ancestors"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    });
+    env.add_global("csp", CSP);
+    // The same day with its time, for anything that happened at a moment.
+    env.add_filter("epoch_datetime", |value: Value| {
+        let seconds = value
+            .as_str()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .or_else(|| f64::try_from(value.clone()).ok())
+            .filter(|s| *s > 0.0);
+        seconds
+            .and_then(|s| chrono::Local.timestamp_opt(s as i64, 0).single())
+            .map(|t| t.format("%-d %b %Y %H:%M").to_string())
+            .unwrap_or_default()
+    });
     env.add_global("version", env!("CARGO_PKG_VERSION"));
     // Static files are linked under it, so they can be cached for a year.
     env.add_global("asset_version", crate::assets::ASSET_VERSION.as_str());
@@ -393,5 +420,10 @@ mod tests {
         );
         assert!(html.contains("script-src 'self';"), "{html}");
         assert!(!html.contains("'unsafe-eval'"), "{html}");
+        // Every directive of the header's policy but the one a meta can't
+        // carry, which a browser reports as an error on every page.
+        assert!(html.contains("object-src 'none'\""), "{html}");
+        assert!(!html.contains("frame-ancestors"), "{html}");
+        assert!(CSP.contains("frame-ancestors 'none'"));
     }
 }

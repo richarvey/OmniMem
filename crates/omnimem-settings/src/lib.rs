@@ -39,11 +39,13 @@ mod access;
 mod assets;
 mod audit_log;
 mod backups;
+mod chart;
 mod choices;
 mod cloud_backups;
 mod configuration;
 mod create;
 mod dashboard;
+mod daydream;
 mod detail;
 mod experience;
 mod feeds;
@@ -51,7 +53,6 @@ mod feeds_file;
 mod files;
 mod format;
 mod lifecycle;
-mod logs;
 mod management;
 mod memories;
 mod pages;
@@ -367,22 +368,26 @@ impl Panel {
                 get(feeds::edit_form).post(feeds::save),
             )
             .route("/feeds/{index}/delete", post(feeds::delete))
-            .route("/logs", get(logs::list))
-            .route("/logs/gate.json", get(logs::gate_settings))
+            .route("/daydream", get(daydream::list))
+            .route("/daydream/session/{id}", get(daydream::session_page))
+            // Where the page was before it moved under Memory.
+            .route("/logs", get(daydream::moved))
+            .route("/daydream/gate.json", get(daydream::gate_settings))
             .route(
-                "/logs/upload",
+                "/daydream/upload",
                 // MAX_UPLOAD_MB, and a little for the form around the file.
-                post(logs::upload)
-                    .layer(DefaultBodyLimit::max(logs::max_upload_bytes() + 64 * 1024)),
+                post(daydream::upload).layer(DefaultBodyLimit::max(
+                    daydream::max_upload_bytes() + 64 * 1024,
+                )),
             )
-            .route("/logs/import", post(logs::import))
-            .route("/logs/daydream", post(logs::daydream))
-            .route("/logs/source", post(logs::source))
-            .route("/logs/after", post(logs::after_sessions))
-            .route("/logs/session", post(logs::session))
-            .route("/logs/rules", post(logs::rules))
-            .route("/logs/rules/test", post(logs::test_rules))
-            .route("/logs/secrets", post(logs::secrets))
+            .route("/daydream/import", post(daydream::import))
+            .route("/daydream/now", post(daydream::daydream))
+            .route("/daydream/source", post(daydream::source))
+            .route("/daydream/after", post(daydream::after_sessions))
+            .route("/daydream/session", post(daydream::session))
+            .route("/daydream/rules", post(daydream::rules))
+            .route("/daydream/rules/test", post(daydream::test_rules))
+            .route("/daydream/secrets", post(daydream::secrets))
             .route("/backups", get(backups::list))
             .route("/backups/create", post(backups::create))
             .route(

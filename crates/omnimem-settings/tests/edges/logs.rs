@@ -1,4 +1,4 @@
-//! `/logs`: forms that arrive torn or name nothing the page knows, the caps
+//! `/daydream`: forms that arrive torn or name nothing the page knows, the caps
 //! on rules and secrets, a gate that can't be built, and a session held for
 //! a person to look at.
 
@@ -69,36 +69,36 @@ fn session_pasting_keys() -> Vec<u8> {
 
 /// Post the rules form and give back what the page will say.
 async fn rules(panel: &Panel, form: &str) -> String {
-    said(&post(panel, "/logs/rules", form).await)
+    said(&post(panel, "/daydream/rules", form).await)
 }
 
 /// Register a typed secret and give back what the page will say.
 async fn register(panel: &Panel, label: &str, value: &str) -> String {
     let fields = [("label", label), ("value", value)];
-    said(&upload(panel, "/logs/secrets", &fields, None).await)
+    said(&upload(panel, "/daydream/secrets", &fields, None).await)
 }
 
 #[tokio::test]
 async fn every_logs_route_waits_for_the_engine() {
     let panel = Panel::new();
-    for uri in ["/logs", "/logs/gate.json"] {
+    for uri in ["/daydream", "/daydream/gate.json"] {
         assert!(is_starting(&get(&panel, uri).await), "GET {uri}");
     }
     for uri in [
-        "/logs/import",
-        "/logs/daydream",
-        "/logs/source",
-        "/logs/after",
-        "/logs/session",
-        "/logs/rules",
-        "/logs/rules/test",
+        "/daydream/import",
+        "/daydream/now",
+        "/daydream/source",
+        "/daydream/after",
+        "/daydream/session",
+        "/daydream/rules",
+        "/daydream/rules/test",
     ] {
         assert!(
             is_starting(&post(&panel, uri, "client=claude-code&id=1").await),
             "POST {uri}"
         );
     }
-    for uri in ["/logs/upload", "/logs/secrets"] {
+    for uri in ["/daydream/upload", "/daydream/secrets"] {
         let sent = upload(&panel, uri, &[("label", "x")], None).await;
         assert!(is_starting(&sent), "POST {uri}");
     }
@@ -107,7 +107,7 @@ async fn every_logs_route_waits_for_the_engine() {
 #[tokio::test]
 async fn a_form_that_arrives_torn_is_refused_on_the_tab_it_came_from() {
     let (panel, engine) = panel();
-    let upload_torn = multipart(&panel, "/logs/upload", torn_upload()).await;
+    let upload_torn = multipart(&panel, "/daydream/upload", torn_upload()).await;
     assert!(
         said(&upload_torn).starts_with("The upload didn't arrive whole"),
         "{}",
@@ -117,19 +117,19 @@ async fn a_form_that_arrives_torn_is_refused_on_the_tab_it_came_from() {
         upload_torn.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=upload&error="),
+            .starts_with("/daydream?tab=upload&error="),
     );
-    let secret_torn = multipart(&panel, "/logs/secrets", torn_upload()).await;
+    let secret_torn = multipart(&panel, "/daydream/secrets", torn_upload()).await;
     assert!(
         secret_torn.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=rules&error=The%20upload"),
+            .starts_with("/daydream?tab=rules&error=The%20upload"),
     );
     // A text field cut short is the form's failure, said as such.
     let field_torn = multipart(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         b"--XBOUNDARY\r\nContent-Disposition: form-data; name=\"label\"\r\n\r\nhalf a lab".to_vec(),
     )
     .await;
@@ -147,7 +147,7 @@ async fn an_upload_can_say_whose_log_it_is_and_which_project() {
     let (panel, engine) = panel();
     let done = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[("client", "claude-code"), ("project", " tide-tables ")],
         Some(("file", "session.jsonl", &fixture())),
     )
@@ -161,7 +161,7 @@ async fn an_upload_can_say_whose_log_it_is_and_which_project() {
         done.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=history&message="),
+            .starts_with("/daydream?tab=sessions&message="),
     );
     let session = engine
         .store()
@@ -174,7 +174,7 @@ async fn an_upload_can_say_whose_log_it_is_and_which_project() {
     let (panel, engine) = crate::support::panel();
     let wrong = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[("client", "codex")],
         Some(("file", "session.jsonl", &fixture())),
     )
@@ -184,7 +184,7 @@ async fn an_upload_can_say_whose_log_it_is_and_which_project() {
         wrong.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=upload&error="),
+            .starts_with("/daydream?tab=upload&error="),
         "{reason}"
     );
     assert!(!reason.contains("station file"), "{reason}");
@@ -196,10 +196,10 @@ async fn reading_with_no_client_allowed_reads_nothing_and_says_so() {
     let (panel, engine) = panel_reading_no_folders(2);
 
     // Every client's logs: none is allowed, so none is opened.
-    let all = said(&post(&panel, "/logs/import", "").await);
+    let all = said(&post(&panel, "/daydream/import", "").await);
     assert_eq!(all, "Read 0 sessions and 0 turns");
     // A chat client keeps no files to read.
-    let chat = post(&panel, "/logs/import", "client=claude-ai").await;
+    let chat = post(&panel, "/daydream/import", "client=claude-ai").await;
     assert!(
         said(&chat).contains("doesn't read claude.ai's files"),
         "{}",
@@ -209,10 +209,10 @@ async fn reading_with_no_client_allowed_reads_nothing_and_says_so() {
         chat.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=sources&error="),
+            .starts_with("/daydream?tab=sources&error="),
     );
 
-    let nothing = said(&post(&panel, "/logs/daydream", "").await);
+    let nothing = said(&post(&panel, "/daydream/now", "").await);
     assert_eq!(
         nothing,
         "Read 0 sessions and 0 turns. Nothing new to suggest"
@@ -226,13 +226,13 @@ async fn a_daydream_says_what_it_suggests_or_what_is_still_waiting() {
     let (panel, engine) = panel_reading_no_folders(2);
     upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "session.jsonl", &fixture())),
     )
     .await;
     assert_eq!(
-        said(&post(&panel, "/logs/daydream", "").await),
+        said(&post(&panel, "/daydream/now", "").await),
         "Read 0 sessions and 0 turns. Nothing new to suggest: 2 patterns seen so far in too \
          few sessions"
     );
@@ -242,24 +242,232 @@ async fn a_daydream_says_what_it_suggests_or_what_is_still_waiting() {
     let (panel, engine) = panel_reading_no_folders(1);
     upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "session.jsonl", &fixture())),
     )
     .await;
     assert_eq!(
-        said(&post(&panel, "/logs/daydream", "").await),
+        said(&post(&panel, "/daydream/now", "").await),
         "Read 0 sessions and 0 turns. 2 suggestions for you to confirm or reject under \
          Unconfirmed"
     );
     assert_eq!(engine.store().count_unconfirmed().unwrap(), 2);
-    let page = text(&get(&panel, "/logs").await);
-    assert!(page.contains("2 suggestions waiting for you."), "{page}");
+    let page = text(&get(&panel, "/daydream").await);
+    assert!(page.contains("2 waiting for you"), "{page}");
     // Asked again, there is nothing it hasn't said already.
     assert_eq!(
-        said(&post(&panel, "/logs/daydream", "").await),
+        said(&post(&panel, "/daydream/now", "").await),
         "Read 0 sessions and 0 turns. Nothing new to suggest"
     );
+}
+
+/// The overview counts what has been read and found, and every count is a
+/// link to the things it counts. Nothing on it is a session's words.
+#[tokio::test]
+async fn the_overview_counts_and_each_count_leads_to_what_it_counts() {
+    let (panel, engine) = panel_reading_no_folders(1);
+    // Before anything is read, it says how to give it something.
+    let empty = text(&get(&panel, "/daydream").await);
+    assert!(empty.contains("Nothing has been read yet"), "{empty}");
+    assert!(empty.contains(r#"href="/admin/daydream?tab=upload""#));
+
+    upload(
+        &panel,
+        "/daydream/upload",
+        &[],
+        Some(("file", "session.jsonl", &fixture())),
+    )
+    .await;
+    post(&panel, "/daydream/now", "").await;
+    let page = text(&get(&panel, "/daydream").await);
+    for link in [
+        r#"href="/admin/daydream?tab=sessions""#,
+        r#"href="/admin/daydream?tab=sessions&amp;found=1""#,
+        r#"href="/admin/memories?origin=daydream""#,
+        r#"href="/admin/unconfirmed""#,
+        r#"href="/admin/daydream?tab=sessions&amp;client=claude-code""#,
+        r#"href="/admin/daydream?tab=sessions&amp;project=tide-tables""#,
+        r#"href="/admin/daydream?tab=rules""#,
+    ] {
+        assert!(page.contains(link), "no {link} in {page}");
+    }
+    for said in [
+        "session read",
+        "Sessions by week",
+        "What it noticed",
+        "Why calls failed",
+        "Failed calls",
+        "Claude Code",
+    ] {
+        assert!(page.contains(said), "no {said} in {page}");
+    }
+    // The fixture's planted key, and the sentence it sits in, never reach it.
+    assert!(!page.contains("sk_live_"), "{page}");
+    assert!(!page.contains("station file parser"), "{page}");
+    // The chart has its figures as a table too.
+    assert!(page.contains("<summary>Show data</summary>"), "{page}");
+    assert_eq!(engine.store().transcript_session_count().unwrap(), 1);
+}
+
+/// A session has a page of its own: where it came from, what the gate took
+/// out by rule, what was noticed at which turn, and the suggestions it
+/// counted towards, which lead to the memory and back again.
+#[tokio::test]
+async fn a_session_has_a_page_that_leads_to_its_suggestions_and_back() {
+    let (panel, engine) = panel_reading_no_folders(1);
+    upload(
+        &panel,
+        "/daydream/upload",
+        &[],
+        Some(("file", "session.jsonl", &fixture())),
+    )
+    .await;
+    post(&panel, "/daydream/now", "").await;
+    let id = engine.store().transcript_sessions(10, 0).unwrap()[0].id;
+
+    // The list's row is a link to it.
+    let list = text(&get(&panel, "/daydream?tab=sessions").await);
+    assert!(
+        list.contains(&format!(
+            r#"class="row-link" href="/admin/daydream/session/{id}?back="#
+        )),
+        "{list}"
+    );
+
+    let page = text(&get(&panel, &format!("/daydream/session/{id}")).await);
+    for said in [
+        "Claude Code",
+        "tide-tables",
+        "Turn by turn",
+        "What was noticed",
+        "What the gate took out",
+        "Suggestions it counted towards",
+        "Uploaded",
+        SESSION_ID,
+    ] {
+        assert!(page.contains(said), "no {said} in {page}");
+    }
+    assert!(!page.contains("sk_live_"), "{page}");
+    // No turn's words: the person's request in the fixture isn't on the page.
+    assert!(!page.contains("Fix the station file parser"), "{page}");
+
+    // Its suggestions are links to memories, and each memory links back.
+    let suggested = engine.daydream_suggested().unwrap();
+    assert_eq!(suggested.len(), 2);
+    for suggestion in &suggested {
+        assert_eq!(suggestion.standing, "waiting");
+        assert!(
+            page.contains(&format!("/admin/memory/{}?back=", suggestion.key)),
+            "{page}"
+        );
+        let memory = text(&get(&panel, &format!("/memory/{}", suggestion.key)).await);
+        assert!(memory.contains("Where daydream saw this"), "{memory}");
+        assert!(
+            memory.contains(&format!("/admin/daydream/session/{id}?back=")),
+            "{memory}"
+        );
+    }
+    // A memory nobody daydreamed says nothing of sessions.
+    let other = engine
+        .remember("Ports are named in lower case", &Default::default())
+        .unwrap();
+    let key = other["key"].as_str().unwrap();
+    assert!(!text(&get(&panel, &format!("/memory/{key}")).await).contains("Where daydream saw"));
+
+    // A session that isn't there is a 404 with a way back, not an error.
+    for missing in ["/daydream/session/999999", "/daydream/session/not-a-number"] {
+        let gone = get(&panel, missing).await;
+        assert_eq!(
+            gone.status(),
+            axum::http::StatusCode::NOT_FOUND,
+            "{missing}"
+        );
+        assert!(text(&gone).contains(r#"href="/admin/daydream?tab=sessions""#));
+    }
+
+    // Deleted, the memory still names it, as a session OmniMem no longer has.
+    post(
+        &panel,
+        "/daydream/session",
+        &format!("id={id}&action=delete"),
+    )
+    .await;
+    let memory = text(&get(&panel, &format!("/memory/{}", suggested[0].key)).await);
+    assert!(
+        memory.contains("a session OmniMem no longer has"),
+        "{memory}"
+    );
+}
+
+/// The sessions list narrows by client, project, what was found and what is
+/// held, and says when nothing matches.
+#[tokio::test]
+async fn the_sessions_list_filters_and_says_when_nothing_matches() {
+    let (panel, _engine) = panel_reading_no_folders(2);
+    upload(
+        &panel,
+        "/daydream/upload",
+        &[],
+        Some(("file", "session.jsonl", &fixture())),
+    )
+    .await;
+    upload(
+        &panel,
+        "/daydream/upload",
+        &[],
+        Some(("file", "keys.jsonl", &session_pasting_keys())),
+    )
+    .await;
+    let rows = |html: &str| html.matches(r#"class="row-link""#).count();
+    assert_eq!(rows(&text(&get(&panel, "/daydream?tab=sessions").await)), 2);
+    let held = text(&get(&panel, "/daydream?tab=sessions&held=1").await);
+    assert_eq!(rows(&held), 1);
+    assert!(held.contains("1 session of 2"), "{held}");
+    // The pager and the way back keep the filter.
+    assert!(held.contains("held%3D1"), "{held}");
+    assert_eq!(
+        rows(&text(&get(&panel, "/daydream?tab=sessions&found=1").await)),
+        1
+    );
+    assert_eq!(
+        rows(&text(
+            &get(
+                &panel,
+                "/daydream?tab=sessions&client=claude-code&project=tide-tables"
+            )
+            .await
+        )),
+        2
+    );
+    let none = text(&get(&panel, "/daydream?tab=sessions&client=codex").await);
+    assert_eq!(rows(&none), 0);
+    assert!(none.contains("No session matches."), "{none}");
+    // The overview and the menu say a session is waiting to be looked at.
+    let overview = text(&get(&panel, "/daydream").await);
+    assert!(overview.contains("1 session is held."), "{overview}");
+    let counts = text(&get(&panel, "/nav-counts").await);
+    assert!(
+        counts.contains(r#"id="nav-count-daydream" hx-swap-oob="true"><span class="nav-count" title="1 session held for you to look at">1</span>"#),
+        "{counts}"
+    );
+}
+
+/// The page was `/logs` until 7.2.0-rc2: an old link or bookmark lands on
+/// the tab it meant.
+#[tokio::test]
+async fn the_old_logs_address_leads_to_the_tab_it_meant() {
+    let (panel, _engine) = panel();
+    for (old, new) in [
+        ("/logs", "/daydream?tab=sources"),
+        ("/logs?tab=history", "/daydream?tab=sessions"),
+        ("/logs?tab=rules", "/daydream?tab=rules"),
+        ("/logs?tab=upload", "/daydream?tab=upload"),
+        ("/logs?tab=elsewhere", "/daydream?tab=sources"),
+    ] {
+        let moved = get(&panel, old).await;
+        assert_eq!(moved.headers()["x-omnimem-redirect"], new, "{old}");
+    }
 }
 
 #[tokio::test]
@@ -267,7 +475,7 @@ async fn a_session_that_pasted_keys_is_held_until_a_person_releases_it() {
     let (panel, engine) = panel();
     let done = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "keys.jsonl", &session_pasting_keys())),
     )
@@ -282,7 +490,7 @@ async fn a_session_that_pasted_keys_is_held_until_a_person_releases_it() {
         summary.ends_with("1 session is held for you to look at"),
         "{summary}"
     );
-    let history = text(&get(&panel, "/logs?tab=history&page=0").await);
+    let history = text(&get(&panel, "/daydream?tab=sessions&page=0").await);
     assert!(history.contains("held"), "{history}");
     assert!(!history.contains("PRIVATE KEY"), "{history}");
 
@@ -293,19 +501,31 @@ async fn a_session_that_pasted_keys_is_held_until_a_person_releases_it() {
         .first()
         .map(|s| s.id)
         .unwrap();
+    // Its own page says why it is held, and nothing is looked for in it yet.
+    let held = text(&get(&panel, &format!("/daydream/session/{id}")).await);
+    assert!(held.contains("This session is held."), "{held}");
+    assert!(held.contains("A held session isn't looked at until you release it."));
+    assert!(!held.contains("PRIVATE KEY"), "{held}");
     assert_eq!(
-        said(&post(&panel, "/logs/session", &format!("id={id}&action=release")).await),
+        said(
+            &post(
+                &panel,
+                "/daydream/session",
+                &format!("id={id}&action=release")
+            )
+            .await
+        ),
         "Released. It counts from the next daydream"
     );
     assert!(!engine.store().transcript_sessions(10, 0).unwrap()[0].quarantined);
 
     // What isn't a session, or is one no longer, is said.
     assert_eq!(
-        said(&post(&panel, "/logs/session", "id=first&action=release").await),
+        said(&post(&panel, "/daydream/session", "id=first&action=release").await),
         "That isn't a session"
     );
     assert_eq!(
-        said(&post(&panel, "/logs/session", "id=987654&action=delete").await),
+        said(&post(&panel, "/daydream/session", "id=987654&action=delete").await),
         "That session isn't there any more"
     );
     assert_eq!(engine.store().transcript_session_count().unwrap(), 1);
@@ -459,10 +679,10 @@ async fn a_gate_that_cannot_be_built_is_said_on_the_page_and_in_the_test_box() {
         .scrub_rule_add(ScrubRuleKind::Rules, "old", BROKEN_RULES)
         .unwrap();
 
-    let page = text(&get(&panel, "/logs?tab=rules").await);
+    let page = text(&get(&panel, "/daydream?tab=rules").await);
     assert!(page.contains("No log can be read at the moment."), "{page}");
 
-    let tested = text(&post(&panel, "/logs/rules/test", "sample=anything+at+all").await);
+    let tested = text(&post(&panel, "/daydream/rules/test", "sample=anything+at+all").await);
     assert!(tested.contains("The rules couldn't be run: "), "{tested}");
     assert!(
         !tested.contains("anything at all"),
@@ -471,7 +691,7 @@ async fn a_gate_that_cannot_be_built_is_said_on_the_page_and_in_the_test_box() {
 
     let refused = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "session.jsonl", &fixture())),
     )
@@ -480,7 +700,7 @@ async fn a_gate_that_cannot_be_built_is_said_on_the_page_and_in_the_test_box() {
         refused.headers()["x-omnimem-redirect"]
             .to_str()
             .unwrap()
-            .starts_with("/logs?tab=upload&error="),
+            .starts_with("/daydream?tab=upload&error="),
     );
     assert_eq!(
         engine.store().transcript_session_count().unwrap(),
@@ -508,7 +728,7 @@ async fn secrets_need_a_label_a_sensible_length_and_room() {
     let big = vec![b'k'; 513];
     let from_file = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "from a file")],
         Some(("file", "secret.txt", &big)),
     )
@@ -519,7 +739,7 @@ async fn secrets_need_a_label_a_sensible_length_and_room() {
     // A file's bytes are the secret; a file field left empty is not one.
     let from_file = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "deploy token")],
         Some(("file", "token.txt", b"made-up-deploy-token-0001")),
     )
@@ -527,7 +747,7 @@ async fn secrets_need_a_label_a_sensible_length_and_room() {
     assert_eq!(said(&from_file), "Registered. Only its fingerprint is kept");
     let unnamed = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "typed"), ("value", "made-up-typed-token-0002")],
         Some(("file", "", b"")),
     )
@@ -550,7 +770,7 @@ async fn secrets_need_a_label_a_sensible_length_and_room() {
     );
     assert_eq!(engine.store().scrub_fingerprints().unwrap().len(), 64);
     // A delete that names nothing is still answered.
-    let gone = upload(&panel, "/logs/secrets", &[("delete", "987654")], None).await;
+    let gone = upload(&panel, "/daydream/secrets", &[("delete", "987654")], None).await;
     assert_eq!(said(&gone), "Deleted");
     assert_eq!(engine.store().scrub_fingerprints().unwrap().len(), 64);
 }
@@ -563,7 +783,7 @@ async fn a_source_or_client_the_page_does_not_know_is_refused() {
         said(
             &post(
                 &panel,
-                "/logs/source",
+                "/daydream/source",
                 "client=netscape&path=%2Ftmp&enabled=1"
             )
             .await
@@ -571,16 +791,16 @@ async fn a_source_or_client_the_page_does_not_know_is_refused() {
         unknown
     );
     assert_eq!(
-        said(&post(&panel, "/logs/source", "client=claude-code").await),
+        said(&post(&panel, "/daydream/source", "client=claude-code").await),
         unknown
     );
     assert_eq!(
-        said(&post(&panel, "/logs/after", "client=netscape&on=1").await),
+        said(&post(&panel, "/daydream/after", "client=netscape&on=1").await),
         "That client can't say when a session ends"
     );
     let named = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[("client", "netscape")],
         Some(("file", "session.jsonl", &fixture())),
     )
@@ -589,6 +809,6 @@ async fn a_source_or_client_the_page_does_not_know_is_refused() {
     assert_eq!(engine.store().transcript_session_count().unwrap(), 0);
 
     // An unknown tab is the first one, and a page number that isn't one the first page.
-    let page = get(&panel, "/logs?tab=nowhere&page=minus-one").await;
+    let page = get(&panel, "/daydream?tab=nowhere&page=minus-one").await;
     assert_eq!(page.status(), 200, "{}", text(&page));
 }

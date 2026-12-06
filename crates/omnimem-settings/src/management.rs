@@ -529,6 +529,13 @@ pub(crate) async fn nav_counts(State(state): State<PanelState>) -> Response {
                     .iter()
                     .filter(|p| !p.stale)
                     .count(),
+                // Sessions the scrub gate held, which only a person releases.
+                "held": engine
+                    .store()
+                    .transcript_session_counts()?
+                    .values()
+                    .map(|(_, held)| *held)
+                    .sum::<usize>(),
             }))
         })
         .await;
@@ -544,7 +551,13 @@ pub(crate) async fn nav_counts(State(state): State<PanelState>) -> Response {
     // The scan cache is in memory, so this one is never stale.
     let duplicates = cached_duplicates(&state.caches());
     Html(format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
+        nav_badge(
+            "nav-count-daydream",
+            n("held"),
+            "session held for you to look at",
+            "sessions held for you to look at"
+        ),
         nav_badge(
             "nav-count-unconfirmed",
             n("unconfirmed"),

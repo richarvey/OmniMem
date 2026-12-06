@@ -3,5 +3,9 @@
 {% block title %}Not found — OmniMem{% endblock %}
 
 {% block content %}
-<p class="empty-state">{{ message }}</p>
+<section class="empty-panel" aria-labelledby="missing-h">
+  <h1 id="missing-h" class="section-heading">Not found</h1>
+  <p>{{ message }}</p>
+  <p><a class="btn btn-secondary btn-sm" href="{{ admin }}{{ back_url if back_url is defined and back_url else '/' }}">{{ back_label if back_label is defined and back_label else 'Dashboard' }}</a></p>
+</section>
 {% endblock %}

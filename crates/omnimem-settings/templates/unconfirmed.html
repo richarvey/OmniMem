@@ -78,10 +78,26 @@
 </section>
 {% endfor %}
 
-{% if loose %}
+{% set daydreamed = loose|selectattr('daydream')|list %}
+{% set untied = loose|rejectattr('daydream')|list %}
+{% if daydreamed %}
+<section class="review-group" aria-labelledby="daydreamed-h">
+  <header class="review-group-head">
+    <div class="review-group-title">
+      <span class="field-label">From</span>
+      <h2 id="daydreamed-h" class="review-source">Daydream, from your session logs</h2>
+      <span class="count-chip">{{ daydreamed|length }}</span>
+    </div>
+    <div class="review-group-actions"><a href="{{ admin }}/daydream" class="btn-link">What daydream has read</a></div>
+  </header>
+  <p class="review-group-note">Each is something that turned up in more than one session. Open one to see which sessions. A dead end you confirm warns an agent before it tries the same thing again.</p>
+  <ul class="review-list">{% for i in daydreamed %}{{ item(i, source, page) }}{% endfor %}</ul>
+</section>
+{% endif %}
+{% if untied %}
 <section class="review-group" aria-label="Not tied to a source memory">
   <header class="review-group-head"><div class="review-group-title"><span class="review-source">Not tied to a source memory</span></div></header>
-  <ul class="review-list">{% for i in loose %}{{ item(i, source, page) }}{% endfor %}</ul>
+  <ul class="review-list">{% for i in untied %}{{ item(i, source, page) }}{% endfor %}</ul>
 </section>
 {% endif %}
 

@@ -58,6 +58,43 @@ fn abandoned_approaches(row: &Fields) -> Vec<Value> {
         .collect()
 }
 
+/// The summary's two charts: how attempts ended as shares of one bar, and
+/// how hard they were as five columns, each split by how it ended, so it
+/// shows at a glance whether the hard ones are the ones that were abandoned.
+fn charts(outcomes: &HashMap<&str, usize>, by_effort: &[[u64; 3]; 5]) -> Value {
+    use crate::chart::pct;
+    let ended = |name: &str| outcomes.get(name).copied().unwrap_or(0) as u64;
+    let total: u64 = OUTCOMES.iter().map(|o| ended(o)).sum();
+    let peak = by_effort
+        .iter()
+        .map(|score| score.iter().sum::<u64>())
+        .max()
+        .unwrap_or(0);
+    let efforts: Vec<Value> = by_effort
+        .iter()
+        .enumerate()
+        .map(|(i, score)| {
+            let count: u64 = score.iter().sum();
+            json!({
+                "score": i + 1,
+                "count": count,
+                "pct": pct(count, peak),
+                "succeeded": score[0], "pivoted": score[1], "abandoned": score[2],
+                "succeeded_pct": pct(score[0], count),
+                "pivoted_pct": pct(score[1], count),
+                "abandoned_pct": pct(score[2], count),
+            })
+        })
+        .collect();
+    json!({
+        "total": total,
+        "succeeded_pct": pct(ended("succeeded"), total),
+        "pivoted_pct": pct(ended("pivoted"), total),
+        "abandoned_pct": pct(ended("abandoned"), total),
+        "efforts": efforts,
+    })
+}
+
 pub(crate) async fn summary(
     State(state): State<PanelState>,
     Query(query): Query<HashMap<String, String>>,
@@ -98,6 +135,8 @@ pub(crate) async fn summary(
     let mut outcomes: HashMap<&str, usize> = OUTCOMES.iter().map(|o| (*o, 0)).collect();
     let mut effortful: Vec<Value> = Vec::new();
     let mut breakthroughs: Vec<Value> = Vec::new();
+    // Efforts 1 to 5, each split by how the attempt ended (in OUTCOMES' order).
+    let mut by_effort_outcome = [[0u64; 3]; 5];
     for (key, row) in &rows {
         let Some(effort) = effort(row.get("effort_score")) else {
             continue;
@@ -110,6 +149,14 @@ pub(crate) async fn summary(
         total_effort += effort;
         if let Some(n) = outcomes.get_mut(outcome.as_str()) {
             *n += 1;
+        }
+        if let (Some(score), Some(ended)) = (
+            usize::try_from(effort - 1)
+                .ok()
+                .and_then(|i| by_effort_outcome.get_mut(i)),
+            OUTCOMES.iter().position(|o| *o == outcome),
+        ) {
+            score[ended] += 1;
         }
         let content: String = row
             .get("content")
@@ -139,6 +186,7 @@ pub(crate) async fn summary(
     if !outcome_filter.is_empty() {
         effortful.retain(|m| m["outcome"] == outcome_filter.as_str());
     }
+    let charts = charts(&outcomes, &by_effort_outcome);
     let total_pages = effortful.len().div_ceil(EFFORTFUL_PAGE_SIZE).max(1);
     let current = requested_page.min(total_pages);
     let effortful: Vec<Value> = effortful
@@ -168,6 +216,7 @@ pub(crate) async fn summary(
             count,
             avg_effort,
             outcomes,
+            charts,
             effortful,
             outcome_filter,
             page => current,

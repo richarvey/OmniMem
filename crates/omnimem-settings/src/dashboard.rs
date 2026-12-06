@@ -15,6 +15,7 @@ use omnimem_engine::Engine;
 use serde_json::{Map, Value, json};
 
 use crate::PanelState;
+use crate::chart::pct;
 use crate::pages::{off_runtime, starting};
 use crate::render::page;
 
@@ -114,6 +115,7 @@ pub(crate) fn compute(engine: &Engine) -> omnimem_engine::Result<Value> {
 
     let attention = attention(engine)?;
     let charts = charts(&counts, now);
+    let daydream = crate::daydream::dashboard_summary(engine, now)?;
     Ok(json!({
         "total": total,
         "projects": {"distinct": distinct, "states": projects},
@@ -125,6 +127,7 @@ pub(crate) fn compute(engine: &Engine) -> omnimem_engine::Result<Value> {
         "recent": recent,
         "charts": charts,
         "attention": attention,
+        "daydream": daydream,
     }))
 }
 
@@ -134,14 +137,6 @@ const GROWTH_WEEKS: i64 = 26;
 const RECENT_DAYS: i64 = 30;
 /// The namespaces the charts stack, bottom first, each in its own colour.
 const CHART_NAMESPACES: [&str; 4] = ["episodic", "knowledge", "preference", "project"];
-
-fn pct(part: u64, whole: u64) -> f64 {
-    if whole == 0 {
-        0.0
-    } else {
-        (part as f64 * 1000.0 / whole as f64).round() / 10.0
-    }
-}
 
 /// Everything the dashboard's charts and attention strip need, worked out
 /// here so the template only places shapes.
@@ -447,6 +442,7 @@ pub(crate) async fn page_handler(state: PanelState, refresh: bool) -> Response {
             recent => counts["recent"],
             charts => counts["charts"],
             attention => counts["attention"],
+            daydream => counts["daydream"],
             duplicates_found => duplicates.0,
             duplicates_in => duplicates.1.iter().map(|(ns, _)| ns.clone()).collect::<Vec<_>>(),
             duplicates_project => duplicates.1.first().map(|(_, p)| p.clone()).unwrap_or_default(),

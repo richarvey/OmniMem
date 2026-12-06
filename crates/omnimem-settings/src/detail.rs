@@ -154,6 +154,17 @@ pub(crate) async fn handler(
         None => (false, Vec::new()),
     };
     let (history_on, history_rows) = history;
+    // Where daydream saw it, for a memory it suggested.
+    let daydreamed = match state.engine() {
+        Some(engine) => {
+            let row = data.clone();
+            match blocking(move || crate::daydream::seen_in(&engine, &row)).await {
+                Ok(seen) => seen,
+                Err(failure) => return failure,
+            }
+        }
+        None => None,
+    };
     let history: Vec<Value> = history_rows.iter().map(crate::audit_log::view).collect();
     let param = |name: &str| query.get(name).cloned().unwrap_or_default();
     let came_from = back_of(&query);
@@ -166,6 +177,7 @@ pub(crate) async fn handler(
         "detail.html",
         context! {
             memory,
+            daydreamed,
             history_on,
             history,
             trust_error => param("trust_error"),
@@ -239,6 +251,8 @@ pub(crate) fn section_of(path: &str) -> &'static str {
         "/experience" => "experience",
         "/experience/graveyard" => "graveyard",
         "/audit" => "audit",
+        "/telemetry" | "/token-overhead" => "telemetry",
+        r if r == "/daydream" || r.starts_with("/daydream/") => "daydream",
         "/skills" => "skills",
         r if r.starts_with("/skills/") => "skills",
         r if r.starts_with("/projects") => "projects",
@@ -260,6 +274,8 @@ pub(crate) fn back_label(path: &str) -> &'static str {
         "experience" => "Experience",
         "graveyard" => "Graveyard",
         "audit" => "Audit log",
+        "telemetry" => "Telemetry",
+        "daydream" => "Daydream",
         "skills" => "Skills",
         "projects" => "Projects",
         "articles" => "Articles",

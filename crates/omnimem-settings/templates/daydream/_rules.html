@@ -1,0 +1,173 @@
+<section aria-labelledby="test-h">
+  <h2 id="test-h" class="section-heading">Try the rules</h2>
+  <p class="section-note">Paste some text to see which rules would match it. What you paste is checked and thrown away: it isn't stored or logged, and it isn't shown back to you.</p>
+  <form method="POST" action="{{ admin }}/daydream/rules/test" class="config-form">
+    <div class="form-group">
+      <label class="field-label" for="rule-sample">Sample text</label>
+      <textarea class="form-textarea" id="rule-sample" name="sample" rows="4" spellcheck="false" autocomplete="off" required></textarea>
+    </div>
+    <button type="submit" class="btn btn-secondary btn-sm">Test</button>
+  </form>
+  {% if test %}
+  <div class="callout {{ 'callout-accent' if test.matched else 'callout-note' }}" role="status">
+    {% if not test.ran %}The rules couldn't be run: {{ test.problem }}
+    {% elif test.matched %}<strong>Matched.</strong> These rules would take something out: {% for id in test.matched %}<span class="badge mono">{{ id }}</span> {% endfor %}
+    {% else %}<strong>No match.</strong> None of the rules in force would take anything out of that.{% endif %}
+  </div>
+  {% endif %}
+</section>
+
+<section aria-labelledby="secrets-h">
+  <h2 id="secrets-h" class="section-heading">Your own secrets</h2>
+  <p class="section-note">A secret no pattern could know about, such as a database password. OmniMem keeps a salted fingerprint and the length, never the value, and takes it out wherever it turns up. OmniMem's own token and API key are covered already.</p>
+  {% if data.secrets %}
+  <table class="data-table compact-table">
+    <caption class="visually-hidden">Registered secrets</caption>
+    <thead><tr><th scope="col">Label</th><th scope="col">Length</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>
+      {% for s in data.secrets %}
+      <tr>
+        <th scope="row">{{ s.label }}</th>
+        <td>{{ s.len }} characters</td>
+        <td>{{ s.created_at|epoch_date }}</td>
+        <td class="actions-cell">
+          <form method="POST" action="{{ admin }}/daydream/secrets" enctype="multipart/form-data" class="inline-form" data-confirm="Stop treating “{{ s.label }}” as a secret?">
+            <input type="hidden" name="delete" value="{{ s.id }}">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="Delete the secret labelled {{ s.label }}">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <form method="POST" action="{{ admin }}/daydream/secrets" enctype="multipart/form-data" class="config-form">
+    <div class="form-group">
+      <label class="field-label" for="secret-label">Label</label>
+      <input class="form-input field-narrow" type="text" id="secret-label" name="label" maxlength="100" required>
+    </div>
+    <div class="form-group">
+      <label class="field-label" for="secret-value">The secret</label>
+      <input class="form-input field-narrow" type="password" id="secret-value" name="value" autocomplete="off" aria-describedby="secret-help">
+      <p class="field-help" id="secret-help">At least 8 characters. Or choose a file that holds it:</p>
+      <label class="visually-hidden" for="secret-file">A file holding the secret</label>
+      <input class="form-input field-narrow" type="file" id="secret-file" name="file">
+    </div>
+    <button type="submit" class="btn btn-secondary btn-sm">Register</button>
+  </form>
+</section>
+
+<section aria-labelledby="custom-h">
+  <h2 id="custom-h" class="section-heading">Your own rules</h2>
+  <p class="section-note">Rules in <a href="https://github.com/gitleaks/gitleaks#configuration" target="_blank" rel="noopener">gitleaks' format</a>, read as well as the built-in ones: a rule of yours with a built-in rule's id runs beside it, never instead of it. And an allowlist, for values that look like secrets and aren't.</p>
+  {% if data.custom %}
+  <table class="data-table compact-table">
+    <caption class="visually-hidden">Your rule files and allowlist entries</caption>
+    <thead><tr><th scope="col">What</th><th scope="col">Detail</th><th scope="col">Added</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+    <tbody>
+      {% for c in data.custom %}
+      <tr>
+        <th scope="row">{% if c.kind == 'rules' %}Rule file{% elif c.kind == 'allow_regex' %}Allow (pattern){% else %}Allow (word){% endif %}{% if not c.enabled %} <span class="badge badge-weak">off</span>{% endif %}</th>
+        <td>{% if c.kind == 'rules' %}{{ c.rule or 'Unnamed' }}, {{ c.rules_in_file }} rule{{ '' if c.rules_in_file == 1 else 's' }}{% else %}<span class="mono">{{ c.body }}</span> <span class="text-dim">for {{ c.rule or 'every rule' }}</span>{% endif %}</td>
+        <td>{{ c.created_at|epoch_date }}</td>
+        <td class="actions-cell">
+          <form method="POST" action="{{ admin }}/daydream/rules" class="inline-form">
+            <input type="hidden" name="id" value="{{ c.id }}">
+            <input type="hidden" name="action" value="{{ 'disable' if c.enabled else 'enable' }}">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="Switch {{ 'off' if c.enabled else 'on' }} entry {{ loop.index }}">{{ 'Switch off' if c.enabled else 'Switch on' }}</button>
+          </form>
+          <form method="POST" action="{{ admin }}/daydream/rules" class="inline-form" data-confirm="Delete this?">
+            <input type="hidden" name="id" value="{{ c.id }}">
+            <input type="hidden" name="action" value="delete">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="Delete entry {{ loop.index }}">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <details class="fold">
+    <summary class="fold-summary">Add a rule file</summary>
+    <form method="POST" action="{{ admin }}/daydream/rules" class="config-form">
+      <input type="hidden" name="action" value="add_rules">
+      <div class="form-group">
+        <label class="field-label" for="rules-label">Label</label>
+        <input class="form-input field-narrow" type="text" id="rules-label" name="label" maxlength="100">
+      </div>
+      <div class="form-group">
+        <label class="field-label" for="rules-body">Rules (TOML)</label>
+        <textarea class="form-textarea mono" id="rules-body" name="body" rows="8" spellcheck="false" required aria-describedby="rules-help"></textarea>
+        <p class="field-help" id="rules-help">Rules that don't compile are refused here, so they can't stop the next log being read.</p>
+      </div>
+      <button type="submit" class="btn btn-secondary btn-sm">Add rules</button>
+    </form>
+  </details>
+  <details class="fold">
+    <summary class="fold-summary">Add to the allowlist</summary>
+    <form method="POST" action="{{ admin }}/daydream/rules" class="config-form">
+      <input type="hidden" name="action" value="add_allow">
+      <div class="form-group">
+        <label class="field-label" for="allow-kind">Let through a value that</label>
+        <select class="form-input field-narrow" id="allow-kind" name="kind">
+          <option value="stopword">contains this word</option>
+          <option value="regex">matches this pattern</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label class="field-label" for="allow-body">Word or pattern</label>
+        <input class="form-input field-narrow mono" type="text" id="allow-body" name="body" maxlength="500" required>
+      </div>
+      <div class="form-group">
+        <label class="field-label" for="allow-rule">For which rule <span class="text-dim">(optional)</span></label>
+        <input class="form-input field-narrow mono" type="text" id="allow-rule" name="rule" maxlength="64" aria-describedby="allow-rule-help">
+        <p class="field-help" id="allow-rule-help">A rule's id from the list below. Leave empty for every rule.</p>
+      </div>
+      <button type="submit" class="btn btn-secondary btn-sm">Add</button>
+    </form>
+  </details>
+</section>
+
+<section aria-labelledby="builtin-h">
+  <h2 id="builtin-h" class="section-heading">The rules in force <span class="count-chip">{{ data.rules|length }}</span></h2>
+  {% if data.rules_matched %}
+  <p class="section-note">{{ data.rules_matched }} of them took something out of a session read in the last 30 days. The number beside each is its place in the order they run.</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Rules that matched, scrolls sideways">
+  <table class="data-table compact-table">
+    <caption class="visually-hidden">Scrub rules that matched in the last 30 days, most first</caption>
+    <thead><tr><th scope="col">Rule</th><th scope="col">What it finds</th><th scope="col" class="num-col">Taken out</th><th scope="col"><span class="visually-hidden">Share of the most</span></th></tr></thead>
+    <tbody>
+      {% for r in data.rules|sort(attribute='hits', reverse=true) if r.hits %}
+      <tr>
+        <th scope="row"><span class="mono">{{ r.id }}</span> <span class="text-dim">#{{ r.order }}</span></th>
+        <td>{{ r.description }}{% if r.blocks %} <span class="badge badge-weak">drops the turn</span>{% endif %}</td>
+        <td class="num-col">{{ r.hits|thousands }}</td>
+        <td class="bar-cell" aria-hidden="true"><span class="hbar-track"><span class="hbar hbar-neutral" style="width: {{ r.pct }}%"></span></span></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="section-note">None of them has taken anything out of a session read in the last 30 days.</p>
+  {% endif %}
+  <details class="fold">
+    <summary class="fold-summary">All {{ data.rules|length }} rules, in the order they run</summary>
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Every rule, scrolls sideways">
+    <table class="data-table compact-table">
+      <caption class="visually-hidden">Every scrub rule in force, in the order they run</caption>
+      <thead><tr><th scope="col" class="num-col">Order</th><th scope="col">Rule</th><th scope="col">What it finds</th><th scope="col" class="num-col">Last 30 days</th></tr></thead>
+      <tbody>
+        {% for r in data.rules %}
+        <tr>
+          <td class="num-col text-dim">{{ r.order }}</td>
+          <th scope="row" class="mono">{{ r.id }}</th>
+          <td>{{ r.description }}{% if r.blocks %} <span class="badge badge-weak">drops the turn</span>{% endif %}</td>
+          <td class="num-col">{{ r.hits|thousands }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </details>
+</section>

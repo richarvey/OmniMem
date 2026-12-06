@@ -12,31 +12,51 @@
   <a href="{{ admin }}/experience/graveyard" class="btn btn-secondary btn-sm">Graveyard</a>
 </header>
 
-<section class="stats-grid">
-  <div class="stat-card">
-    <h2 class="stat-ns">Memories with experience</h2>
-    <div class="stat-total">{{ num(count) }}</div>
-  </div>
-  <div class="stat-card">
-    <h2 class="stat-ns">Average effort</h2>
-    <div class="stat-total">{{ avg_effort }}</div>
-  </div>
-  <div class="stat-card">
-    <h2 class="stat-ns">Outcomes</h2>
-    <div class="stat-breakdown" style="margin-top:0.5rem">
-      <span class="badge active">{{ outcomes.succeeded }} succeeded</span>
-      <span class="badge deprioritised">{{ outcomes.pivoted }} pivoted</span>
-      <span class="badge abandoned">{{ outcomes.abandoned }} abandoned</span>
+{% if count %}
+<div class="dash-grid">
+  <section class="panel" aria-labelledby="ended-h">
+    <div class="panel-head">
+      <h2 id="ended-h" class="section-heading">How attempts ended</h2>
+      <span class="panel-meta">{{ count|thousands }} memor{{ 'y' if count == 1 else 'ies' }} with experience{% if project %} in {{ project }}{% endif %}</span>
     </div>
-  </div>
-</section>
+    <span class="split-bar" role="img" aria-label="{{ outcomes.succeeded }} succeeded, {{ outcomes.pivoted }} pivoted, {{ outcomes.abandoned }} abandoned">
+      <span class="seg hbar-good{% if outcomes.succeeded %} seg-min{% endif %}" style="width: {{ charts.succeeded_pct }}%"></span><span class="seg hbar-warn{% if outcomes.pivoted %} seg-min{% endif %}" style="width: {{ charts.pivoted_pct }}%"></span><span class="seg hbar-bad{% if outcomes.abandoned %} seg-min{% endif %}" style="width: {{ charts.abandoned_pct }}%"></span>
+    </span>
+    <ul class="coverage-figures">
+      {% for name, tone, pct in [('succeeded', 'good', charts.succeeded_pct), ('pivoted', 'warn', charts.pivoted_pct), ('abandoned', 'bad', charts.abandoned_pct)] %}
+      <li><a href="{{ admin }}/experience?outcome={{ name }}{% if project %}&amp;project={{ project|urlquote }}{% endif %}#effortful-h"><span class="swatch hbar-{{ tone }}"></span><strong>{{ outcomes[name]|thousands }}</strong> {{ name }} <span class="text-dim">{{ pct }}%</span></a></li>
+      {% endfor %}
+    </ul>
+    <p class="panel-foot">Pivoted means it worked another way. What was abandoned is in the <a href="{{ admin }}/experience/graveyard">graveyard</a>, where recall warns before an agent tries it again.</p>
+  </section>
+
+  <section class="panel" aria-labelledby="effort-h">
+    <div class="panel-head">
+      <h2 id="effort-h" class="section-heading">How hard they were</h2>
+      <span class="panel-meta">average effort {{ avg_effort }} of 5</span>
+    </div>
+    <div class="effort-cols effort-cols-stacked" role="img" aria-label="{% for f in charts.efforts %}{{ f.count }} at effort {{ f.score }}{% if f.count %} ({{ f.succeeded }} succeeded, {{ f.pivoted }} pivoted, {{ f.abandoned }} abandoned){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}">
+      {% for f in charts.efforts %}
+      <span class="effort-col"><span class="effort-n">{{ f.count }}</span><span class="effort-stack" style="height: {{ (f.pct * 0.85)|round(1) }}px"><span class="hbar-bad" style="height: {{ f.abandoned_pct }}%"></span><span class="hbar-warn" style="height: {{ f.pivoted_pct }}%"></span><span class="hbar-good" style="height: {{ f.succeeded_pct }}%"></span></span></span>
+      {% endfor %}
+    </div>
+    <div class="effort-axis" aria-hidden="true"><span>1 easy</span><span>2</span><span>3</span><span>4</span><span>5 hard</span></div>
+    <ul class="legend" aria-hidden="true">
+      <li><span class="swatch hbar-good"></span>succeeded</li>
+      <li><span class="swatch hbar-warn"></span>pivoted</li>
+      <li><span class="swatch hbar-bad"></span>abandoned</li>
+    </ul>
+  </section>
+</div>
+{% endif %}
 
 {% if breakthroughs %}
-<section style="margin-bottom:2rem">
-  <h2 style="font-size:0.95rem;font-weight:600;color:var(--text-bright);margin-bottom:1rem">Breakthroughs</h2>
+<section class="list-section" aria-labelledby="breakthroughs-h">
+  <h2 id="breakthroughs-h" class="section-heading">Breakthroughs</h2>
+  <p class="section-note">What finally worked, from the hardest attempts.</p>
   {% for b in breakthroughs %}
   <div class="callout callout-accent breakthrough">
-    <div class="breakthrough-meta"><span class="badge active">{{ b.outcome }}</span><span class="text-dim">effort {{ b.effort_score }}/5</span></div>
+    <div class="breakthrough-meta"><span class="badge {{ 'active' if b.outcome == 'succeeded' else 'deprioritised' if b.outcome == 'pivoted' else 'abandoned' }}">{{ b.outcome }}</span><span class="text-dim">effort {{ b.effort_score }}/5</span></div>
     <p class="breakthrough-text">{{ b.breakthrough }}</p>
     <a href="{{ admin }}/memory/{{ b.key|urlsegment }}?back={{ here|urlquote }}" class="callout-note breakthrough-link">{{ b.content|plain }}</a>
   </div>
@@ -45,13 +65,13 @@
 {% endif %}
 
 {% if count %}
-<section>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:1rem">
-    <h2 style="font-size:0.95rem;font-weight:600;color:var(--text-bright)">Most effortful memories</h2>
-    <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.8rem;color:var(--text-dim)">
+<section class="list-section" aria-labelledby="effortful-h">
+  <div class="section-head-row">
+    <h2 id="effortful-h" class="section-heading">Most effortful memories</h2>
+    <label class="inline-filter">
       Outcome
       <input type="hidden" name="project" value="{{ project }}">
-      <select class="form-select" name="outcome" style="width:auto"
+      <select class="form-select" name="outcome"
               hx-get="{{ admin }}/experience" hx-target="#results" hx-push-url="true"
               hx-include="[name='project']">
         <option value="">All</option>
@@ -68,6 +88,9 @@
 {% endif %}
 
 {% if not count %}
-<p class="empty-state">No experience data recorded yet.</p>
+<section class="empty-panel" aria-labelledby="none-h">
+  <h2 id="none-h" class="section-heading">No experience recorded yet</h2>
+  <p>An agent records how a piece of work went with <code>record_experience</code>: how hard it was, how it ended, what was abandoned on the way and what finally worked. <a href="{{ admin }}/daydream">Daydream</a> suggests the same from your session logs.</p>
+</section>
 {% endif %}
 {% endblock %}

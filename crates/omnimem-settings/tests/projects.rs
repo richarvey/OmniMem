@@ -330,7 +330,7 @@ fn experience(
 #[tokio::test]
 async fn experience_summarises_and_the_graveyard_deduplicates() {
     let (panel, engine) = setup();
-    assert!(text(&get(&panel, "/experience").await).contains("No experience data recorded yet."));
+    assert!(text(&get(&panel, "/experience").await).contains("No experience recorded yet"));
 
     experience(
         &engine,
@@ -362,15 +362,22 @@ async fn experience_summarises_and_the_graveyard_deduplicates() {
     experience(&engine, "omnimem", "", "succeeded", &[]);
 
     let page = text(&get(&panel, "/experience").await);
+    assert!(page.contains("3 memories with experience"), "{page}");
+    assert!(page.contains("average effort 4.0 of 5"), "{page}");
+    // One of each, as counts, as thirds of the bar, and as links to the list.
     assert!(
-        page.contains(r#"<div class="stat-total">3</div>"#),
+        page.contains(r#"aria-label="1 succeeded, 1 pivoted, 1 abandoned""#),
         "{page}"
     );
+    assert!(page.contains("<strong>1</strong> pivoted"), "{page}");
+    assert!(page.contains(r#"href="/admin/experience?outcome=pivoted#effortful-h""#));
+    // Efforts 3, 4 and 5 each have a column, split by how the attempt ended.
     assert!(
-        page.contains(r#"<div class="stat-total">4.0</div>"#),
+        page.contains(
+            "0 at effort 1; 0 at effort 2; 1 at effort 3 (0 succeeded, 0 pivoted, 1 abandoned)"
+        ),
         "{page}"
     );
-    assert!(page.contains("1 pivoted"));
     assert!(page.contains("Share the model"));
     assert!(page.contains("aria-current=\"page\"><span class=\"nav-label\">Experience"));
 
@@ -380,7 +387,7 @@ async fn experience_summarises_and_the_graveyard_deduplicates() {
     assert!(!pivoted.contains("<html"));
     assert!(
         text(&get(&panel, "/experience?project=other").await)
-            .contains(r#"<div class="stat-total">1</div>"#)
+            .contains("1 memory with experience in other")
     );
 
     let graveyard = text(&get(&panel, "/experience/graveyard").await);

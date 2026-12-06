@@ -54,6 +54,24 @@
   <div class="detail-main">
     <div class="detail-content">{{ memory.content }}</div>
 
+    {% if daydreamed %}
+    <section class="detail-section" aria-labelledby="seen-in-h">
+      <h2 id="seen-in-h" class="eyebrow-heading">Where daydream saw this <span class="count-chip">{{ daydreamed.sessions|length }}</span></h2>
+      <p class="section-text">Daydream suggested this from your session logs, because the same thing turned up in {{ daydreamed.sessions|length }} session{{ '' if daydreamed.sessions|length == 1 else 's' }}{% if daydreamed.reported == 'all' %}, all of them reported by an agent itself and not read from a log{% elif daydreamed.reported == 'some' %}, some of them reported by an agent itself{% endif %}.{% if memory.trust == 'candidate' %} It is a suggestion until you confirm it under <a href="#trust">Trust</a>.{% endif %}</p>
+      <ul class="recent-list seen-list">
+        {% for s in daydreamed.sessions %}
+        <li class="recent-row">
+          <span class="badge badge-weak">session</span>
+          {% if s.id %}<a class="recent-content" href="{{ admin }}/daydream/session/{{ s.id }}?back={{ self_url|urlquote }}">{{ s.client_label }}{% if s.project %} in {{ s.project }}{% endif %}, <time>{{ s.when|epoch_datetime }}</time></a>
+          {% else %}<span class="recent-content text-dim">{{ s.client_label }}: a session OmniMem no longer has</span>{% endif %}
+          <span aria-hidden="true"></span>
+          <span class="recent-meta">{{ s.signals }} time{{ '' if s.signals == 1 else 's' }} in it</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
     {% if memory.lesson %}
     <section class="detail-section">
       <h2 class="eyebrow-heading">Lesson</h2>

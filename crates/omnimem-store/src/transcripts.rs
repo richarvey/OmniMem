@@ -280,6 +280,49 @@ fn audit_key(client: &str, session_id: &str) -> String {
     format!("{TRANSCRIPT_KEY_PREFIX}{client}:{session_id}")
 }
 
+/// Which sessions to list. Every condition set must hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionFilter {
+    /// Only this client's, by its id.
+    pub client: Option<String>,
+    /// Only this project's. An empty name is the sessions with no project.
+    pub project: Option<String>,
+    /// Only sessions held for a person to look at.
+    pub held: bool,
+    /// Only sessions a detector found something in.
+    pub with_signals: bool,
+}
+
+/// One row of a count: a client, a project, a detector or an error class,
+/// with the sessions and the signals counted under it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Tally {
+    pub name: String,
+    pub sessions: usize,
+    pub signals: usize,
+}
+
+/// What has been read and found, counted ([`Store::daydream_tallies`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DaydreamTallies {
+    /// Sessions read, held ones included.
+    pub sessions: usize,
+    pub held: usize,
+    pub sessions_with_signals: usize,
+    pub signals: usize,
+    /// When a session was last read.
+    pub last_read: Option<f64>,
+    /// Most sessions first.
+    pub by_client: Vec<Tally>,
+    pub by_project: Vec<Tally>,
+    /// Most signals first.
+    pub by_detector: Vec<Tally>,
+    /// Why calls failed: `tool_error` signals by class, most first.
+    pub by_error_class: Vec<Tally>,
+    /// (sessions, signals) for each week asked for, oldest first.
+    pub weekly: Vec<(usize, usize)>,
+}
+
 /// A value in a signal's detail: a number, or text that has been scrubbed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -1062,6 +1105,140 @@ impl Store {
             );
         }
         Ok(out)
+    }
+
+    /// Sessions that pass `filter`, newest first by when the session took
+    /// place (when it was read, for one with no times of its own), and how
+    /// many pass in all, for a pager.
+    pub fn transcript_sessions_matching(
+        &self,
+        filter: &SessionFilter,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<TranscriptSession>, usize)> {
+        let mut conditions = vec!["1 = 1".to_owned()];
+        let mut args: Vec<&dyn rusqlite::ToSql> = Vec::new();
+        if let Some(client) = &filter.client {
+            args.push(client);
+            conditions.push(format!("client = ?{}", args.len()));
+        }
+        if let Some(project) = &filter.project {
+            args.push(project);
+            conditions.push(format!("project = ?{}", args.len()));
+        }
+        if filter.held {
+            conditions.push("quarantined = 1".to_owned());
+        }
+        if filter.with_signals {
+            conditions.push(
+                "EXISTS (SELECT 1 FROM daydream_signals g WHERE g.session = transcript_sessions.id)"
+                    .to_owned(),
+            );
+        }
+        let condition = conditions.join(" AND ");
+        let conn = self.conn();
+        let total: i64 = conn.query_row(
+            &format!("SELECT count(*) FROM transcript_sessions WHERE {condition}"),
+            args.as_slice(),
+            |r| r.get(0),
+        )?;
+        let (limit, offset) = (limit as i64, offset as i64);
+        args.push(&limit);
+        let limit_at = args.len();
+        args.push(&offset);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS} FROM transcript_sessions WHERE {condition}
+              ORDER BY coalesce(started_at, imported_at) DESC, id DESC LIMIT ?{limit_at} OFFSET ?{}",
+            limit_at + 1
+        ))?;
+        let rows = stmt.query_map(args.as_slice(), session_of)?;
+        Ok((
+            rows.collect::<rusqlite::Result<_>>()?,
+            total.max(0) as usize,
+        ))
+    }
+
+    /// What has been read and what the detectors found in it, counted, for
+    /// the panel's charts. Nothing here is a session's words: clients,
+    /// project names, detector names, error classes and numbers. Signals
+    /// are counted from sessions that aren't held, as the reinforcement
+    /// gate counts them. `week_origin` is the start of the first of `weeks`
+    /// seven-day columns; a session falls in the column of the time it
+    /// started (the time it was read, when its log gave none).
+    pub fn daydream_tallies(&self, week_origin: f64, weeks: usize) -> Result<DaydreamTallies> {
+        let conn = self.conn();
+        let (sessions, held, last_read): (i64, Option<i64>, Option<f64>) = conn.query_row(
+            "SELECT count(*), sum(quarantined), max(imported_at) FROM transcript_sessions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let signal_join = "FROM daydream_signals g JOIN transcript_sessions s ON s.id = g.session WHERE s.quarantined = 0";
+        let (signals, sessions_with_signals): (i64, i64) = conn.query_row(
+            &format!("SELECT count(*), count(DISTINCT g.session) {signal_join}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let grouped = |sql: &str| -> Result<Vec<Tally>> {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Tally {
+                    name: r.get(0)?,
+                    sessions: r.get::<_, i64>(1)?.max(0) as usize,
+                    signals: r.get::<_, i64>(2)?.max(0) as usize,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        let per_session = "FROM transcript_sessions s LEFT JOIN
+                 (SELECT session, count(*) AS n FROM daydream_signals GROUP BY session) g ON g.session = s.id";
+        let by_client = grouped(&format!(
+            "SELECT s.client, count(*), coalesce(sum(CASE WHEN s.quarantined = 0 THEN g.n END), 0)
+               {per_session} GROUP BY s.client ORDER BY count(*) DESC, s.client"
+        ))?;
+        let by_project = grouped(&format!(
+            "SELECT s.project, count(*), coalesce(sum(CASE WHEN s.quarantined = 0 THEN g.n END), 0)
+               {per_session} GROUP BY s.project ORDER BY count(*) DESC, s.project"
+        ))?;
+        let by_detector = grouped(&format!(
+            "SELECT g.detector, count(DISTINCT g.session), count(*) {signal_join}
+              GROUP BY g.detector ORDER BY count(*) DESC, g.detector"
+        ))?;
+        let by_error_class = grouped(&format!(
+            "SELECT g.error_class, count(DISTINCT g.session), count(*) {signal_join}
+                AND g.detector = 'tool_error' AND g.error_class <> ''
+              GROUP BY g.error_class ORDER BY count(*) DESC, g.error_class"
+        ))?;
+        let mut weekly = vec![(0usize, 0usize); weeks];
+        let mut stmt = conn.prepare(&format!(
+            "SELECT CAST((coalesce(s.started_at, s.imported_at) - ?1) / 604800.0 AS INTEGER), count(*),
+                    coalesce(sum(CASE WHEN s.quarantined = 0 THEN g.n END), 0)
+               {per_session} WHERE coalesce(s.started_at, s.imported_at) >= ?1 GROUP BY 1"
+        ))?;
+        let rows = stmt.query_map([week_origin], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (week, in_week, found) = row?;
+            if let Some(slot) = usize::try_from(week).ok().and_then(|w| weekly.get_mut(w)) {
+                *slot = (in_week.max(0) as usize, found.max(0) as usize);
+            }
+        }
+        Ok(DaydreamTallies {
+            sessions: sessions.max(0) as usize,
+            held: held.unwrap_or(0).max(0) as usize,
+            sessions_with_signals: sessions_with_signals.max(0) as usize,
+            signals: signals.max(0) as usize,
+            last_read,
+            by_client,
+            by_project,
+            by_detector,
+            by_error_class,
+            weekly,
+        })
     }
 
     /// Sessions the detectors haven't run over yet, oldest first. A

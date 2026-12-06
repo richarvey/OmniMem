@@ -463,19 +463,37 @@ async fn telemetry_ranks_recalls_and_finds_what_went_cold() {
         .unwrap();
 
     let page = text(&get(&panel, "/telemetry").await);
-    assert!(
-        page.contains(r#"<div class="stat-total">3</div>"#),
-        "{page}"
-    );
     assert!(page.contains("rust-local"), "the skill is listed: {page}");
     // Its recall is listed but not in the total: three memories, three recalls.
     assert!(
-        page.matches(r#"<div class="stat-total">3</div>"#).count() >= 2,
+        page.contains("3 recalls of 3 active memories"),
         "memories and recalls both leave the skill out: {page}"
     );
-    let most = page.find("Most recalled").unwrap();
-    let gone = page.find("Gone cold").unwrap();
-    let never = page.find("Never recalled <span").unwrap();
+    // The bar: the often-recalled memory and the skill lately, one gone
+    // cold, one never, as counts and as shares of the four.
+    assert!(
+        page.contains(
+            r#"aria-label="2 recalled in the last 60 days, 1 gone cold, 1 never recalled""#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<strong>2</strong> recalled in the last 60 days"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<span class="text-dim">50.0%</span>"#),
+        "{page}"
+    );
+    // The most recalled is the full bar, and the tabs lead to the other half.
+    assert!(page.contains(r#"style="width: 100.0%""#), "{page}");
+    assert!(
+        page.contains(r#"href="/admin/token-overhead" class="tab""#),
+        "{page}"
+    );
+    let most = page.find(r#"id="most-recalled-h""#).unwrap();
+    let gone = page.find(r#"id="gone-cold-h""#).unwrap();
+    let never = page.find(r#"id="never-recalled-h""#).unwrap();
     assert!(page[most..gone].find("Recalled often") < page[most..gone].find("Recalled long ago"));
     assert!(page[gone..never].contains("Recalled long ago"));
     assert!(page[never..].contains("Never recalled at all"));
@@ -511,9 +529,16 @@ async fn token_overhead_measures_and_resets() {
     let page = text(&get(&panel, "/token-overhead").await);
     assert!(page.contains("55,162"), "static characters: {page}");
     assert!(page.contains("~13,790"), "static tokens: {page}");
-    assert!(page.contains("Tool schemas (50 tools)"));
-    assert!(page.contains(r#"<td class="mono">recall</td>"#));
-    assert!(page.contains("33.3ms"), "{page}");
+    assert!(page.contains("The 50 tool definitions"));
+    assert!(page.contains(r#"<th scope="row" class="mono">recall</th>"#));
+    assert!(page.contains("33.3 ms"), "{page}");
+    // The three parts of the overhead as shares of it: 10,000 of 13,790 tokens.
+    assert!(
+        page.contains(
+            r#"aria-label="Tool definitions 72.5%, instructions 25.7%, deferred tool names 1.8%""#
+        ),
+        "{page}"
+    );
     assert!(page.contains("~83"), "average tokens");
     assert!(page.contains("aria-current=\"page\"><span class=\"nav-label\">Telemetry"));
 

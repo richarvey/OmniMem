@@ -3,24 +3,30 @@
 {% block title %}Telemetry — OmniMem{% endblock %}
 
 {% block content %}
-<div class="page-header">
-  <h1>Telemetry</h1>
-  <div style="display:flex;gap:0.5rem;align-items:center">
-    <form method="GET" action="{{ admin }}/telemetry" style="display:flex;gap:0.5rem;align-items:center">
-      <label class="visually-hidden" for="telemetry-project">Filter by project</label>
-      <input type="text" id="telemetry-project" name="project" value="{{ project_filter }}" placeholder="Filter by project" class="form-input" style="width:180px;height:2rem;font-size:0.8rem">
-      <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-    </form>
-    <button class="btn btn-secondary btn-sm"
-            hx-get="{{ admin }}/telemetry/refresh{% if project_filter %}?project={{ project_filter }}{% endif %}"
+<header class="page-header">
+  <div>
+    <h1>Telemetry</h1>
+    <p class="page-intro">How the store is used: which memories recall brings back, which have gone quiet, and what OmniMem costs an agent in context.</p>
+  </div>
+  <div class="header-actions">
+    <button type="button" class="btn btn-secondary btn-sm"
+            hx-get="{{ admin }}/telemetry/refresh{% if project_filter %}?project={{ project_filter|urlquote }}{% endif %}"
             hx-target="#telemetry-content"
             hx-indicator="#telemetry-content"
-            hx-swap="innerHTML swap:150ms">
-      Refresh
-    </button>
-    <a href="{{ admin }}/token-overhead" class="btn btn-secondary btn-sm">Token overhead</a>
+            hx-swap="innerHTML swap:150ms">Refresh</button>
   </div>
-</div>
+</header>
+
+{% set active = 'recall' %}{% include "partials/telemetry_tabs.html" %}
+
+<form method="GET" action="{{ admin }}/telemetry" class="filter-bar" aria-label="Filter by project">
+  <div class="form-group">
+    <label class="field-label" for="telemetry-project">Project</label>
+    <input type="text" id="telemetry-project" name="project" value="{{ project_filter }}" placeholder="Every project" class="form-input field-narrow" autocomplete="off">
+  </div>
+  <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+  {% if project_filter %}<a href="{{ admin }}/telemetry" class="btn btn-ghost btn-sm">Clear</a>{% endif %}
+</form>
 
 <div id="telemetry-content" class="refresh-target">
   {% include "partials/telemetry_content.html" %}

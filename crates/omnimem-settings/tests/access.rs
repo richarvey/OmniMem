@@ -444,10 +444,11 @@ async fn signing_out_ends_the_session() {
     );
 }
 
-/// Only the Logs page may compile WebAssembly (its in-browser scan), and it
-/// says so in the header a browser enforces, not only in the page.
+/// Only Daydream's Upload tab may compile WebAssembly (its in-browser scan),
+/// and it says so in the header a browser enforces, not only in the page.
+/// The page's other tabs run none, so they keep the panel's own policy.
 #[tokio::test]
-async fn only_the_logs_page_is_allowed_webassembly() {
+async fn only_the_upload_tab_is_allowed_webassembly() {
     let f = fixture(AccessConfig::default());
     let cookie = signed_in(&f).await;
     let policy = |response: &Response<Body>| {
@@ -456,7 +457,7 @@ async fn only_the_logs_page_is_allowed_webassembly() {
             .unwrap()
             .to_owned()
     };
-    let logs = get(&f, "/admin/logs", Some(&cookie)).await;
+    let logs = get(&f, "/admin/daydream?tab=upload", Some(&cookie)).await;
     assert!(
         policy(&logs).contains("script-src 'self' 'wasm-unsafe-eval';"),
         "{}",
@@ -468,10 +469,14 @@ async fn only_the_logs_page_is_allowed_webassembly() {
     );
     for other in [
         "/admin/",
+        "/admin/daydream",
+        "/admin/daydream?tab=sessions",
+        "/admin/daydream?tab=sources",
+        "/admin/daydream?tab=rules",
         "/admin/backups",
         "/admin/unconfirmed",
         "/admin/static/logs.js",
-        "/admin/logs/gate.json",
+        "/admin/daydream/gate.json",
     ] {
         let response = get(&f, other, Some(&cookie)).await;
         assert!(
@@ -484,13 +489,13 @@ async fn only_the_logs_page_is_allowed_webassembly() {
             "{other} may run WebAssembly"
         );
     }
-    // And without a session there is no Logs page at all.
+    // And without a session there is no Daydream page at all.
     assert_eq!(
-        get(&f, "/admin/logs", None).await.status(),
+        get(&f, "/admin/daydream", None).await.status(),
         StatusCode::SEE_OTHER
     );
     assert_eq!(
-        get(&f, "/admin/logs/gate.json", None).await.status(),
+        get(&f, "/admin/daydream/gate.json", None).await.status(),
         StatusCode::SEE_OTHER
     );
 }

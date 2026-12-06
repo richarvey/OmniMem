@@ -173,11 +173,13 @@ fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn the_page_lists_every_client_and_only_it_may_run_webassembly() {
+async fn the_page_lists_every_client_and_only_its_upload_tab_may_run_webassembly() {
     let (panel, _) = setup();
-    let page = get(&panel, "/logs").await;
+    let page = get(&panel, "/daydream?tab=sources").await;
     assert_eq!(page.status(), 200, "{}", text(&page));
     let html = text(&page);
+    // Each client is named somewhere on the tab: as a card when its sessions
+    // are on this machine, in a list of the others when they aren't.
     for client in ["Claude Code", "Lumo", "GitHub Copilot", "Mistral Le Chat"] {
         assert!(html.contains(client), "{client} isn't listed");
     }
@@ -186,25 +188,32 @@ async fn the_page_lists_every_client_and_only_it_may_run_webassembly() {
         html.contains("submit_session_log"),
         "a chat client's row says what to tell its agent"
     );
-    // The page's own policy, in the page and on the response for the layer
-    // that writes the header.
-    assert!(
-        html.contains("script-src 'self' 'wasm-unsafe-eval';"),
-        "the Logs page allows WebAssembly"
-    );
-    assert!(!html.contains("'unsafe-eval'") || html.contains("'wasm-unsafe-eval'"));
     assert!(!html.contains("<script>"), "no inline script");
-    // No other page does.
-    let other = text(&get(&panel, "/backups").await);
-    assert!(other.contains("script-src 'self';") && !other.contains("wasm-unsafe-eval"));
 
-    // The upload tab loads the scan script; the others don't.
-    let upload_tab = text(&get(&panel, "/logs?tab=upload").await);
+    // The upload tab loads the scan script and has a policy of its own, in
+    // the page and on the response for the layer that writes the header.
+    let upload_tab = text(&get(&panel, "/daydream?tab=upload").await);
     assert!(
         upload_tab.contains("/static/logs.js?v=") && upload_tab.contains("/static/scrub.wasm?v=")
     );
     assert!(upload_tab.contains("aria-live=\"polite\""));
-    assert!(!html.contains("/static/logs.js"));
+    assert!(
+        upload_tab.contains("script-src 'self' 'wasm-unsafe-eval';"),
+        "the upload tab allows WebAssembly"
+    );
+    // No other tab does, and no other page.
+    for other in [
+        "/daydream",
+        "/daydream?tab=sources",
+        "/daydream?tab=rules",
+        "/backups",
+    ] {
+        let other = text(&get(&panel, other).await);
+        assert!(other.contains("script-src 'self';") && !other.contains("wasm-unsafe-eval"));
+        assert!(!other.contains("/static/logs.js"));
+        // A browser logs an error for a frame-ancestors it finds in a meta.
+        assert!(!other.contains("frame-ancestors"));
+    }
     // And the gate itself is served, as WebAssembly.
     let wasm = get(&panel, "/static/scrub.wasm").await;
     assert_eq!(wasm.status(), 200);
@@ -217,14 +226,14 @@ async fn an_upload_is_read_through_the_gate_and_shows_in_the_history() {
     let (panel, engine) = setup();
     let done = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[("client", "auto"), ("project", "harmonics")],
         Some(("file", "my session.jsonl", &fixture())),
     )
     .await;
     let message = said(&done);
     assert!(
-        location(&done).starts_with("/logs?tab=history&message="),
+        location(&done).starts_with("/daydream?tab=sessions&message="),
         "{}",
         location(&done)
     );
@@ -242,7 +251,7 @@ async fn an_upload_is_read_through_the_gate_and_shows_in_the_history() {
     );
     assert_eq!(engine.store().daydream_signal_count().unwrap(), 3);
 
-    let history = text(&get(&panel, "/logs?tab=history").await);
+    let history = text(&get(&panel, "/daydream?tab=sessions").await);
     assert!(
         history.contains("harmonics")
             && history.contains("upload")
@@ -268,7 +277,7 @@ async fn an_upload_is_read_through_the_gate_and_shows_in_the_history() {
     // The same file again changes nothing.
     let again = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "again.jsonl", &fixture())),
     )
@@ -303,9 +312,9 @@ async fn uploads_that_are_not_logs_are_refused_cleanly() {
         ),
     ];
     for (name, data, expected) in cases {
-        let refused = upload(&panel, "/logs/upload", &[], Some(("file", name, &data))).await;
+        let refused = upload(&panel, "/daydream/upload", &[], Some(("file", name, &data))).await;
         assert!(
-            location(&refused).starts_with("/logs?tab=upload&error="),
+            location(&refused).starts_with("/daydream?tab=upload&error="),
             "{name}: {}",
             location(&refused)
         );
@@ -315,11 +324,11 @@ async fn uploads_that_are_not_logs_are_refused_cleanly() {
             said(&refused)
         );
     }
-    let none = upload(&panel, "/logs/upload", &[("client", "auto")], None).await;
+    let none = upload(&panel, "/daydream/upload", &[("client", "auto")], None).await;
     assert_eq!(said(&none), "No file selected");
     let unknown = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[("client", "netscape")],
         Some(("file", "a.jsonl", &fixture())),
     )
@@ -343,19 +352,25 @@ async fn a_compressed_codex_rollout_is_read_and_a_truncated_one_refused() {
     // Cut short, it is refused and nothing of it is kept.
     let cut = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", name, &packed[..packed.len() / 2])),
     )
     .await;
     assert!(
-        location(&cut).starts_with("/logs?tab=upload&error="),
+        location(&cut).starts_with("/daydream?tab=upload&error="),
         "{}",
         location(&cut)
     );
     assert_eq!(engine.store().transcript_session_count().unwrap(), 0);
 
-    let done = upload(&panel, "/logs/upload", &[], Some(("file", name, &packed))).await;
+    let done = upload(
+        &panel,
+        "/daydream/upload",
+        &[],
+        Some(("file", name, &packed)),
+    )
+    .await;
     assert!(said(&done).contains("Read 1 session"), "{}", said(&done));
     assert_eq!(
         engine.store().transcript_session_counts().unwrap()["codex"].0,
@@ -375,7 +390,7 @@ async fn a_zip_is_read_entry_by_entry_and_its_names_go_nowhere() {
     ]);
     let done = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "export.zip", &archive)),
     )
@@ -401,7 +416,7 @@ async fn a_zip_that_unpacks_to_too_much_is_refused_not_unpacked() {
     let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"{}"[..])).collect();
     let many = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "many.zip", &zip_of(&entries))),
     )
@@ -416,10 +431,10 @@ async fn nothing_is_read_while_daydream_is_off_and_the_page_says_so() {
         daydream: DaydreamMode::Off,
         ..EngineConfig::default()
     });
-    assert!(text(&get(&panel, "/logs").await).contains("Daydream is switched off"));
+    assert!(text(&get(&panel, "/daydream").await).contains("Daydream is switched off"));
     let refused = upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "a.jsonl", &fixture())),
     )
@@ -429,9 +444,10 @@ async fn nothing_is_read_while_daydream_is_off_and_the_page_says_so() {
         "{}",
         said(&refused)
     );
-    assert!(said(&post(&panel, "/logs/daydream", "").await).contains("DAYDREAM is off"));
+    assert!(said(&post(&panel, "/daydream/now", "").await).contains("DAYDREAM is off"));
     assert!(
-        said(&post(&panel, "/logs/import", "client=claude-code").await).contains("DAYDREAM is off")
+        said(&post(&panel, "/daydream/import", "client=claude-code").await)
+            .contains("DAYDREAM is off")
     );
     assert_eq!(engine.store().transcript_session_count().unwrap(), 0);
 }
@@ -441,7 +457,7 @@ async fn a_persons_secret_is_kept_as_a_fingerprint_and_shown_only_by_its_label()
     let (panel, engine) = setup();
     let short = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "pin"), ("value", "1234")],
         None,
     )
@@ -449,7 +465,7 @@ async fn a_persons_secret_is_kept_as_a_fingerprint_and_shown_only_by_its_label()
     assert!(said(&short).contains("at least 8 characters"));
     let unnamed = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", " "), ("value", "plain-lowercase-words")],
         None,
     )
@@ -458,7 +474,7 @@ async fn a_persons_secret_is_kept_as_a_fingerprint_and_shown_only_by_its_label()
 
     let added = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[
             ("label", "staging database"),
             ("value", "plain-lowercase-words"),
@@ -469,14 +485,14 @@ async fn a_persons_secret_is_kept_as_a_fingerprint_and_shown_only_by_its_label()
     assert!(said(&added).starts_with("Registered"), "{}", said(&added));
     let from_file = upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "deploy key")],
         Some(("file", "key.txt", b"another-plain-secret\n")),
     )
     .await;
     assert!(said(&from_file).starts_with("Registered"));
 
-    let page = text(&get(&panel, "/logs?tab=rules").await);
+    let page = text(&get(&panel, "/daydream?tab=rules").await);
     assert!(
         page.contains("staging database")
             && page.contains("21 characters")
@@ -497,14 +513,14 @@ async fn a_persons_secret_is_kept_as_a_fingerprint_and_shown_only_by_its_label()
     let id = engine.store().scrub_fingerprints().unwrap()[0]
         .id
         .to_string();
-    upload(&panel, "/logs/secrets", &[("delete", &id)], None).await;
+    upload(&panel, "/daydream/secrets", &[("delete", &id)], None).await;
     assert_eq!(engine.store().scrub_fingerprints().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn rules_that_do_not_compile_are_refused_at_the_door() {
     let (panel, engine) = setup();
-    let bad = post(&panel, "/logs/rules", "action=add_rules&label=mine&body=%5B%5Brules%5D%5D%0Aid+%3D+%22x%22%0Aregex+%3D+%27%27%27(%27%27%27").await;
+    let bad = post(&panel, "/daydream/rules", "action=add_rules&label=mine&body=%5B%5Brules%5D%5D%0Aid+%3D+%22x%22%0Aregex+%3D+%27%27%27(%27%27%27").await;
     assert!(
         said(&bad).starts_with("Those rules can't be used"),
         "{}",
@@ -513,8 +529,8 @@ async fn rules_that_do_not_compile_are_refused_at_the_door() {
     assert!(engine.store().scrub_rules().unwrap().is_empty());
 
     let good = "action=add_rules&label=house&body=%5B%5Brules%5D%5D%0Aid+%3D+%22house-token%22%0Aregex+%3D+%27%27%27omm_%5Ba-z0-9%5D%7B12%7D%27%27%27";
-    assert!(said(&post(&panel, "/logs/rules", good).await).starts_with("Rules added"));
-    let page = text(&get(&panel, "/logs?tab=rules").await);
+    assert!(said(&post(&panel, "/daydream/rules", good).await).starts_with("Rules added"));
+    let page = text(&get(&panel, "/daydream?tab=rules").await);
     assert!(
         page.contains("house-token"),
         "the new rule is in the list of rules in force"
@@ -527,14 +543,21 @@ async fn rules_that_do_not_compile_are_refused_at_the_door() {
 
     // The allowlist, and a pattern that isn't one.
     assert!(
-        said(&post(&panel, "/logs/rules", "action=add_allow&kind=regex&body=(").await)
-            .starts_with("That entry can't be used")
+        said(
+            &post(
+                &panel,
+                "/daydream/rules",
+                "action=add_allow&kind=regex&body=("
+            )
+            .await
+        )
+        .starts_with("That entry can't be used")
     );
     assert!(
         said(
             &post(
                 &panel,
-                "/logs/rules",
+                "/daydream/rules",
                 "action=add_allow&kind=stopword&body=hunter2&rule=password-assignment"
             )
             .await
@@ -551,12 +574,17 @@ async fn rules_that_do_not_compile_are_refused_at_the_door() {
 
     // Off, then gone.
     let id = engine.store().scrub_rules().unwrap()[0].id;
-    post(&panel, "/logs/rules", &format!("action=disable&id={id}")).await;
+    post(
+        &panel,
+        "/daydream/rules",
+        &format!("action=disable&id={id}"),
+    )
+    .await;
     assert!(
-        !text(&get(&panel, "/logs?tab=rules").await)
+        !text(&get(&panel, "/daydream?tab=rules").await)
             .contains("<th scope=\"row\" class=\"mono\">house-token</th>")
     );
-    post(&panel, "/logs/rules", &format!("action=delete&id={id}")).await;
+    post(&panel, "/daydream/rules", &format!("action=delete&id={id}")).await;
     assert_eq!(engine.store().scrub_rules().unwrap().len(), 1);
 }
 
@@ -566,7 +594,7 @@ async fn the_test_box_says_which_rules_match_and_keeps_nothing() {
     let secret = PLANTED[1];
     let page = post(
         &panel,
-        "/logs/rules/test",
+        "/daydream/rules/test",
         &format!("sample=export+GITHUB_TOKEN%3D{secret}"),
     )
     .await;
@@ -581,10 +609,10 @@ async fn the_test_box_says_which_rules_match_and_keeps_nothing() {
         "the sample was written back into the page"
     );
     assert!(
-        html.contains("script-src 'self' 'wasm-unsafe-eval';"),
-        "still the Logs page's own policy"
+        html.contains("script-src 'self';") && !html.contains("wasm-unsafe-eval"),
+        "the rules tab runs no WebAssembly"
     );
-    let none = text(&post(&panel, "/logs/rules/test", "sample=nothing+to+see+here").await);
+    let none = text(&post(&panel, "/daydream/rules/test", "sample=nothing+to+see+here").await);
     assert!(none.contains("No match."));
     // Nothing of it is anywhere afterwards.
     let dump = engine.store().dump().unwrap();
@@ -597,7 +625,7 @@ async fn a_held_session_can_be_released_or_deleted_from_the_history() {
     let (panel, engine) = setup();
     upload(
         &panel,
-        "/logs/upload",
+        "/daydream/upload",
         &[],
         Some(("file", "a.jsonl", &fixture())),
     )
@@ -610,14 +638,28 @@ async fn a_held_session_can_be_released_or_deleted_from_the_history() {
         .id;
     // Not held, so there is nothing to release.
     assert!(
-        said(&post(&panel, "/logs/session", &format!("id={id}&action=release")).await)
-            .contains("isn't there any more")
+        said(
+            &post(
+                &panel,
+                "/daydream/session",
+                &format!("id={id}&action=release")
+            )
+            .await
+        )
+        .contains("isn't there any more")
     );
-    let gone = post(&panel, "/logs/session", &format!("id={id}&action=delete")).await;
+    let gone = post(
+        &panel,
+        "/daydream/session",
+        &format!("id={id}&action=delete"),
+    )
+    .await;
     assert!(said(&gone).starts_with("Deleted"));
     assert_eq!(engine.store().transcript_session_count().unwrap(), 0);
     assert_eq!(engine.store().daydream_signal_count().unwrap(), 0);
-    assert!(text(&get(&panel, "/logs?tab=history").await).contains("No session has been read yet"));
+    assert!(
+        text(&get(&panel, "/daydream?tab=sessions").await).contains("No session has been read yet")
+    );
 }
 
 #[tokio::test]
@@ -625,7 +667,7 @@ async fn the_browser_is_told_the_rules_to_scan_with_and_never_a_secret() {
     let (panel, engine) = setup();
     upload(
         &panel,
-        "/logs/secrets",
+        "/daydream/secrets",
         &[("label", "db"), ("value", "plain-lowercase-words")],
         None,
     )
@@ -638,7 +680,7 @@ async fn the_browser_is_told_the_rules_to_scan_with_and_never_a_secret() {
             "[[rules]]\nid = \"house-token\"\nregex = '''omm_[a-z0-9]{12}'''\n",
         )
         .unwrap();
-    let settings = get(&panel, "/logs/gate.json").await;
+    let settings = get(&panel, "/daydream/gate.json").await;
     assert_eq!(settings.status(), 200);
     let json: serde_json::Value = serde_json::from_slice(settings.body()).unwrap();
     assert_eq!(json["rules"].as_array().unwrap().len(), 1);
@@ -654,22 +696,22 @@ async fn the_browser_is_told_the_rules_to_scan_with_and_never_a_secret() {
 async fn one_clients_sessions_can_be_left_unread_as_they_end() {
     let (panel, engine) = setup();
     // Only a client with a hook that says a session ended has the switch.
-    let refused = post(&panel, "/logs/after", "client=codex&on=0").await;
+    let refused = post(&panel, "/daydream/after", "client=codex&on=0").await;
     assert!(
         location(&refused).contains("error="),
         "{}",
         location(&refused)
     );
-    let off = post(&panel, "/logs/after", "client=claude-code&on=0").await;
+    let off = post(&panel, "/daydream/after", "client=claude-code&on=0").await;
     assert!(said(&off).contains("only when you ask"), "{}", said(&off));
     assert!(!engine.reads_after_sessions(Client::ClaudeCode).unwrap());
     assert!(engine.reads_after_sessions(Client::Cursor).unwrap());
-    let on = post(&panel, "/logs/after", "client=claude-code&on=1").await;
+    let on = post(&panel, "/daydream/after", "client=claude-code&on=1").await;
     assert!(said(&on).contains("as each one ends"), "{}", said(&on));
     assert!(engine.reads_after_sessions(Client::ClaudeCode).unwrap());
 
     // The page says how long Claude Code keeps sessions, whatever that is here.
-    let page = text(&get(&panel, "/logs").await);
+    let page = text(&get(&panel, "/daydream?tab=sources").await);
     assert!(
         page.contains("cleanupPeriodDays"),
         "the retention line is missing"
@@ -681,7 +723,7 @@ async fn a_folder_can_be_switched_off_and_only_a_known_one() {
     let (panel, engine) = setup();
     let unknown = post(
         &panel,
-        "/logs/source",
+        "/daydream/source",
         "client=claude-code&path=%2Fetc&enabled=0",
     )
     .await;
@@ -697,7 +739,7 @@ async fn a_folder_can_be_switched_off_and_only_a_known_one() {
     let encoded: String = root.bytes().map(|b| format!("%{b:02X}")).collect();
     let off = post(
         &panel,
-        "/logs/source",
+        "/daydream/source",
         &format!("client=claude-code&path={encoded}&enabled=0"),
     )
     .await;

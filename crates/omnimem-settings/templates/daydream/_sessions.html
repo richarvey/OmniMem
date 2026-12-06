@@ -1,0 +1,86 @@
+<section aria-labelledby="sessions-h">
+  <h2 id="sessions-h" class="section-heading">Sessions read</h2>
+  <p class="section-note">Open one to see what the gate took out of it, what was noticed and at which turn, and the suggestions it counted towards. A suggestion comes from a pattern across several sessions, never from one.</p>
+
+  {% if data.total_sessions %}
+  <form method="GET" action="{{ admin }}/daydream" class="filter-bar" aria-label="Filter sessions">
+    <input type="hidden" name="tab" value="sessions">
+    <div class="form-group">
+      <label class="field-label" for="s-client">Client</label>
+      <select class="form-select" id="s-client" name="client">
+        <option value="">All</option>
+        {% for c in data.client_options %}<option value="{{ c.id }}"{% if filter_client == c.id %} selected{% endif %}>{{ c.label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="field-label" for="s-project">Project</label>
+      <select class="form-select" id="s-project" name="project">
+        <option value="">All</option>
+        {% for p in data.project_options %}<option value="{{ p or '-' }}"{% if filter_project == (p or '-') %} selected{% endif %}>{{ p or 'No project' }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="form-group">
+      <label class="field-label" for="s-show">Show</label>
+      <select class="form-select" id="s-show" name="found">
+        <option value="">Every session</option>
+        <option value="1"{% if filter_found %} selected{% endif %}>With something noticed</option>
+      </select>
+    </div>
+    <label class="check-inline"><input type="checkbox" name="held" value="1"{% if filter_held %} checked{% endif %}> Held only{% if data.held %} <span class="count-chip">{{ data.held }}</span>{% endif %}</label>
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    {% if filtered %}<a href="{{ admin }}/daydream?tab=sessions" class="btn btn-ghost btn-sm">Clear</a>{% endif %}
+  </form>
+  {% endif %}
+
+  {% if data.sessions %}
+  <p class="result-count" role="status">{{ data.matching|thousands }} session{{ '' if data.matching == 1 else 's' }}{% if filtered %} of {{ data.total_sessions|thousands }}{% endif %}, newest first</p>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Sessions, scrolls sideways">
+  <table class="data-table row-links">
+    <caption class="visually-hidden">Sessions read, newest first by when they took place</caption>
+    <thead>
+      <tr><th scope="col">Session</th><th scope="col">Project</th><th scope="col">How it arrived</th><th scope="col" class="num-col">Turns</th><th scope="col" class="num-col">Taken out</th><th scope="col">Noticed</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr>
+    </thead>
+    <tbody>
+      {% for s in data.sessions %}
+      <tr>
+        <th scope="row">
+          <a class="row-link" href="{{ admin }}/daydream/session/{{ s.id }}?back={{ here|urlquote }}">{{ s.client_label }}, <time>{{ s.when|epoch_datetime }}</time></a>
+          {% if s.imported_at - s.when > 86400 %}<div class="text-dim">read {{ s.imported_at|epoch_date }}</div>{% endif %}
+        </th>
+        <td>{{ s.project or '—' }}</td>
+        <td>{{ s.origin }}</td>
+        <td class="num-col">{{ s.turns|thousands }}</td>
+        <td class="num-col">{% if s.findings %}{{ s.findings|thousands }}{% if s.dropped %} <span class="text-dim" title="{{ s.dropped }} turn{{ '' if s.dropped == 1 else 's' }} dropped whole">+{{ s.dropped }}</span>{% endif %}{% else %}<span class="text-dim">0</span>{% endif %}</td>
+        <td>{% if s.quarantined %}<span class="badge badge-warn">held</span>{% elif s.signals %}{{ s.signals }} signal{{ '' if s.signals == 1 else 's' }}{% else %}<span class="text-dim">nothing</span>{% endif %}</td>
+        <td class="actions-cell">
+          {% if s.quarantined %}
+          <form method="POST" action="{{ admin }}/daydream/session" class="inline-form" data-confirm="Let this session count? It was held because the gate dropped several turns from it.">
+            <input type="hidden" name="id" value="{{ s.id }}">
+            <input type="hidden" name="action" value="release">
+            <button type="submit" class="btn btn-secondary btn-sm" aria-label="Release the {{ s.client_label }} session of {{ s.when|epoch_datetime }}">Release</button>
+          </form>
+          {% endif %}
+          <form method="POST" action="{{ admin }}/daydream/session" class="inline-form" data-confirm="Delete what OmniMem knows of this session? Its signals go with it.">
+            <input type="hidden" name="id" value="{{ s.id }}">
+            <input type="hidden" name="action" value="delete">
+            <button type="submit" class="btn btn-ghost btn-sm" aria-label="Delete the {{ s.client_label }} session of {{ s.when|epoch_datetime }}">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if data.pages > 1 %}
+  <nav class="pagination" aria-label="Pages of sessions">
+    {% if page_number > 1 %}<a href="{{ admin }}/daydream?tab=sessions&amp;page={{ page_number - 1 }}{{ filter_params }}" class="page-link" rel="prev">Newer</a>{% endif %}
+    <span class="page-link current" aria-current="page">{{ page_number }} of {{ data.pages }}</span>
+    {% if page_number < data.pages %}<a href="{{ admin }}/daydream?tab=sessions&amp;page={{ page_number + 1 }}{{ filter_params }}" class="page-link" rel="next">Older</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% elif filtered %}
+  <p class="empty-state">No session matches. <a href="{{ admin }}/daydream?tab=sessions">Show every session</a></p>
+  {% else %}
+  <p class="empty-state">No session has been read yet. Press Daydream now, <a href="{{ admin }}/daydream?tab=sources">read a client's logs</a> or <a href="{{ admin }}/daydream?tab=upload">upload one</a>.</p>
+  {% endif %}
+</section>
