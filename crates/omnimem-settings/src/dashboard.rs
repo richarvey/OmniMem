@@ -343,7 +343,8 @@ fn attention(engine: &Engine) -> omnimem_engine::Result<Value> {
         .pending_skill_proposals()?
         .iter()
         .filter(|p| !p.stale)
-        .count();
+        .count()
+        + crate::conflicts::of_kind(engine, "skill")?.len();
     let watch = engine.knowledge_watch()?;
     let suggestions: usize = watch
         .iter()

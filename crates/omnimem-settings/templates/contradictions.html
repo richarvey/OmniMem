@@ -60,6 +60,24 @@
   <h2 id="pending-h" class="section-heading">Proposed by an agent <span class="count-chip">{{ pending|length }}</span></h2>
   <p class="field-help">An agent proposed these resolutions when no one could be asked. Nothing changes until you accept. They're dropped after a week.</p>
   {% for p in pending %}
+  {% if p.conflict %}
+  <div class="callout callout-accent pending-card">
+    <p><strong>Resolved differently on two machines</strong>, neither having seen the other's. The pair stays settled; choose which resolution stands.</p>
+    <div class="pair-grid">
+      <div class="pair-col"><span class="mono pair-key">{{ p.key_a }}</span><div class="pair-text">{{ p.content_a }}{% if p.content_a|length >= pair_preview_chars %}…{% endif %}</div></div>
+      <div class="pair-col"><span class="mono pair-key">{{ p.key_b }}</span><div class="pair-text">{{ p.content_b }}{% if p.content_b|length >= pair_preview_chars %}…{% endif %}</div></div>
+    </div>
+    {% for side in p.sides %}
+    <form method="POST" action="{{ admin }}/telepathy/settle" class="action-bar">
+      <input type="hidden" name="kind" value="resolution"><input type="hidden" name="back" value="contradictions">
+      <input type="hidden" name="key" value="{{ p.key_a }}"><input type="hidden" name="other" value="{{ p.key_b }}">
+      <input type="hidden" name="side" value="{{ side.index }}">
+      <span><strong>{{ side.label }}</strong>: {{ side.outcome }}{% if side.winner %}, current: <span class="mono">{{ side.winner }}</span>{% endif %}{% if side.reason %} ({{ side.reason }}){% endif %}</span>
+      <button type="submit" class="btn btn-primary btn-sm">This one stands</button>
+    </form>
+    {% endfor %}
+  </div>
+  {% else %}
   <div class="callout callout-accent pending-card">
     <p><strong>{{ p.outcome }}</strong>{% if p.winner %}, current: <span class="mono">{{ p.winner }}</span>{% endif %}{% if p.retire != 'no' %}, then {{ p.retire }} the other{% endif %}</p>
     {% if p.reason %}<p class="callout-note">{{ p.reason }}</p>{% endif %}
@@ -77,6 +95,28 @@
         <button type="submit" class="btn btn-secondary btn-sm">Discard</button>
       </form>
     </div>
+  </div>
+  {% endif %}
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if trust_conflicts %}
+<section class="group" aria-labelledby="trust-conflicts-h">
+  <h2 id="trust-conflicts-h" class="section-heading">Trust set differently on two machines <span class="count-chip">{{ trust_conflicts|length }}</span></h2>
+  <p class="field-help">Your machines changed whether OmniMem believes these without seeing each other's change, so each is back in dispute. Choose which stands, and every machine takes it.</p>
+  {% for c in trust_conflicts %}
+  <div class="callout callout-accent pending-card">
+    <p><a href="{{ admin }}/memory/{{ c.key|urlsegment }}?back={{ here|urlquote }}" class="mono key-link">{{ c.key }}</a></p>
+    <div class="pair-text">{{ c.content }}{% if c.content|length >= pair_preview_chars %}…{% endif %}</div>
+    {% for side in c.sides %}
+    <form method="POST" action="{{ admin }}/telepathy/settle" class="action-bar">
+      <input type="hidden" name="kind" value="trust"><input type="hidden" name="back" value="contradictions">
+      <input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="side" value="{{ side.index }}">
+      <span><strong>{{ side.label }}</strong>: {{ side.trust }}{% if not side.person %} <span class="text-dim">(not a person's change)</span>{% endif %}</span>
+      <button type="submit" class="btn btn-primary btn-sm">This one stands</button>
+    </form>
+    {% endfor %}
   </div>
   {% endfor %}
 </section>
@@ -107,7 +147,7 @@
 </section>
 {% endif %}
 
-{% if not pairs and not wording and not pending %}
+{% if not pairs and not wording and not pending and not trust_conflicts %}
 <p class="empty-state">No contradictions detected.</p>
 {% endif %}
 {% endblock %}

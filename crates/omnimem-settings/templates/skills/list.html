@@ -77,6 +77,33 @@
   </div>
 </dialog>
 
+{% if conflicts %}
+<section class="pending-proposals" id="skill-conflicts" aria-labelledby="skill-conflicts-h">
+  <h2 id="skill-conflicts-h" class="section-heading">From your other machines <span class="count-chip">{{ conflicts|length }}</span></h2>
+  <p class="section-note">
+    Two machines accepted different bodies of one skill without seeing each
+    other's, or a body arrived that nobody accepted. Nothing is chosen for
+    you: pick the body that stands, and every machine takes it.
+  </p>
+  {% for c in conflicts %}
+  <div class="pending-proposal">
+    <div class="pending-head"><strong class="mono">{{ c.key }}</strong></div>
+    {% for side in c.sides %}
+    <details{% if loop.first %} open{% endif %}>
+      <summary>{{ side.label }}{% if side.current %} (what this machine holds){% endif %}{% if not side.person %}, not accepted by a person{% endif %}{% if side.compiled_at %}, compiled {{ side.compiled_at }}{% endif %}</summary>
+      <pre class="skill-draft">{{ side.body }}</pre>
+      <form method="POST" action="{{ admin }}/telepathy/settle" class="pending-actions">
+        <input type="hidden" name="kind" value="skill"><input type="hidden" name="back" value="skills">
+        <input type="hidden" name="key" value="{{ c.key }}"><input type="hidden" name="side" value="{{ side.index }}">
+        <button type="submit" class="btn btn-primary btn-sm">Accept this body</button>
+      </form>
+    </details>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}
+
 {% if proposals %}
 <section class="pending-proposals" id="pending-proposals">
   <h2 class="section-heading">Pending proposals <span class="count-chip">{{ proposals|length }}</span></h2>

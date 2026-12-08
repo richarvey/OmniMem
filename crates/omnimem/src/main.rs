@@ -106,8 +106,26 @@ enum TelepathyAction {
         sync_key_only: bool,
     },
     /// Whether this machine has joined, its group, whether telepathy is on
-    /// there, the machines, how far it has got and what is waiting to go.
+    /// there, the machines, how far it has got, what is waiting to go, and
+    /// the conflicts waiting for you.
     Status,
+    /// Settle a conflict `status` lists, taking one machine's side of it:
+    /// the trust it set, or how it resolved a contradiction. It goes to
+    /// every machine as a change made after both. (A skill's body is
+    /// chosen in the settings panel, which can show both.)
+    Settle {
+        /// `trust` or `resolution`, as `status` lists it.
+        kind: String,
+        /// The memory (for a resolution, the first of the pair).
+        key: String,
+        /// Which side, by its number in `status`.
+        side: usize,
+        /// The other memory of a contradiction's pair.
+        #[arg(long)]
+        other: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Stop syncing. Every memory here stays as it is.
     Leave,
 }
@@ -1002,6 +1020,67 @@ fn cloud(db: &Path, action: CloudAction, settings: &SettingsFile) -> Result<()> 
     Ok(())
 }
 
+/// The conflicts telepathy left for a person, as `telepathy status` lists
+/// them: each side numbered, with the machine that said it.
+fn print_conflicts(store: &omnimem_store::Store, me: &str) -> Result<()> {
+    let conflicts = store.telepathy_conflicts()?;
+    if conflicts.is_empty() {
+        println!("No conflicts waiting.");
+        return Ok(());
+    }
+    let labels = store.telepathy_labels()?;
+    println!(
+        "Conflicts waiting for you: {}. Settle one in the settings panel, or with `omnimem telepathy settle <kind> <key> <side>`.",
+        conflicts.len()
+    );
+    for conflict in &conflicts {
+        match &conflict.other {
+            Some(other) => println!(
+                "  {} {} --other {other}",
+                conflict.kind.as_str(),
+                conflict.key
+            ),
+            None => println!("  {} {}", conflict.kind.as_str(), conflict.key),
+        }
+        for (n, side) in conflict.sides.iter().enumerate() {
+            let who = if side.machine == me {
+                "this machine".to_owned()
+            } else if side.machine.is_empty() {
+                "a machine, before telepathy".to_owned()
+            } else {
+                labels
+                    .get(&side.machine)
+                    .cloned()
+                    .unwrap_or_else(|| side.machine.clone())
+            };
+            let said = match conflict.kind {
+                omnimem_store::ConflictKind::Trust => {
+                    side.value["trust"].as_str().unwrap_or_default().to_owned()
+                }
+                omnimem_store::ConflictKind::Skill => format!(
+                    "a body of {} lines",
+                    side.value["body"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .lines()
+                        .count()
+                ),
+                omnimem_store::ConflictKind::Resolution => {
+                    let winner = side.value["winner"]
+                        .as_str()
+                        .map_or(String::new(), |w| format!(", {w} is current"));
+                    format!(
+                        "{}{winner}",
+                        side.value["outcome"].as_str().unwrap_or_default()
+                    )
+                }
+            };
+            println!("    {n}: {who}: {said}");
+        }
+    }
+    Ok(())
+}
+
 fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
     use omnimem_app::cloud_telepathy as telepathy;
     let data = data_dir(db);
@@ -1108,6 +1187,33 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                     "OmniMem hasn't heard from OmniMem Cloud about telepathy yet: is it running?"
                 );
             }
+            print_conflicts(&store, &joined.instance_id)?;
+        }
+        TelepathyAction::Settle {
+            kind,
+            key,
+            side,
+            other,
+            reason,
+        } => {
+            if kind == "skill" {
+                bail!(
+                    "choose a skill's body in the settings panel's Skills page, which shows both"
+                );
+            }
+            drop(store);
+            let engine = hook::open_engine_without_embedder(db)?;
+            engine
+                .settle_conflict(
+                    &kind,
+                    &key,
+                    other.as_deref(),
+                    side,
+                    reason.as_deref(),
+                    "cli",
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+            println!("Settled. Your other machines take it as they next sync.");
         }
         TelepathyAction::Pair { sync_key_only } => pair_as_holder(&data, sync_key_only)?,
         TelepathyAction::Leave => {
@@ -1869,6 +1975,14 @@ fn contradictions(db: &Path, action: Option<ContradictionAction>, json: bool) ->
                 );
             }
             for p in &pending {
+                if p["conflict"] == true {
+                    println!(
+                        "pending  {}  {}  resolved differently on two machines: `omnimem telepathy status` lists both",
+                        p["key_a"].as_str().unwrap_or(""),
+                        p["key_b"].as_str().unwrap_or(""),
+                    );
+                    continue;
+                }
                 let winner = p["winner"]
                     .as_str()
                     .filter(|w| !w.is_empty())

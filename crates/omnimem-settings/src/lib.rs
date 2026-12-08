@@ -43,6 +43,7 @@ mod chart;
 mod choices;
 mod cloud_backups;
 mod configuration;
+mod conflicts;
 mod create;
 mod dashboard;
 mod daydream;
@@ -332,6 +333,7 @@ impl Panel {
             .route("/duplicates/scan", get(management::duplicates_scan))
             .route("/duplicates/keep", post(management::keep_duplicate))
             .route("/contradictions", get(management::contradictions))
+            .route("/telepathy/settle", post(conflicts::settle))
             .route("/nav-counts", get(management::nav_counts))
             .route(
                 "/contradictions/dismiss-wording",

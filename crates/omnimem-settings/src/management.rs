@@ -324,11 +324,12 @@ pub(crate) async fn contradictions(
             engine.open_contradictions()?,
             engine.pending_resolutions()?,
             last_maintenance(&engine)?,
+            crate::conflicts::of_kind(&engine, "trust")?,
         ))
     })
     .await;
     match found {
-        Ok((pairs, pending, last)) => {
+        Ok((pairs, pending, last, trust_conflicts)) => {
             // Wording-only links come from the heuristic, which never disputes
             // anything; they are most of the list and mostly noise, so they
             // are shown apart from the ones a model confirmed.
@@ -342,6 +343,7 @@ pub(crate) async fn contradictions(
                     pairs,
                     wording,
                     pending,
+                    trust_conflicts,
                     last_maintenance => last,
                     message => query.get("message"),
                     error => query.get("error"),
@@ -367,7 +369,9 @@ pub(crate) fn contradiction_counts(engine: &Engine) -> omnimem_engine::Result<(u
     let open = engine.open_contradictions()?;
     let wording = open.iter().filter(|p| is_wording_only(p)).count();
     Ok((
-        open.len() - wording + engine.pending_resolutions()?.len(),
+        open.len() - wording
+            + engine.pending_resolutions()?.len()
+            + crate::conflicts::of_kind(engine, "trust")?.len(),
         wording,
     ))
 }
@@ -528,7 +532,8 @@ pub(crate) async fn nav_counts(State(state): State<PanelState>) -> Response {
                     .pending_skill_proposals()?
                     .iter()
                     .filter(|p| !p.stale)
-                    .count(),
+                    .count()
+                    + crate::conflicts::of_kind(&engine, "skill")?.len(),
                 // Sessions the scrub gate held, which only a person releases.
                 "held": engine
                     .store()

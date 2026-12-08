@@ -149,10 +149,13 @@ pub(crate) async fn list(
             let web = article["source_url"].as_str().is_some_and(is_web_url);
             article["source_is_web"] = web.into();
         }
-        Ok((skills, states, proposals, suggestions))
+        // Bodies two machines accepted apart, or one that arrived with
+        // nobody's acceptance: telepathy leaves these for a person.
+        let conflicts = crate::conflicts::of_kind(&engine, "skill")?;
+        Ok((skills, states, proposals, suggestions, conflicts))
     })
     .await;
-    let (skills, states, proposals, suggestions) = match gathered {
+    let (skills, states, proposals, suggestions, conflicts) = match gathered {
         Ok(found) => found,
         Err(failure) => return failure,
     };
@@ -168,6 +171,7 @@ pub(crate) async fn list(
             states,
             proposals,
             suggestions,
+            conflicts,
         },
     )
 }
