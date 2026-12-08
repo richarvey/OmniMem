@@ -43,6 +43,7 @@ Ric decided (2026-12-08):
 - **The hosted instance stays in the product**, as the endpoint for hosted agents (claude.ai, Mistral's) that can't reach a laptop. It joins as one more machine and so holds the key. The user accepts that when they buy one, and the product and the pricing page say so plainly. Running your own reachable instance avoids it.
 - **A telepathy-only plan** is the entry point, at $2.50 a month, for a group.
 - **Groups** (decided with the build, 2026-12-08): OmniMem Cloud lets an account hold several instances, hosted ones included, in a group, and telepathy syncs the machines in one group. A person with a work group and a home group keeps the two apart.
+- **Five machines to a group** (2026-12-08): the $2.50 plan covers a group of up to five machines.
 - **Off until enrolled and joined.** A machine syncs only when it is enrolled in OmniMem Cloud, its group has telepathy switched on there, and `omnimem telepathy join` has been run on it. Nothing is recorded for syncing before that.
 
 Interpretations taken here, to confirm:
@@ -50,7 +51,6 @@ Interpretations taken here, to confirm:
 - A hosted instance includes telepathy.
 - It ships in 7.3, not 7.2, which is at its second release candidate. It's off until a machine joins (`TELEPATHY`, default `false`).
 - The sync key comes from the backup recovery code, so one code recovers backups and joins machines. It is a separate key (HKDF with its own `info`), so a leaked sync key opens no backup and the other way round.
-- How many machines the $2.50 plan allows (five is suggested here).
 
 ## What the relay sees, and what it doesn't
 
@@ -163,7 +163,7 @@ Until accounts and the dashboard exist, these take `Authorization: Bearer <ADMIN
   - its instances (id, label, last push and pull);
   - telepathy (`on`, `paid_until`);
   - the log's size and head.
-- `PUT /v1/instances/<id>/group` with `{"group_id": "grp_…"}` puts an instance in a group, or `null` takes it out. An instance is in at most one group, and only a group of its own account (`409` otherwise). A group holds at most five machines (`TELEPATHY_MACHINES` in the Worker, five until Ric confirms the plan's number): a sixth answers `409` with `{"error": "this group has 5 machines, as many as it may hold"}`.
+- `PUT /v1/instances/<id>/group` with `{"group_id": "grp_…"}` puts an instance in a group, or `null` takes it out. An instance is in at most one group, and only a group of its own account (`409` otherwise). A group holds at most five machines (`TELEPATHY_MACHINES` in the Worker, five unless it says otherwise): a sixth answers `409` with `{"error": "this group has 5 machines, as many as it may hold"}`.
 - `PUT /v1/groups/<group_id>/telepathy` with `{"on": true}`, and `"paid_until"`, works as a tunnel's switch does: switching on a group that isn't paid for answers `402`.
 - `POST /v1/groups/<group_id>/telepathy/checkout` and `/billing` are Stripe's pages, as for backups, with `product: "telepathy"` and `group_id` on the subscription.
 - `DELETE /v1/groups/<group_id>` deletes an empty group and its log (`409` while it holds an instance).
@@ -384,7 +384,7 @@ The joiner looks at the same pairing, and is answered `{"state": "answered"}` wh
 
 The cryptography, with `transcript = group_id "\n" pairing_id "\n" holder "\n" joiner`:
 
-- SPAKE2 on Ed25519 (`spake2`, RustCrypto), the holder as A and the joiner as B, identities `omnimem-telepathy-holder` and `omnimem-telepathy-joiner`, password `"omnimem-telepathy-pair-v1\n" || slot || "\n" || secret`.
+- SPAKE2 on Ed25519 (`spake2`, RustCrypto), the holder as A and the joiner as B, identities `omnimem-telepathy-holder` and `omnimem-telepathy-joiner`, password `"omnimem-telepathy-pair-v1\n" || secret`. The slot only finds the pairing (the relay gives it once the first message is made), and the transcript binds the pairing itself.
 - From SPAKE2's key `K`: `HKDF-SHA256(salt "omnimem-telepathy-pair-v1", ikm = K, info = label "\n" transcript)`, with label `confirm` for the joiner's 32-byte confirmation and `seal` for the key that seals what passes.
 - The joiner confirms first, and the holder sends nothing keyed by `K` until that checks out. An attacker (the relay included) who plays either side gets one guess at the code per session, and can't test guesses offline.
 - What passes is `nonce (12 bytes) || ChaCha20-Poly1305(seal key, nonce, aad = transcript, plaintext)`, the plaintext `{"v": 1, "kind": "backup_key" | "sync_key", "key": "<base64url of 32 bytes>"}`.
@@ -494,5 +494,5 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
 ## Open questions
 
 - **The reading list.** `feeds.yml` isn't a setting, so it could sync, with one machine fetching (`TELEPATHY_FEEDS`) and the articles travelling as knowledge. Or each machine could keep its own list.
-- **Machines per plan**, and what a machine that has left does with memories it only got through telepathy (kept, is the suggestion, since they're the user's own).
+- **Leaving**: what a machine that has left does with memories it only got through telepathy (kept, is the suggestion, since they're the user's own).
 - **Teams**: several people sharing one memory needs per-person keys and a say over who sees what. That is a different product, kept out of this design on purpose.
