@@ -325,7 +325,8 @@ CREATE TABLE scrub_fingerprints (
 /// cloud's relay (`telepathy.rs`, `docs/telepathy-spec.md`). All four stay
 /// empty until the machine joins.
 ///
-/// - `telepathy_outbox`: the keys (`memory`) and suppressed topics (`topic`)
+/// - `telepathy_outbox`: the keys (`memory`), suppressed topics (`topic`),
+///   reading-list feeds (`feed`) and this machine's fetching (`fetcher`)
 ///   changed here since they were last sent, each with its latest clock.
 /// - `telepathy_stamps`: when each synced field of a memory last changed,
 ///   as a hybrid logical clock; topics under `topics:suppressed`.
@@ -337,7 +338,7 @@ CREATE TABLE scrub_fingerprints (
 ///   other ([`REGISTERS`]).
 const V8: &str = r"
 CREATE TABLE telepathy_outbox (
-    kind TEXT NOT NULL CHECK (kind IN ('memory', 'topic')),
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'topic', 'feed', 'fetcher')),
     key  TEXT NOT NULL,
     hlc  TEXT NOT NULL,
     PRIMARY KEY (kind, key)
@@ -374,6 +375,48 @@ CREATE TABLE IF NOT EXISTS telepathy_registers (
     PRIMARY KEY (key, name)
 ) STRICT;
 ";
+
+/// Telepathy's entries (phase 4), part of version 8: the reading list, a
+/// feed a row by its URL (`value` the feed, or null once removed), and
+/// whether each machine fetches it (`fetcher`, by instance id), each with
+/// the clock of its last change. On its own so a 7.3 development store
+/// already at 8 gains it.
+const ENTRIES: &str = r"
+CREATE TABLE IF NOT EXISTS telepathy_entries (
+    kind  TEXT NOT NULL CHECK (kind IN ('feed', 'fetcher')),
+    id    TEXT NOT NULL,
+    value TEXT CHECK (value IS NULL OR json_valid(value)),
+    hlc   TEXT NOT NULL,
+    PRIMARY KEY (kind, id)
+) STRICT;
+";
+
+/// A 7.3 development store from before phase 4 has an outbox that takes
+/// only memories and topics. SQLite can't change a `CHECK`, so the table is
+/// made again with its rows.
+const OUTBOX_KINDS: &str = r"
+ALTER TABLE telepathy_outbox RENAME TO telepathy_outbox_before;
+CREATE TABLE telepathy_outbox (
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'topic', 'feed', 'fetcher')),
+    key  TEXT NOT NULL,
+    hlc  TEXT NOT NULL,
+    PRIMARY KEY (kind, key)
+) STRICT;
+INSERT INTO telepathy_outbox (kind, key, hlc) SELECT kind, key, hlc FROM telepathy_outbox_before;
+DROP TABLE telepathy_outbox_before;
+CREATE INDEX telepathy_outbox_hlc ON telepathy_outbox (hlc);
+";
+
+fn outbox_takes_feeds(conn: &Connection) -> Result<bool> {
+    let sql: Option<String> = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'telepathy_outbox'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(sql.is_none_or(|sql| sql.contains("'fetcher'")))
+}
 
 /// Whether `transcript_sessions` has its `digest` column. The first 7.2
 /// development builds made the table without it, and `ADD COLUMN` has no
@@ -534,11 +577,16 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
     }
     if version < 8 {
         conn.execute_batch(&format!(
-            "BEGIN; {V8} {REGISTERS} PRAGMA user_version = 8; COMMIT;"
+            "BEGIN; {V8} {REGISTERS} {ENTRIES} PRAGMA user_version = 8; COMMIT;"
         ))?;
     } else {
-        // A 7.3 development store from before phase 3 lacks the registers.
+        // A 7.3 development store from before phase 3 lacks the registers,
+        // and one from before phase 4 the entries and the outbox's kinds.
         conn.execute_batch(REGISTERS)?;
+        conn.execute_batch(ENTRIES)?;
+        if !outbox_takes_feeds(conn)? {
+            conn.execute_batch(&format!("BEGIN; {OUTBOX_KINDS} COMMIT;"))?;
+        }
     }
     conn.execute_batch(&ensured_indexes())?;
     ensure_vector_generation(conn)?;
@@ -948,6 +996,7 @@ mod tests {
             "telepathy_tombstones",
             "telepathy_batches",
             "telepathy_registers",
+            "telepathy_entries",
         ] {
             let n: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -958,6 +1007,44 @@ mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(version, 8);
+    }
+
+    /// A store a phase 3 development build made has an outbox that takes
+    /// only memories and topics, and no entries. Opening it keeps what its
+    /// outbox held and lets a feed in, and opening it again changes nothing.
+    #[test]
+    fn a_phase_3_development_store_gains_the_entries_and_its_outbox_takes_feeds() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (v5, v6) = (v5(), v6());
+        let phase3 = V8.replace(
+            "('memory', 'topic', 'feed', 'fetcher')",
+            "('memory', 'topic')",
+        );
+        conn.execute_batch(&format!(
+            "BEGIN; {V1} {V2} {V3} {V4} {v5} {v6} {V7} {phase3} {REGISTERS} PRAGMA user_version = 8; COMMIT;"
+        ))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO telepathy_outbox (kind, key, hlc) VALUES ('memory', 'mem:episodic:01A', 'x')",
+            [],
+        )
+        .unwrap();
+        assert!(!outbox_takes_feeds(&conn).unwrap());
+        migrate(&conn).unwrap();
+        assert!(outbox_takes_feeds(&conn).unwrap());
+        conn.execute(
+            "INSERT INTO telepathy_outbox (kind, key, hlc) VALUES ('feed', 'https://a.example/rss', 'y')",
+            [],
+        )
+        .unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count("telepathy_outbox"), 2);
+        assert_eq!(count("telepathy_entries"), 0);
+        migrate(&conn).unwrap();
+        assert_eq!(count("telepathy_outbox"), 2);
     }
 
     /// A schema 6 store (7.1) gains the daydream tables, empty, and nothing

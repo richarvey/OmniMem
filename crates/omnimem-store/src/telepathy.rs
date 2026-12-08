@@ -35,8 +35,8 @@ use serde_json::{Map, Value, json};
 use crate::audit::{Actor, Recorder, SUPPRESSED_TOPICS, enter};
 use crate::store::{Fields, load_fields, memory_namespace, validate_key, vector_generation};
 use crate::telepathy_merge::{
-    self as merge, SKILL, Side, TRUST, TRUST_FIELDS, UNION_FIELDS, drop_registers, register_of,
-    registers_of, save_register,
+    self as merge, MACHINE_STATES, SKILL, Side, TRUST, TRUST_FIELDS, UNION_FIELDS, drop_registers,
+    register_of, registers_of, save_register,
 };
 use crate::time::now;
 use crate::{Result, Store, StoreError};
@@ -97,12 +97,30 @@ fn is_skill(key: &str) -> bool {
 /// links, resolutions, supersession and skills. A phase 1 or 2 machine
 /// reads only version 1, so it stops at a version 2 batch and says to
 /// update, rather than drop what it can't merge.
-pub const RECORD_VERSION: u64 = 2;
+///
+/// Version 3 is phase 4: the reading list (`feed`) and which machines fetch
+/// it (`fetcher`), and a project's state kept per machine
+/// ([`crate::telepathy_merge::MACHINE_STATES`]), which a phase 3 machine
+/// would merge as one field and so lose a machine's.
+pub const RECORD_VERSION: u64 = 3;
 
 /// The plaintext versions this version reads.
 pub fn reads_version(v: u64) -> bool {
-    v == 1 || v == 2
+    (1..=3).contains(&v)
 }
+
+/// A feed's URL as a record carries it: what the reading list takes, and
+/// no longer than a URL needs to be.
+pub fn is_feed_url(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    (8..=2048).contains(&url.len())
+        && (lower.starts_with("https://") || lower.starts_with("http://"))
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// The most one feed may say: a feed is a URL, a name, topics, a licence, a
+/// note and a few skills.
+const MAX_FEED_BYTES: usize = 64 * 1024;
 
 /// The longest value a record may carry for one field. Generous (a memory's
 /// content is capped at 50 KB), and a limit all the same: a record from
@@ -458,6 +476,20 @@ pub enum SyncRecord {
         on: bool,
         hlc: String,
     },
+    /// A feed on the reading list, by its URL: the feed as the list keeps
+    /// it, or `None` once it was taken off (phase 4, format 3).
+    Feed {
+        url: String,
+        feed: Option<Value>,
+        hlc: String,
+    },
+    /// Whether a machine fetches the reading list for the group
+    /// (`TELEPATHY_FEEDS` there), which only that machine says.
+    Fetcher {
+        machine: String,
+        on: bool,
+        hlc: String,
+    },
 }
 
 /// A field's stored text as a record carries it: a tag list is the array it
@@ -527,6 +559,12 @@ impl SyncRecord {
             Self::Forget { key, hlc } => json!({"kind": "forget", "key": key, "hlc": hlc}),
             Self::Suppress { topic, on, hlc } => {
                 json!({"kind": "suppress", "topic": topic, "on": on, "hlc": hlc})
+            }
+            Self::Feed { url, feed, hlc } => {
+                json!({"kind": "feed", "url": url, "feed": feed, "hlc": hlc})
+            }
+            Self::Fetcher { machine, on, hlc } => {
+                json!({"kind": "fetcher", "machine": machine, "on": on, "hlc": hlc})
             }
         }
     }
@@ -632,6 +670,45 @@ impl SyncRecord {
                     hlc: hlc_text(object.get("hlc").unwrap_or(&Value::Null))?,
                 })
             }
+            Some("feed") => {
+                let url = text("url").ok_or("a feed record has no URL")?;
+                if !is_feed_url(url) {
+                    return Err("a feed record's URL isn't one".into());
+                }
+                let feed = match object.get("feed") {
+                    None | Some(Value::Null) => None,
+                    Some(feed @ Value::Object(map)) => {
+                        if map.get("url").and_then(Value::as_str) != Some(url) {
+                            return Err("a feed record's feed has another URL".into());
+                        }
+                        if feed.to_string().len() > MAX_FEED_BYTES {
+                            return Err("a feed record is larger than a feed can be".into());
+                        }
+                        Some(feed.clone())
+                    }
+                    Some(_) => return Err("a feed record's feed isn't a mapping".into()),
+                };
+                Ok(Self::Feed {
+                    url: url.to_owned(),
+                    feed,
+                    hlc: hlc_text(object.get("hlc").unwrap_or(&Value::Null))?,
+                })
+            }
+            Some("fetcher") => {
+                let machine = text("machine").ok_or("a fetcher record names no machine")?;
+                if !is_node(machine) {
+                    return Err("a fetcher record's machine isn't one".into());
+                }
+                let on = object
+                    .get("on")
+                    .and_then(Value::as_bool)
+                    .ok_or("a fetcher record doesn't say on or off")?;
+                Ok(Self::Fetcher {
+                    machine: machine.to_owned(),
+                    on,
+                    hlc: hlc_text(object.get("hlc").unwrap_or(&Value::Null))?,
+                })
+            }
             Some(other) => Err(format!(
                 "a record of kind {:?}, which this version doesn't know",
                 other.chars().take(32).collect::<String>()
@@ -650,7 +727,10 @@ impl SyncRecord {
                 .chain(registers.values().flatten().flat_map(|s| s.vv.values()))
                 .map(String::as_str)
                 .collect(),
-            Self::Forget { hlc, .. } | Self::Suppress { hlc, .. } => vec![hlc.as_str()],
+            Self::Forget { hlc, .. }
+            | Self::Suppress { hlc, .. }
+            | Self::Feed { hlc, .. }
+            | Self::Fetcher { hlc, .. } => vec![hlc.as_str()],
         }
     }
 }
@@ -713,6 +793,8 @@ pub struct Applied {
     /// Memories forgotten while this machine was away, whose tombstones the
     /// snapshot no longer carried ([`CatchUp`]).
     pub dropped: usize,
+    /// Feeds on the reading list, and machines' fetching, that changed here.
+    pub entries: usize,
 }
 
 impl Store {
@@ -776,6 +858,11 @@ impl Store {
             dirty(&tx, "topic", &topic, &hlc)?;
             seeded += 1;
         }
+        // Feeds keep the clock of their last change: joining again sends
+        // them as they are, and the reading list itself is read by the app.
+        for (kind, id, _, _) in entries(&tx)? {
+            dirty(&tx, &kind, &id, &hlc)?;
+        }
         tx.commit()?;
         Ok(seeded)
     }
@@ -790,6 +877,7 @@ impl Store {
         tx.execute("DELETE FROM telepathy_outbox", [])?;
         tx.execute("DELETE FROM telepathy_stamps", [])?;
         tx.execute("DELETE FROM telepathy_registers", [])?;
+        tx.execute("DELETE FROM telepathy_entries", [])?;
         tx.commit()?;
         Ok(was)
     }
@@ -837,6 +925,9 @@ impl Store {
                     topic: key.clone(),
                     hlc: stamp,
                 })
+            } else if kind == FEED || kind == FETCHER {
+                entry_of(&conn, &kind, &key)?
+                    .and_then(|(value, hlc)| entry_record(&kind, &key, value, hlc))
             } else if let Some(fields) = load_fields(&conn, &key)? {
                 Some(memory_record(&conn, &key, fields)?)
             } else {
@@ -974,6 +1065,11 @@ impl Store {
                 hlc,
             });
         }
+        // Every feed, a removed one too (a URL and a clock), so a machine
+        // away for any length of time still learns it went.
+        for (kind, id, value, hlc) in entries(&tx)? {
+            records.extend(entry_record(&kind, &id, value, hlc));
+        }
         Ok(Some(records))
     }
 
@@ -1060,12 +1156,22 @@ impl Store {
                     SyncRecord::Suppress { topic, on, hlc } => {
                         apply_topic(&tx, &mut audit, topic, *on, hlc)?
                     }
+                    SyncRecord::Feed { url, feed, hlc } => {
+                        let value = feed.as_ref().map(merge::canonical);
+                        apply_entry(&tx, FEED, url, value.as_deref(), hlc)?
+                    }
+                    SyncRecord::Fetcher { machine, on, hlc } => {
+                        apply_entry(&tx, FETCHER, machine, Some(&on.to_string()), hlc)?
+                    }
                 };
                 match (changed, record) {
                     (false, _) => applied.unchanged += 1,
                     (true, SyncRecord::Memory { .. }) => applied.memories += 1,
                     (true, SyncRecord::Forget { .. }) => applied.forgets += 1,
                     (true, SyncRecord::Suppress { .. }) => applied.topics += 1,
+                    (true, SyncRecord::Feed { .. } | SyncRecord::Fetcher { .. }) => {
+                        applied.entries += 1;
+                    }
                 }
             }
             if let Some(catch_up) = catch_up {
@@ -1112,7 +1218,9 @@ fn forget_what_left(
         .iter()
         .filter_map(|record| match record {
             SyncRecord::Memory { key, .. } | SyncRecord::Forget { key, .. } => Some(key.as_str()),
-            SyncRecord::Suppress { .. } => None,
+            SyncRecord::Suppress { .. } | SyncRecord::Feed { .. } | SyncRecord::Fetcher { .. } => {
+                None
+            }
         })
         .collect();
     let keys: Vec<String> = {
@@ -1218,12 +1326,18 @@ fn apply_memory(
         let newer = local_stamps
             .get(name)
             .is_none_or(|here| stamp.as_str() > here.as_str());
-        if UNION_FIELDS.contains(&name.as_str()) {
-            if let Some(text) = merge::merge_list(
-                name,
+        let per_machine = name == MACHINE_STATES;
+        if per_machine || UNION_FIELDS.contains(&name.as_str()) {
+            let (here, theirs) = (
                 merged.get(name).map(String::as_str),
                 fields.get(name).map(String::as_str),
-            ) {
+            );
+            let union = if per_machine {
+                merge::merge_per_machine(here, theirs)
+            } else {
+                merge::merge_list(name, here, theirs)
+            };
+            if let Some(text) = union {
                 merged.insert(name.clone(), text);
                 moved = true;
             }
@@ -1366,6 +1480,227 @@ fn apply_topic(
             Ok(true)
         }
         _ => Ok(false),
+    }
+}
+
+// -- the reading list and its fetchers (phase 4) -------------------------------
+
+/// The kinds of entry: a feed by its URL, and a machine's fetching by its
+/// instance id.
+const FEED: &str = "feed";
+const FETCHER: &str = "fetcher";
+
+fn entry_of(conn: &Connection, kind: &str, id: &str) -> Result<Option<(Option<String>, String)>> {
+    Ok(conn
+        .prepare_cached("SELECT value, hlc FROM telepathy_entries WHERE kind = ?1 AND id = ?2")?
+        .query_row([kind, id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
+}
+
+type EntryRow = (String, String, Option<String>, String);
+
+fn entries(conn: &Connection) -> Result<Vec<EntryRow>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT kind, id, value, hlc FROM telepathy_entries ORDER BY kind, id")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn put_entry(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    value: Option<&str>,
+    hlc: &str,
+) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO telepathy_entries (kind, id, value, hlc) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (kind, id) DO UPDATE SET value = excluded.value, hlc = excluded.hlc",
+    )?
+    .execute(params![kind, id, value, hlc])?;
+    Ok(())
+}
+
+/// An entry as a record carries it, or `None` for one this can't read.
+fn entry_record(kind: &str, id: &str, value: Option<String>, hlc: String) -> Option<SyncRecord> {
+    match kind {
+        FEED => Some(SyncRecord::Feed {
+            url: id.to_owned(),
+            feed: match value {
+                None => None,
+                Some(text) => Some(serde_json::from_str(&text).ok()?),
+            },
+            hlc,
+        }),
+        FETCHER => Some(SyncRecord::Fetcher {
+            machine: id.to_owned(),
+            on: value.as_deref() == Some("true"),
+            hlc,
+        }),
+        _ => None,
+    }
+}
+
+/// Take an entry from elsewhere if it changed later than the one here.
+/// Returns whether what it says here changed.
+fn apply_entry(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    value: Option<&str>,
+    hlc: &str,
+) -> Result<bool> {
+    let here = entry_of(conn, kind, id)?;
+    if here.as_ref().is_some_and(|(_, at)| at.as_str() >= hlc) {
+        return Ok(false);
+    }
+    put_entry(conn, kind, id, value, hlc)?;
+    Ok(here.is_none_or(|(was, _)| was.as_deref() != value))
+}
+
+impl Store {
+    /// Feeds changed on this machine's reading list (`changed`, by URL, each
+    /// as the list keeps it) and taken off it (`removed`), recorded as
+    /// changes made now and put in the outbox. One that says what is held
+    /// already changes nothing. Nothing before joining. Returns how many
+    /// changed.
+    pub fn telepathy_note_feeds(
+        &self,
+        changed: &BTreeMap<String, Value>,
+        removed: &[String],
+    ) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if clock(&tx)?.is_none() {
+            return Ok(0);
+        }
+        let held: BTreeMap<String, Option<String>> = entries(&tx)?
+            .into_iter()
+            .filter(|(kind, ..)| kind == FEED)
+            .map(|(_, id, value, _)| (id, value))
+            .collect();
+        let mut changes: Vec<(String, Option<String>)> = Vec::new();
+        for (url, feed) in changed {
+            if !is_feed_url(url) {
+                continue;
+            }
+            let text = merge::canonical(feed);
+            if held
+                .get(url)
+                .is_none_or(|here| here.as_deref() != Some(text.as_str()))
+            {
+                changes.push((url.clone(), Some(text)));
+            }
+        }
+        for url in removed {
+            if held.get(url).is_some_and(Option::is_some) && !changed.contains_key(url) {
+                changes.push((url.clone(), None));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        let hlc = tick(&tx)?.expect("joined");
+        for (url, value) in &changes {
+            put_entry(&tx, FEED, url, value.as_deref(), &hlc)?;
+            dirty(&tx, FEED, url, &hlc)?;
+        }
+        tx.commit()?;
+        Ok(changes.len())
+    }
+
+    /// The reading list as telepathy holds it: every feed not taken off, by
+    /// URL.
+    pub fn telepathy_feeds(&self) -> Result<BTreeMap<String, Value>> {
+        let conn = self.conn();
+        Ok(entries(&conn)?
+            .into_iter()
+            .filter(|(kind, ..)| kind == FEED)
+            .filter_map(|(_, url, value, _)| {
+                Some((url, serde_json::from_str(value.as_deref()?).ok()?))
+            })
+            .collect())
+    }
+
+    /// Say whether this machine fetches the reading list for the group, if
+    /// that isn't what it last said. Nothing before joining. Returns
+    /// whether it said anything.
+    pub fn telepathy_note_fetcher(&self, on: bool) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(me) = clock(&tx)?.map(|c| c.origin) else {
+            return Ok(false);
+        };
+        let value = on.to_string();
+        let held = entry_of(&tx, FETCHER, &me)?;
+        // A machine that never fetched has nothing to say until it does.
+        if held
+            .as_ref()
+            .map_or(!on, |(v, _)| v.as_deref() == Some(value.as_str()))
+        {
+            return Ok(false);
+        }
+        let hlc = tick(&tx)?.expect("joined");
+        put_entry(&tx, FETCHER, &me, Some(&value), &hlc)?;
+        dirty(&tx, FETCHER, &me, &hlc)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Whether each machine that has said so fetches the reading list, by
+    /// instance id.
+    pub fn telepathy_fetchers(&self) -> Result<BTreeMap<String, bool>> {
+        let conn = self.conn();
+        Ok(entries(&conn)?
+            .into_iter()
+            .filter(|(kind, ..)| kind == FETCHER)
+            .map(|(_, id, value, _)| (id, value.as_deref() == Some("true")))
+            .collect())
+    }
+
+    /// `updates` to the project context `key`, and this machine's own entry
+    /// in its state per machine ([`MACHINE_STATES`]), stamped with a fresh
+    /// reading of the clock, read and written in one transaction so an entry
+    /// that arrives meanwhile is kept. `false`, writing nothing, when the
+    /// store hasn't joined telepathy.
+    pub fn telepathy_project_state(
+        &self,
+        key: &str,
+        updates: &Fields,
+        mut entry: Map<String, Value>,
+    ) -> Result<bool> {
+        validate_key(key)?;
+        let namespace = memory_namespace(key)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(me) = clock(&tx)?.map(|c| c.origin) else {
+            return Ok(false);
+        };
+        let at = tick(&tx)?.expect("joined");
+        let existing = load_fields(&tx, key)?;
+        let mut states = merge::per_machine(
+            existing
+                .as_ref()
+                .and_then(|f| f.get(MACHINE_STATES))
+                .map(String::as_str),
+        );
+        entry.insert("at".to_owned(), Value::String(at));
+        states.insert(me, Value::Object(entry));
+        let mut all = updates.clone();
+        all.insert(MACHINE_STATES.to_owned(), merge::per_machine_text(&states));
+        let mut audit = self.recorder();
+        crate::store::merge_audited_into(
+            &tx,
+            &mut audit,
+            key,
+            namespace,
+            existing,
+            &all,
+            &self.origin_id,
+        )?;
+        audit.finish(&tx)?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 
@@ -1723,7 +2058,7 @@ mod tests {
         assert!(key_syncs("mem:knowledge:01A"));
         assert!(key_syncs("mem:skill:gen:rust"));
         assert!(!key_syncs("meta:telepathy:position"));
-        assert!(reads_version(1) && reads_version(2) && !reads_version(3));
+        assert!(reads_version(1) && reads_version(2) && reads_version(3) && !reads_version(4));
     }
 
     #[test]

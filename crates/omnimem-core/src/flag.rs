@@ -95,9 +95,12 @@ pub const SKILL_SCAN_CROSS_PROJECT: Flag =
 pub const CLOUD_TUNNEL: Flag = Flag::new("CLOUD_TUNNEL", true, OffForFalseZeroNoOff);
 pub const CLOUD_BACKUP: Flag = Flag::new("CLOUD_BACKUP", true, OffForFalseZeroNoOff);
 pub const CLOUD_RESTORE: Flag = Flag::new("CLOUD_RESTORE", true, OffForFalseZeroNoOff);
+/// This machine fetches the reading list for its telepathy group. Only read
+/// while the machine has joined a group with telepathy on.
+pub const TELEPATHY_FEEDS: Flag = Flag::new("TELEPATHY_FEEDS", false, OnForTrueOneYesOn);
 
 /// Every flag above.
-pub const ALL: [Flag; 15] = [
+pub const ALL: [Flag; 16] = [
     OAUTH_ENABLED,
     ADMIN_PANEL,
     ADMIN_ALLOW_HTTP,
@@ -113,6 +116,7 @@ pub const ALL: [Flag; 15] = [
     CLOUD_TUNNEL,
     CLOUD_BACKUP,
     CLOUD_RESTORE,
+    TELEPATHY_FEEDS,
 ];
 
 /// The flag called `name`, if it is one.
@@ -148,7 +152,7 @@ mod tests {
     /// stood, not from this module, so they pin the old behaviour.
     #[test]
     fn every_flag_reads_every_value_as_it_did_before() {
-        let table: [(Flag, &str); 15] = [
+        let table: [(Flag, &str); 16] = [
             (OAUTH_ENABLED, "...TTTT........."),
             (ADMIN_PANEL, "TTTTTTT........."),
             (ADMIN_ALLOW_HTTP, "...TTTT........."),
@@ -164,6 +168,7 @@ mod tests {
             (CLOUD_TUNNEL, "TTTTTTTTT.....TT"),
             (CLOUD_BACKUP, "TTTTTTTTT.....TT"),
             (CLOUD_RESTORE, "TTTTTTTTT.....TT"),
+            (TELEPATHY_FEEDS, "...TTTTTT......."),
         ];
         for (flag, row) in table {
             let row: Vec<bool> = row.chars().map(|c| c == 'T').collect();

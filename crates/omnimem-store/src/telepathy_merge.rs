@@ -42,6 +42,12 @@ pub const TRUST_FIELDS: [&str; 3] = ["trust", "trust_prior", "retired_at"];
 /// The fields that are only ever added to, merged as a union.
 pub const UNION_FIELDS: [&str; 2] = ["abandoned_approaches", "contradictions"];
 
+/// A project's state as each machine last wrote it (phase 4): a JSON object
+/// from instance id to that machine's entry, which only that machine writes.
+/// Merged entry by entry, the later clock winning ([`merge_per_machine`]),
+/// so `update_project_state` on two machines keeps both.
+pub const MACHINE_STATES: &str = "machine_states";
+
 /// At most this many sides to a register, and machines to a vector: a group
 /// holds five machines, so anything past this isn't from one.
 const MAX_SIDES: usize = 16;
@@ -432,6 +438,60 @@ pub fn merge_list(name: &str, local: Option<&str>, incoming: Option<&str>) -> Op
     (local != Some(text.as_str())).then_some(text)
 }
 
+/// The per-machine entries a stored [`MACHINE_STATES`] holds: instance id to
+/// entry, each entry an object with its clock in `at`. Anything else in it
+/// (an id that isn't one, an entry without a clock) is left out, so a value
+/// from elsewhere can't put more in than an entry.
+pub fn per_machine(raw: Option<&str>) -> BTreeMap<String, Value> {
+    let Some(Value::Object(map)) = raw.and_then(|r| serde_json::from_str::<Value>(r).ok()) else {
+        return BTreeMap::new();
+    };
+    map.into_iter()
+        .filter(|(id, entry)| {
+            is_node(id)
+                && entry
+                    .get("at")
+                    .and_then(Value::as_str)
+                    .and_then(Hlc::parse)
+                    .is_some()
+        })
+        .take(MAX_VECTOR)
+        .collect()
+}
+
+/// The stored text of a [`MACHINE_STATES`]: keys in order, so every machine
+/// holding the same entries holds the same bytes.
+pub fn per_machine_text(entries: &BTreeMap<String, Value>) -> String {
+    canonical(&Value::Object(
+        entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    ))
+}
+
+/// Two [`MACHINE_STATES`] as one: every machine's entry, the one with the
+/// later clock where both hold one (and the one that sorts last on a tie,
+/// which two copies of one entry never are). `None` to keep `local`.
+pub fn merge_per_machine(local: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    let theirs = per_machine(incoming);
+    if theirs.is_empty() {
+        return None;
+    }
+    let mut union = per_machine(local);
+    for (id, entry) in theirs {
+        let later = union.get(&id).is_none_or(|here| {
+            let clock = |e: &Value| e["at"].as_str().unwrap_or_default().to_owned();
+            (clock(&entry), canonical(&entry)) > (clock(here), canonical(here))
+        });
+        if later {
+            union.insert(id, entry);
+        }
+    }
+    let text = per_machine_text(&union);
+    (local != Some(text.as_str())).then_some(text)
+}
+
 /// Two records of one link (the same pair, seen from the same side) as one:
 /// the link a model confirmed over one it didn't, else the one that sorts
 /// first, and their resolutions merged ([`merge_resolution`]).
@@ -719,5 +779,46 @@ mod tests {
         );
         let again = merge_list("contradictions", Some(&ab), Some(a));
         assert_eq!(again, None, "a link already here adds nothing");
+    }
+
+    /// A project's state per machine merges entry by entry: each machine's
+    /// latest is kept, whichever order they arrive in, and the stored text
+    /// is the same bytes everywhere.
+    #[test]
+    fn states_per_machine_keep_each_machines_latest() {
+        let entry = |state: &str, n: u64, node: &str| json!({"current_state": state, "at": format!("{:013}-0000-{node}", 1_796_000_000_000 + n)});
+        let text = |pairs: &[(&str, Value)]| {
+            per_machine_text(
+                &pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                    .collect(),
+            )
+        };
+        let a1 = text(&[("inst_a", entry("a first", 1, "inst_a"))]);
+        let a2 = text(&[("inst_a", entry("a second", 5, "inst_a"))]);
+        let b1 = text(&[("inst_b", entry("b first", 3, "inst_b"))]);
+        let both = |a: &str, b: &str| {
+            let one = merge_per_machine(Some(a), Some(b)).unwrap_or_else(|| a.to_owned());
+            let other = merge_per_machine(Some(b), Some(a)).unwrap_or_else(|| b.to_owned());
+            assert_eq!(one, other, "the same whichever side merges");
+            one
+        };
+        let ab = both(&a1, &b1);
+        assert_eq!(per_machine(Some(&ab)).len(), 2);
+        // A's later entry replaces its earlier one, and B's stays.
+        let later = both(&ab, &a2);
+        let got = per_machine(Some(&later));
+        assert_eq!(got["inst_a"]["current_state"], "a second");
+        assert_eq!(got["inst_b"]["current_state"], "b first");
+        // An older copy arriving late changes nothing.
+        assert_eq!(merge_per_machine(Some(&later), Some(&a1)), None);
+        assert_eq!(merge_per_machine(Some(&later), Some(&later)), None);
+        // What isn't an entry is left out.
+        let junk = r#"{"inst c": {"at": "1796000000000-0000-inst_c"}, "inst_d": {"current_state": "no clock"}, "inst_e": 5}"#;
+        assert!(per_machine(Some(junk)).is_empty());
+        assert_eq!(merge_per_machine(Some(&later), Some(junk)), None);
+        assert_eq!(merge_per_machine(Some(&later), Some("not json")), None);
+        assert_eq!(merge_per_machine(None, Some(&a1)), Some(a1.clone()));
     }
 }
