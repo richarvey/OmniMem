@@ -12,7 +12,8 @@
 //!
 //! padded plaintext = "OMNIMEM-SNAPSHOT-1\n" || length (8 bytes, big-endian)
 //!                    || gzip(JSON) || zeros to a power of two, 1 KiB at least
-//! JSON             = {"v": 1, "model", "group_id", "seq", "records": [...]}
+//! JSON             = {"v": 2, "model", "group_id", "seq", "records": [...]}
+//!                    (version 1 before phase 3, still read)
 //! ```
 
 use std::io::{Read, Write};
@@ -48,7 +49,7 @@ pub struct Contents {
 /// `group_id`, taken with `model`.
 pub fn plaintext(records: &[SyncRecord], model: &str, group_id: &str, seq: u64) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(&serde_json::json!({
-        "v": 1,
+        "v": omnimem_store::RECORD_VERSION,
         "model": model,
         "group_id": group_id,
         "seq": seq,
@@ -83,7 +84,10 @@ pub fn read(padded: &[u8], label: &str) -> Result<Contents> {
         .read_to_end(&mut json)
         .map_err(|_| bad())?;
     let value: serde_json::Value = serde_json::from_slice(&json).map_err(|_| bad())?;
-    if value["v"].as_u64() != Some(1) {
+    if !value["v"]
+        .as_u64()
+        .is_some_and(omnimem_store::reads_version)
+    {
         return Err(Stopped(format!(
             "the snapshot {label} took is a version this OmniMem doesn't read: update OmniMem to keep in sync"
         ))

@@ -36,7 +36,7 @@
 //! sealed batch = version (1 byte, 1) || batch_id (26 bytes, a ULID in ASCII)
 //!                || nonce (12 bytes) || ChaCha20-Poly1305(sync key, nonce, aad, plaintext)
 //! aad          = "omnimem-telepathy-v1\n" || group_id || "\n" || origin || "\n" || batch_id
-//! plaintext    = {"v": 1, "model": "<EMBEDDING_MODEL>", "records": [...]}, padded
+//! plaintext    = {"v": 2, "model": "<EMBEDDING_MODEL>", "records": [...]}, padded
 //!                with spaces to a power of two, 1 KiB at least
 //! key_id       = hex(SHA-256("omnimem-telepathy-key-id\n" || sync key))[..16]
 //! ```
@@ -59,7 +59,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use omnimem_core::TextEmbedder;
 use omnimem_engine::Engine;
-use omnimem_store::{CatchUp, Pending, Store, SyncRecord, TOMBSTONE_MS};
+use omnimem_store::{
+    CatchUp, Pending, RECORD_VERSION, Store, SyncRecord, TOMBSTONE_MS, reads_version,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
@@ -1332,6 +1334,11 @@ impl Telepath<'_> {
             stopped: None,
             at: now(),
         };
+        // The machines' labels, for the panel to say which machine said
+        // what in a conflict.
+        if !asked.machines.is_empty() {
+            let _ = self.store.telepathy_keep_labels(&labels_of(&asked));
+        }
         let result = self.turn_with(&asked, wait);
         if let Err(problem) = &result {
             status.stopped = Some(why(problem));
@@ -1557,9 +1564,10 @@ fn into_batches(pending: &[Pending], model: &str) -> Vec<(Vec<Pending>, Vec<u8>)
     // Padded with spaces, which JSON reads past, so the relay learns a
     // batch's size to within a power of two.
     let wrap = |records: &[serde_json::Value]| {
-        let mut plain =
-            serde_json::to_vec(&serde_json::json!({"v": 1, "model": model, "records": records}))
-                .expect("JSON values serialise");
+        let mut plain = serde_json::to_vec(
+            &serde_json::json!({"v": RECORD_VERSION, "model": model, "records": records}),
+        )
+        .expect("JSON values serialise");
         plain.resize(padded(plain.len(), MOST_PLAIN), b' ');
         plain
     };
@@ -1595,7 +1603,7 @@ fn into_batches(pending: &[Pending], model: &str) -> Vec<(Vec<Pending>, Vec<u8>)
 fn read_plaintext(plaintext: &[u8], model: &str, label: &str) -> Result<Vec<SyncRecord>> {
     let value: serde_json::Value = serde_json::from_slice(plaintext)
         .map_err(|_| Stopped(format!("a batch from {label} isn't JSON inside")))?;
-    if value["v"].as_u64() != Some(1) {
+    if !value["v"].as_u64().is_some_and(reads_version) {
         return Err(Stopped(format!(
             "a batch from {label} is a version this OmniMem doesn't read: update OmniMem to keep in sync"
         ))

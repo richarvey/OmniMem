@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use omnimem_store::{AuditLevel, AuditQuery, Fields, Store, TOPICS_KEY, field_syncs};
+use omnimem_store::{AuditLevel, AuditQuery, Fields, Store, TOPICS_KEY, field_travels};
 
 use super::*;
 
@@ -386,8 +386,36 @@ fn fields(pairs: &[(&str, &str)]) -> Fields {
 
 type Synced = (BTreeMap<String, Fields>, Vec<String>);
 
-/// What travels, as a store holds it: every synced field of every memory
-/// that travels, and the suppressed topics.
+/// Where two machines' synced data differ, field by field, for a failure
+/// to say.
+fn differences(a: &Synced, b: &Synced) -> String {
+    let mut out = Vec::new();
+    let keys: std::collections::BTreeSet<&String> = a.0.keys().chain(b.0.keys()).collect();
+    for key in keys {
+        match (a.0.get(key), b.0.get(key)) {
+            (Some(x), Some(y)) => {
+                let names: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+                for name in names {
+                    if x.get(name) != y.get(name) {
+                        out.push(format!(
+                            "{key} {name}: {:?} / {:?}",
+                            x.get(name),
+                            y.get(name)
+                        ));
+                    }
+                }
+            }
+            (x, y) => out.push(format!("{key}: {} / {}", x.is_some(), y.is_some())),
+        }
+    }
+    if a.1 != b.1 {
+        out.push(format!("topics {:?} / {:?}", a.1, b.1));
+    }
+    out.join("\n")
+}
+
+/// What travels, as a store holds it: every field that travels of every
+/// memory (trust, links and skills included), and the suppressed topics.
 fn synced(store: &Store) -> Synced {
     let mut memories = BTreeMap::new();
     for prefix in [
@@ -395,12 +423,13 @@ fn synced(store: &Store) -> Synced {
         "mem:knowledge:",
         "mem:preference:",
         "mem:project:",
+        "mem:skill:",
     ] {
         for key in store.scan_prefix(prefix).unwrap() {
             let all = store.get(&key).unwrap().unwrap();
             memories.insert(
                 key,
-                all.into_iter().filter(|(n, _)| field_syncs(n)).collect(),
+                all.into_iter().filter(|(n, _)| field_travels(n)).collect(),
             );
         }
     }
@@ -503,8 +532,8 @@ fn joining_seeds_what_is_already_here_and_leaving_keeps_it() {
     store.set_add(TOPICS_KEY, &["redis".to_owned()]).unwrap();
     assert_eq!(
         store.telepathy_join("inst_a").unwrap(),
-        2,
-        "skills wait for phase 3"
+        3,
+        "skills travel from phase 3"
     );
     let pending = store.telepathy_pending(100).unwrap();
     let kinds: Vec<_> = pending
@@ -641,8 +670,9 @@ fn a_batch_from_another_model_stops_the_pull_there() {
 #[test]
 fn a_newer_format_or_an_unknown_record_stops_the_pull_too() {
     for plaintext in [
-        serde_json::json!({"v": 2, "model": MODEL, "records": []}),
+        serde_json::json!({"v": 3, "model": MODEL, "records": []}),
         serde_json::json!({"v": 1, "model": MODEL, "records": [{"kind": "trust", "key": "mem:episodic:01A"}]}),
+        serde_json::json!({"v": 2, "model": MODEL, "records": [{"kind": "memory", "key": "mem:episodic:01A", "stamps": {}, "fields": {}, "registers": {"links": []}}]}),
     ] {
         let cloud = Cloud::default();
         let b = machine("inst_b");
@@ -858,7 +888,10 @@ fn change(
 ) -> bool {
     let topics = ["redis", "mongodb", "kafka"];
     let keys = store.scan_prefix("mem:episodic:").unwrap();
-    match dice.below(10) {
+    // A person's changes, as the panel makes them, so trust and skills
+    // travel as a person's.
+    let _person = omnimem_store::enter(omnimem_store::Actor::Panel, "");
+    match dice.below(15) {
         0..=2 => {
             *made += 1;
             let key = format!("mem:episodic:01CONV{seed}X{made:04}");
@@ -905,9 +938,114 @@ fn change(
                 store.set_remove(TOPICS_KEY, &[topic]).unwrap();
             }
         }
+        // Phase 3: trust, links, resolutions, dead ends and skills.
+        10 if !keys.is_empty() => {
+            let key = &keys[dice.below(keys.len())];
+            let trust = ["accepted", "rejected", "candidate", "disputed"][dice.below(4)];
+            store.set_fields(key, &fields(&[("trust", trust)])).unwrap();
+        }
+        11 if keys.len() > 1 => {
+            let (a, b) = (dice.below(keys.len()), dice.below(keys.len()));
+            // As `link_contradiction`, which skips a pair already linked.
+            let linked = store
+                .get(&keys[a])
+                .unwrap()
+                .and_then(|row| row.get("contradictions").cloned())
+                .is_some_and(|links| links.contains(&format!("\"{}\"", keys[b])));
+            if a != b && !linked {
+                let explanation = format!("linkword{step}x{seed}");
+                words.push(explanation.clone());
+                add_to_list(
+                    store,
+                    &keys[a],
+                    "contradictions",
+                    serde_json::json!({"key": keys[b], "explanation": explanation, "detected_at": format!("{step}.0")}),
+                );
+            }
+        }
+        12 if !keys.is_empty() => {
+            let key = &keys[dice.below(keys.len())];
+            let row = store.get(key).unwrap().unwrap_or_default();
+            let mut links: Vec<serde_json::Value> = row
+                .get("contradictions")
+                .and_then(|l| serde_json::from_str(l).ok())
+                .unwrap_or_default();
+            if !links.is_empty() {
+                let at = dice.below(links.len());
+                let outcome =
+                    ["both_valid", "false_positive", "reopened", "supersedes"][dice.below(4)];
+                let mut resolution = serde_json::json!({
+                    "outcome": outcome,
+                    "resolved_at": format!("{step}.{}", dice.below(1000)),
+                    "resolved_by": "panel",
+                    "machine": store.telepathy_origin().unwrap(),
+                });
+                // As `put_resolution` does: what it replaces goes in history.
+                if let Some(mut prior) = links[at].as_object_mut().unwrap().remove("resolution") {
+                    let history = prior
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("history")
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    let mut history = history.as_array().cloned().unwrap_or_default();
+                    history.push(prior);
+                    resolution["history"] = serde_json::Value::Array(history);
+                }
+                links[at]["resolution"] = resolution;
+                store
+                    .set_fields(
+                        key,
+                        &fields(&[(
+                            "contradictions",
+                            &omnimem_core::pyjson::py_json(&serde_json::Value::Array(links)),
+                        )]),
+                    )
+                    .unwrap();
+            }
+        }
+        13 if !keys.is_empty() => {
+            let name = format!("deadword{step}x{seed}");
+            words.push(name.clone());
+            add_to_list(
+                store,
+                &keys[dice.below(keys.len())],
+                "abandoned_approaches",
+                serde_json::json!({"name": name, "type": "library", "reason": "slow"}),
+            );
+        }
+        14 => {
+            let body = format!("skillbody{step}x{seed}");
+            words.push(body.clone());
+            store
+                .set_fields(
+                    &format!("mem:skill:gen:skill{}", dice.below(2)),
+                    &fields(&[("body", &body), ("generated", "true"), ("domain", "rust")]),
+                )
+                .unwrap();
+        }
         _ => return false,
     }
     true
+}
+
+/// Add `item` to the list in field `name`, as the engine adds a link or a
+/// dead end.
+fn add_to_list(store: &Store, key: &str, name: &str, item: serde_json::Value) {
+    let row = store.get(key).unwrap().unwrap_or_default();
+    let mut items: Vec<serde_json::Value> = row
+        .get(name)
+        .and_then(|l| serde_json::from_str(l).ok())
+        .unwrap_or_default();
+    items.push(item);
+    store
+        .set_fields(
+            key,
+            &fields(&[(
+                name,
+                &omnimem_core::pyjson::py_json(&serde_json::Value::Array(items)),
+            )]),
+        )
+        .unwrap();
 }
 
 fn converge(seed: u64) {
@@ -934,7 +1072,12 @@ fn converge(seed: u64) {
     let expected = synced(&stores[0]);
     assert!(!expected.0.is_empty(), "seed {seed} made nothing");
     for (i, store) in stores.iter().enumerate().skip(1) {
-        assert_eq!(synced(store), expected, "seed {seed}, machine {i}");
+        let got = synced(store);
+        assert!(
+            got == expected,
+            "seed {seed}, machine {i}:\n{}",
+            differences(&expected, &got)
+        );
     }
     for store in &stores {
         assert!(store.telepathy_pending(10).unwrap().is_empty());
@@ -1200,7 +1343,12 @@ fn converge_across_compaction(seed: u64) {
     let expected = synced(&stores[0]);
     assert!(!expected.0.is_empty(), "seed {seed} made nothing");
     for (i, store) in stores.iter().enumerate().skip(1) {
-        assert_eq!(synced(store), expected, "seed {seed}, machine {i}");
+        let got = synced(store);
+        assert!(
+            got == expected,
+            "seed {seed}, machine {i}:\n{}",
+            differences(&expected, &got)
+        );
         assert!(store.telepathy_pending(10).unwrap().is_empty());
     }
     // A new machine starts from the snapshot, then the log.
@@ -1573,4 +1721,614 @@ fn a_key_from_a_pairing_joins_as_the_recovery_code_would() {
     );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
+}
+
+// -- phase 3: fields and conflicts --------------------------------------------
+
+use omnimem_engine::trust::TrustAction;
+use omnimem_store::{Actor, enter, trust_of};
+
+/// An embedder for tests: every text the same unit vector.
+struct Flat;
+
+impl TextEmbedder for Flat {
+    fn dimension(&self) -> usize {
+        omnimem_core::VECTOR_DIM
+    }
+
+    fn embed_texts(
+        &self,
+        texts: &[&str],
+    ) -> std::result::Result<Vec<Vec<f32>>, omnimem_core::EmbeddingError> {
+        Ok(texts
+            .iter()
+            .map(|_| {
+                let mut v = vec![0.0; omnimem_core::VECTOR_DIM];
+                v[0] = 1.0;
+                v
+            })
+            .collect())
+    }
+}
+
+/// An engine on a store that has joined as `id`.
+fn engine_machine(id: &str) -> Engine {
+    Engine::new(
+        Arc::new(machine(id)),
+        Arc::new(Flat),
+        omnimem_engine::EngineConfig::default(),
+    )
+}
+
+/// Three machines with engines, and their relays.
+fn three() -> (Cloud, [Engine; 3], [FakeRelay; 3]) {
+    let cloud = Cloud::default();
+    let engines = [
+        engine_machine("inst_a"),
+        engine_machine("inst_b"),
+        engine_machine("inst_c"),
+    ];
+    let relays = [
+        cloud.relay("inst_a"),
+        cloud.relay("inst_b"),
+        cloud.relay("inst_c"),
+    ];
+    (cloud, engines, relays)
+}
+
+fn settle_engines(engines: &[Engine], relays: &[FakeRelay]) {
+    let stores: Vec<&Store> = engines.iter().map(|e| e.store().as_ref()).collect();
+    let relays: Vec<&FakeRelay> = relays.iter().collect();
+    settle(&stores, &relays);
+}
+
+fn trust_here(engine: &Engine, key: &str) -> String {
+    trust_of(&engine.store().get(key).unwrap().unwrap()).to_owned()
+}
+
+fn conflicts_of(engine: &Engine, kind: &str) -> Vec<serde_json::Value> {
+    engine
+        .telepathy_conflicts()
+        .unwrap()
+        .into_iter()
+        .filter(|c| c["kind"] == kind)
+        .collect()
+}
+
+/// The side of a listed conflict whose `field` says `value`.
+fn side_saying(conflict: &serde_json::Value, field: &str, value: &str) -> usize {
+    conflict["sides"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s[field] == value)
+        .and_then(|s| s["index"].as_u64())
+        .unwrap() as usize
+}
+
+/// A person on A confirms, then a person on B, having seen that, rejects:
+/// each applies everywhere with no question. Then A and B change it without
+/// seeing each other: every machine puts it back in dispute and asks, each
+/// side named by its machine, and a person's answer on a third settles it
+/// everywhere.
+#[test]
+fn a_trust_change_made_after_seeing_the_last_applies_and_two_made_apart_ask_a_person() {
+    let (_cloud, engines, relays) = three();
+    let key = "mem:knowledge:01FACT";
+    engines[0]
+        .store()
+        .set_fields(
+            key,
+            &fields(&[
+                ("content", "the port is 8080"),
+                ("enriched_from", "mem:episodic:01SRC"),
+            ]),
+        )
+        .unwrap();
+    settle_engines(&engines, &relays);
+    let person = enter(Actor::Panel, "");
+    engines[0]
+        .set_trust(key, TrustAction::Confirm, None)
+        .unwrap();
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, key), "accepted");
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+    engines[1]
+        .set_trust(key, TrustAction::Reject, None)
+        .unwrap();
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(
+            trust_here(engine, key),
+            "rejected",
+            "a later change applies"
+        );
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+
+    // Apart: A restores it, and B, not having seen that, marks it
+    // superseded (as a person's resolution would).
+    engines[0]
+        .set_trust(key, TrustAction::Restore, None)
+        .unwrap();
+    engines[1]
+        .store()
+        .set_fields(key, &fields(&[("trust", "superseded")]))
+        .unwrap();
+    settle_engines(&engines, &relays);
+    let mut sides_seen = Vec::new();
+    for engine in &engines {
+        assert_eq!(trust_here(engine, key), "disputed");
+        let conflicts = conflicts_of(engine, "trust");
+        assert_eq!(conflicts.len(), 1, "exactly one question on every machine");
+        let labels: std::collections::BTreeSet<String> = conflicts[0]["sides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["label"].as_str().unwrap().to_owned())
+            .collect();
+        sides_seen.push(labels);
+    }
+    let named = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+    assert_eq!(sides_seen[2], named(&["inst_a-laptop", "inst_b-laptop"]));
+    assert_eq!(sides_seen[0], named(&["this machine", "inst_b-laptop"]));
+
+    let conflict = &conflicts_of(&engines[2], "trust")[0];
+    let side = side_saying(conflict, "trust", "superseded");
+    engines[2]
+        .settle_conflict("trust", key, None, side, Some("B was right"), "panel")
+        .unwrap();
+    drop(person);
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, key), "superseded");
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+    // The settling is audited where it was made, as the person's.
+    let rows = engines[2]
+        .store()
+        .audit_entries(&AuditQuery {
+            key: Some(key.into()),
+            actor: Some("panel".into()),
+            ..AuditQuery::default()
+        })
+        .unwrap();
+    assert!(
+        rows.iter().any(|r| r.to["trust_action"] == "settle"),
+        "{rows:?}"
+    );
+}
+
+/// An incoming change never raises trust where this machine's person hasn't:
+/// not an extraction another machine accepted on its own setting
+/// (`TRUST_ENRICHMENT=accepted`), nor an agent's change out of `rejected`.
+/// A person's confirm on another machine does. Lowering always travels.
+#[test]
+fn trust_is_never_raised_from_another_machine_except_by_a_persons_confirm() {
+    let (_cloud, engines, relays) = three();
+    let (a, b) = (&engines[0], &engines[1]);
+    let fact = "mem:knowledge:01ACCEPTEDHERE";
+    {
+        let _worker = enter(Actor::Enrichment, "");
+        a.store()
+            .set_fields(
+                fact,
+                &fields(&[
+                    ("content", "the build uses cargo"),
+                    ("enriched_from", "mem:episodic:01SRC"),
+                    ("trust", "accepted"),
+                ]),
+            )
+            .unwrap();
+    }
+    let other = "mem:knowledge:01OTHER";
+    a.store()
+        .set_fields(
+            other,
+            &fields(&[
+                ("content", "deploys go out on Fridays"),
+                ("enriched_from", "mem:episodic:01SRC"),
+            ]),
+        )
+        .unwrap();
+    settle_engines(&engines, &relays);
+    assert_eq!(trust_here(a, fact), "accepted");
+    assert_eq!(trust_here(b, fact), "candidate", "its setting, not B's");
+
+    {
+        let _person = enter(Actor::Panel, "");
+        a.set_trust(other, TrustAction::Reject, None).unwrap();
+    }
+    settle_engines(&engines, &relays);
+    assert_eq!(trust_here(b, other), "rejected", "lowering travels");
+    {
+        let _agent = enter(Actor::Mcp, "agent");
+        a.store()
+            .set_fields(other, &fields(&[("trust", "accepted")]))
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    assert_eq!(trust_here(b, other), "rejected", "an agent can't raise it");
+    // A person on A takes it back to rejected and restores it: a person's
+    // raise, which every machine takes.
+    {
+        let _person = enter(Actor::Panel, "");
+        a.set_trust(other, TrustAction::Reject, None).unwrap();
+        a.set_trust(other, TrustAction::Restore, None).unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, other), "accepted", "a person's restore");
+    }
+    // And a person's confirm of a candidate.
+    let third = "mem:knowledge:01CANDIDATE";
+    a.store()
+        .set_fields(
+            third,
+            &fields(&[
+                ("content", "tests run in CI"),
+                ("enriched_from", "mem:episodic:01SRC"),
+            ]),
+        )
+        .unwrap();
+    settle_engines(&engines, &relays);
+    assert_eq!(trust_here(b, third), "candidate");
+    {
+        let _person = enter(Actor::Panel, "");
+        a.set_trust(third, TrustAction::Confirm, None).unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, third), "accepted", "a person's confirm");
+    }
+}
+
+/// Links are only added to, so however machines add them and reach the
+/// relay, every machine ends with every link, spelt the same.
+#[test]
+fn links_stay_a_union_however_their_changes_interleave() {
+    for seed in 1..25u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let cloud = Cloud::default();
+        let ids = ["inst_a", "inst_b", "inst_c"];
+        let stores: Vec<Store> = ids.iter().map(|id| machine(id)).collect();
+        let relays: Vec<FakeRelay> = ids.iter().map(|id| cloud.relay(id)).collect();
+        let keys: Vec<String> = (0..4).map(|n| format!("mem:episodic:01LINK{n}")).collect();
+        for key in &keys {
+            stores[0]
+                .set_fields(key, &fields(&[("content", key)]))
+                .unwrap();
+        }
+        let store_refs: Vec<&Store> = stores.iter().collect();
+        let relay_refs: Vec<&FakeRelay> = relays.iter().collect();
+        settle(&store_refs, &relay_refs);
+        let mut made = std::collections::BTreeSet::new();
+        for step in 0..60 {
+            let who = dice.below(3);
+            if dice.below(3) == 0 {
+                sync(&stores[who], &relays[who]);
+                continue;
+            }
+            let (from, to) = (&keys[dice.below(4)], &keys[dice.below(4)]);
+            let linked = stores[who]
+                .get(from)
+                .unwrap()
+                .unwrap()
+                .get("contradictions")
+                .is_some_and(|l| l.contains(&format!("\"{to}\"")));
+            if from == to || linked {
+                continue;
+            }
+            add_to_list(
+                &stores[who],
+                from,
+                "contradictions",
+                serde_json::json!({"key": to, "explanation": format!("step {step} on {who}"), "detected_at": format!("{step}.0")}),
+            );
+            made.insert((from.clone(), to.clone()));
+        }
+        settle(&store_refs, &relay_refs);
+        let expected = synced(&stores[0]);
+        for store in &stores[1..] {
+            let got = synced(store);
+            assert!(
+                got == expected,
+                "seed {seed}:\n{}",
+                differences(&expected, &got)
+            );
+        }
+        for (from, to) in &made {
+            let links = &expected.0[from]["contradictions"];
+            assert!(
+                links.contains(&format!("\"{to}\"")),
+                "seed {seed}: {from} lost its link to {to}"
+            );
+        }
+    }
+}
+
+/// Two links between memories `a` and `b`, as a model confirms a pair.
+fn link_pair(store: &Store, a: &str, b: &str) {
+    for (from, to) in [(a, b), (b, a)] {
+        add_to_list(
+            store,
+            from,
+            "contradictions",
+            serde_json::json!({"key": to, "explanation": "they disagree", "detected_at": "1.0", "verified": true}),
+        );
+    }
+}
+
+/// Two machines resolve one pair without seeing each other: the pair stays
+/// settled, and every machine holds exactly one question showing both, each
+/// named by its machine. A person's answer on a third settles it
+/// everywhere, taking back what the side not chosen did. A resolution made
+/// after seeing the last then applies with no question.
+#[test]
+fn resolutions_made_apart_become_one_question_everywhere_and_the_answer_converges() {
+    let (_cloud, engines, relays) = three();
+    let (x, y) = ("mem:episodic:01PORTA", "mem:episodic:01PORTB");
+    engines[0]
+        .store()
+        .set_fields(x, &fields(&[("content", "the api listens on 8080")]))
+        .unwrap();
+    engines[0]
+        .store()
+        .set_fields(y, &fields(&[("content", "the api listens on 9090")]))
+        .unwrap();
+    link_pair(engines[0].store(), x, y);
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(engine.open_contradictions().unwrap().len(), 1);
+    }
+    let _person = enter(Actor::Panel, "");
+    let resolve = |engine: &Engine, outcome: &str, winner: Option<&str>| {
+        let request = omnimem_engine::ResolveRequest::new(
+            x,
+            y,
+            outcome,
+            winner,
+            None,
+            omnimem_engine::Retire::No,
+        )
+        .unwrap();
+        engine.resolve_contradiction(&request, "panel").unwrap();
+    };
+    resolve(&engines[0], "supersedes", Some(x));
+    resolve(&engines[1], "both_valid", None);
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert!(
+            engine.open_contradictions().unwrap().is_empty(),
+            "still settled"
+        );
+        let pending = engine.pending_resolutions().unwrap();
+        assert_eq!(pending.len(), 1, "exactly one question");
+        assert_eq!(pending[0]["conflict"], true);
+        let outcomes: std::collections::BTreeSet<&str> = pending[0]["sides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["outcome"].as_str().unwrap())
+            .collect();
+        assert_eq!(outcomes, ["both_valid", "supersedes"].into());
+    }
+    let stores: Vec<&Store> = engines.iter().map(|e| e.store().as_ref()).collect();
+    assert!(synced(stores[0]) == synced(stores[1]) && synced(stores[1]) == synced(stores[2]));
+
+    let question = &engines[2].pending_resolutions().unwrap()[0];
+    let side = side_saying(question, "outcome", "both_valid");
+    let first = question["key_a"].as_str().unwrap();
+    let second = question["key_b"].as_str().unwrap();
+    engines[2]
+        .settle_conflict("resolution", first, Some(second), side, None, "panel")
+        .unwrap();
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert!(engine.pending_resolutions().unwrap().is_empty());
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+        let row = engine.store().get(y).unwrap().unwrap();
+        assert!(
+            row.get("valid_to").is_none_or(String::is_empty),
+            "B's end taken back"
+        );
+        assert_eq!(trust_of(&row), "accepted");
+    }
+    let expected = synced(stores[0]);
+    for store in &stores[1..] {
+        let got = synced(store);
+        assert!(got == expected, "{}", differences(&expected, &got));
+    }
+
+    // Seen, then changed: it applies, with no question.
+    resolve(&engines[1], "false_positive", None);
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert!(engine.pending_resolutions().unwrap().is_empty());
+        let links = engine.store().get(x).unwrap().unwrap()["contradictions"].clone();
+        assert!(links.contains("false_positive"), "{links}");
+    }
+}
+
+fn skill_fields(body: &str) -> Fields {
+    fields(&[
+        ("name", "rust-ric"),
+        ("description", "how we write rust"),
+        ("domain", "rust"),
+        ("user", "ric"),
+        ("generated", "true"),
+        ("body", body),
+    ])
+}
+
+fn body_here(engine: &Engine, key: &str) -> Option<String> {
+    engine
+        .store()
+        .get(key)
+        .unwrap()
+        .and_then(|row| row.get("body").cloned())
+}
+
+/// The accepted body travels. Two accepted apart ask a person, showing both;
+/// one nobody accepted (an agent's write under `HUMAN_APPROVAL=agent`)
+/// writes nothing elsewhere until a person there accepts it, and a compile
+/// there writes nothing either.
+#[test]
+fn an_accepted_skill_travels_and_nothing_is_written_without_a_person() {
+    let (_cloud, engines, relays) = three();
+    let key = "mem:skill:gen:rust-ric";
+    {
+        let _person = enter(Actor::Panel, "");
+        engines[0]
+            .store()
+            .set_fields(key, &skill_fields("body one"))
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(body_here(engine, key).as_deref(), Some("body one"));
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+
+    {
+        let _person = enter(Actor::Panel, "");
+        engines[0]
+            .store()
+            .set_fields(key, &skill_fields("body two"))
+            .unwrap();
+        engines[1]
+            .store()
+            .set_fields(key, &skill_fields("body three"))
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    let held = body_here(&engines[0], key);
+    for engine in &engines {
+        assert_eq!(body_here(engine, key), held, "one body stands meanwhile");
+        let conflicts = conflicts_of(engine, "skill");
+        assert_eq!(conflicts.len(), 1);
+        let bodies: std::collections::BTreeSet<&str> = conflicts[0]["sides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["body"].as_str().unwrap())
+            .collect();
+        assert_eq!(bodies, ["body three", "body two"].into());
+    }
+    let conflict = &conflicts_of(&engines[1], "skill")[0];
+    let side = side_saying(conflict, "body", "body two");
+    {
+        let _person = enter(Actor::Panel, "");
+        engines[1]
+            .settle_conflict("skill", key, None, side, None, "panel")
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(body_here(engine, key).as_deref(), Some("body two"));
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+
+    // An agent writes one with nobody asked: it stays on A until a person
+    // elsewhere accepts it.
+    {
+        let _agent = enter(Actor::Mcp, "agent");
+        engines[0]
+            .store()
+            .set_fields(key, &skill_fields("body four"))
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    assert_eq!(body_here(&engines[0], key).as_deref(), Some("body four"));
+    assert_eq!(body_here(&engines[1], key).as_deref(), Some("body two"));
+    let waiting = conflicts_of(&engines[1], "skill");
+    assert_eq!(waiting.len(), 1, "it waits for B's person");
+    let compiled = engines[1]
+        .compile_skill("rust", "write", 2, true, None, None)
+        .unwrap();
+    assert_ne!(compiled["status"], "written", "{compiled}");
+    assert_eq!(body_here(&engines[1], key).as_deref(), Some("body two"));
+    let side = side_saying(&waiting[0], "body", "body four");
+    {
+        let _person = enter(Actor::Panel, "");
+        engines[1]
+            .settle_conflict("skill", key, None, side, None, "panel")
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(body_here(engine, key).as_deref(), Some("body four"));
+        assert!(engine.telepathy_conflicts().unwrap().is_empty());
+    }
+}
+
+/// Two machines log a dead end against one memory at once: both are kept,
+/// on both, in one order.
+#[test]
+fn dead_ends_logged_on_two_machines_at_once_are_both_kept() {
+    let (_cloud, engines, relays) = three();
+    let key = "mem:episodic:01DEADENDS";
+    engines[0]
+        .store()
+        .set_fields(key, &fields(&[("content", "picking a queue")]))
+        .unwrap();
+    settle_engines(&engines, &relays);
+    engines[0]
+        .log_abandoned(key, "rabbitmq", "library", "too heavy for one box")
+        .unwrap();
+    engines[1]
+        .log_abandoned(key, "kafka", "library", "needs a cluster")
+        .unwrap();
+    settle_engines(&engines, &relays);
+    let names = |engine: &Engine| -> std::collections::BTreeSet<String> {
+        let row = engine.store().get(key).unwrap().unwrap();
+        serde_json::from_str::<Vec<serde_json::Value>>(&row["abandoned_approaches"])
+            .unwrap()
+            .iter()
+            .map(|x| x["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for engine in &engines {
+        assert_eq!(
+            names(engine),
+            ["kafka".to_owned(), "rabbitmq".to_owned()].into()
+        );
+    }
+    let texts: std::collections::BTreeSet<String> = engines
+        .iter()
+        .map(|e| e.store().get(key).unwrap().unwrap()["abandoned_approaches"].clone())
+        .collect();
+    assert_eq!(texts.len(), 1, "one order everywhere");
+}
+
+/// A phase 1 or 2 machine's batch (version 1, no registers) still applies.
+#[test]
+fn a_batch_from_a_phase_2_machine_still_applies() {
+    let cloud = Cloud::default();
+    let b = machine("inst_b");
+    let plaintext = serde_json::json!({"v": 1, "model": MODEL, "records": [{
+        "kind": "memory", "key": "mem:episodic:01OLD",
+        "stamps": {"content": "1796000000000-0000-inst_a"},
+        "fields": {"content": "from an older machine"},
+    }]});
+    let (_, sealed) = seal(
+        &backup_key(),
+        GROUP,
+        "inst_a",
+        &serde_json::to_vec(&plaintext).unwrap(),
+    )
+    .unwrap();
+    cloud
+        .relay("inst_a")
+        .push(&backup_key().id(), &sealed)
+        .unwrap();
+    me(&b, &cloud.relay("inst_b"))
+        .pull(GROUP, 0, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(
+        b.get("mem:episodic:01OLD").unwrap().unwrap()["content"],
+        "from an older machine"
+    );
 }
