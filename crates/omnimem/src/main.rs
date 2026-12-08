@@ -77,6 +77,27 @@ enum CloudAction {
     },
 }
 
+/// What `omnimem telepathy` does.
+#[derive(Subcommand, Debug)]
+enum TelepathyAction {
+    /// Join: keep this machine in step with your others in its OmniMem
+    /// Cloud group. Needs the instance enrolled, and the backup key, which
+    /// the sync key comes from: with --code-stdin it is taken from your
+    /// recovery code, as on your other machines. Every memory here is
+    /// queued to go to them.
+    Join {
+        /// Read the recovery code from standard input, so it stays out of
+        /// the shell's history and the process list.
+        #[arg(long)]
+        code_stdin: bool,
+    },
+    /// Whether this machine has joined, its group, whether telepathy is on
+    /// there, the machines, how far it has got and what is waiting to go.
+    Status,
+    /// Stop syncing. Every memory here stays as it is.
+    Leave,
+}
+
 #[derive(Subcommand)]
 enum BackupAction {
     /// Make this instance's backup key and print its recovery code, which is
@@ -289,6 +310,13 @@ enum Command {
         #[command(subcommand)]
         action: CloudAction,
     },
+    /// Telepathy: keep this machine's memories in step with your other
+    /// OmniMems through OmniMem Cloud, sealed here so the relay can't read
+    /// them. Off until you join. See docs/telepathy.md.
+    Telepathy {
+        #[command(subcommand)]
+        action: TelepathyAction,
+    },
     /// Print a link that signs a browser in to the settings panel at /admin.
     /// It works once, within five minutes, so a server with no admin
     /// password can still be configured: in Docker, run it with
@@ -449,6 +477,7 @@ fn main() -> Result<()> {
                 | Command::Search { .. }
                 | Command::Embed { .. }
                 | Command::Cloud { .. }
+                | Command::Telepathy { .. }
                 | Command::AdminLink
                 | Command::Hook { .. }
                 | Command::InstallHooks { .. }
@@ -629,6 +658,10 @@ fn main() -> Result<()> {
                 db.must_exist(Some("start OmniMem once first"))?;
             }
             cloud(&db.path, action, &settings)
+        }
+        Command::Telepathy { action } => {
+            db.must_exist(Some("start OmniMem once first"))?;
+            telepathy(&db.path, action)
         }
         Command::InstallHooks { .. } | Command::Healthcheck => unreachable!("handled above"),
         Command::Rss { dry_run } => {
@@ -951,6 +984,106 @@ fn cloud(db: &Path, action: CloudAction, settings: &SettingsFile) -> Result<()> 
             }
         }
         CloudAction::Backup { action } => cloud_backup(&data, action, settings)?,
+    }
+    Ok(())
+}
+
+fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
+    use omnimem_app::cloud_telepathy as telepathy;
+    let data = data_dir(db);
+    not_as_root_over(&data)?;
+    let store =
+        omnimem_store::Store::open_lazy(db).with_context(|| format!("opening {}", db.display()))?;
+    match action {
+        TelepathyAction::Join { code_stdin } => {
+            if let Some(already) = telepathy::joined(&data)? {
+                bail!(
+                    "this machine joined telepathy on {}: `omnimem telepathy status` says how it stands",
+                    utc(already.joined_at)
+                );
+            }
+            let code = recovery_code(None, code_stdin)?;
+            let had_key = omnimem_app::cloud_backup::key(&data)?.is_some();
+            let (joined, seeded) = telepathy::join(&data, &store, code.as_deref())?;
+            println!("Joined telepathy as {}.", joined.instance_id);
+            if !had_key && code.is_none() {
+                print_code(&omnimem_app::cloud_backup::key(&data)?.expect("join made one"));
+                println!();
+                println!("Join your other machines with this same code:");
+                println!("  omnimem telepathy join --code-stdin");
+            }
+            println!("{seeded} memories and suppressed topics are queued for your other machines.");
+            println!(
+                "A running OmniMem starts within a minute, once telepathy is switched on for this machine's group in the OmniMem Cloud dashboard."
+            );
+        }
+        TelepathyAction::Status => {
+            let Some(joined) = telepathy::joined(&data)? else {
+                println!("Not joined. Nothing is recorded or sent for telepathy.");
+                return Ok(());
+            };
+            println!(
+                "Joined as {} on {}, with key {}.",
+                joined.instance_id,
+                utc(joined.joined_at),
+                joined.key_id
+            );
+            if let Some(state) = store.telepathy_state()? {
+                println!(
+                    "Waiting to go: {}. Batches applied from other machines: {}.",
+                    state.outbox, state.applied
+                );
+            }
+            let position = telepathy::position(&store);
+            let known = telepathy::status(&store);
+            if let Some(status) = &known {
+                match (&status.group_id, status.on) {
+                    (Some(group), true) => println!("Group {group}: telepathy is on."),
+                    (Some(group), false) => println!(
+                        "Group {group}: telepathy is off there. Switch it on in the OmniMem Cloud dashboard."
+                    ),
+                    (None, _) => println!(
+                        "This machine is in no group yet. Put it in one in the OmniMem Cloud dashboard."
+                    ),
+                }
+                println!(
+                    "The group's log reaches {}; this machine has read to {}. Last heard {}.",
+                    status.head,
+                    position.after,
+                    utc(status.at)
+                );
+                for machine in &status.machines {
+                    let when = |t: Option<u64>| t.map_or_else(|| "never".to_owned(), utc);
+                    println!(
+                        "  {}{}: last sent {}, last read {}",
+                        machine.label.as_deref().unwrap_or(&machine.instance_id),
+                        if machine.instance_id == joined.instance_id {
+                            " (this one)"
+                        } else {
+                            ""
+                        },
+                        when(machine.pushed_at),
+                        when(machine.pulled_at)
+                    );
+                }
+                if let Some(why) = &status.stopped {
+                    println!("Stopped: {why}.");
+                }
+            } else {
+                println!(
+                    "OmniMem hasn't heard from OmniMem Cloud about telepathy yet: is it running?"
+                );
+            }
+        }
+        TelepathyAction::Leave => {
+            if telepathy::leave(&data, &store)? {
+                println!(
+                    "Left telepathy. Nothing more is recorded or sent, and every memory here stays."
+                );
+            } else {
+                println!("This machine hadn't joined telepathy.");
+            }
+        }
     }
     Ok(())
 }
