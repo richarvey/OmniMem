@@ -459,8 +459,14 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
 - **Never plaintext**: every byte the fake relay stores is searched for each memory's content, key, tags and project name, and none is found.
 - **Tampering**: a batch with a flipped bit, a batch replayed under another machine's id, and a batch moved to another `seq` are all refused.
 - **Versions**: a newer format stops the pull at that change and nothing after it is applied.
-- **Model mismatch**: joining with another `EMBEDDING_MODEL` is refused.
-- **Real run**: three machines (Linux, macOS, Windows) on a staging relay. A dead end logged on one is stopped by the PreToolUse hook on another, and the time taken is recorded here.
+- **Model mismatch**: joining with another `EMBEDDING_MODEL` is refused, from the snapshot's model, and a running machine on another model stops before it sends anything.
+- **Compaction** (phase 2, `cloud_telepathy/tests.rs`): three machines make random changes over five seeds; one goes away, still changing things, while another takes a snapshot and the log is compacted; it comes back below the floor, catches up and sends what it did, and all three end equal. A fourth, new, starts from the snapshot and the log and ends equal too.
+- **A forget through compaction**: a memory forgotten while a machine was away and editing it, then a snapshot old enough to drop the tombstone. It never comes back on any machine, nor on one that joins later, and nothing the relay holds (every batch and the snapshot, opened) mentions it. With the catch-up rule switched off, this test fails.
+- **Leases**: two machines can't both take a snapshot, a lapsed lease is taken over by the next machine to ask, and the late holder's snapshot is refused. A snapshot waits until its machine has an empty outbox and something past the floor. On the relay: lease, due, compaction, the previous snapshot deleted, refusals, expiry (vitest).
+- **Pairing**: success with either kind of key, a wrong code refused twice and the third closing it with nothing ever sealed, single use, expiry, and the key in no byte the fake mailbox saw, raw or in base64url. On the relay: the mailbox's states, groups and limits (vitest).
+- **Padding**: sizes go to the next power of two from 1 KiB, two batches of different lengths seal to the same size, and a padded batch still applies.
+- **Real run** (phase 2, 2026-12-08, one Linux arm64 host): the Worker under `wrangler dev --local` in Docker (Node 22), with a day shortened to 60 seconds and a 120-second lease in `.dev.vars`, and four OmniMem servers (debug build of `v7.3.x`), each its own data folder, `HOME` and `MCP_PORT`, `RSS_ENABLED=false UPDATE_CHECK=false`, driven over MCP. Three machines enrolled, were put in a group with telepathy on, joined (one with `join`, two with `join --code-stdin`) and converged on each other's memory 27 seconds after they started, 20 of them the loop's settle delay. A `remember` on one reached the other two in 5.5 seconds. One machine was stopped at position 5 after the others held a memory it had too; that memory was forgotten, two more were made, and 30 seconds later a machine took the snapshot (seq 7, 7 records, 2104 bytes sealed: 2048 padded, plus header and tag) and the log went to nothing. The stopped machine, restarted below the floor, caught up from the snapshot (two memories, one forget) and agreed with the others 26 seconds after it started. A fourth machine paired with one of the three: `telepathy pair` showed `171-D8MG-8YM2`, `telepathy join --pair` with it got the backup key (byte for byte the first machine's) 2.5 seconds later, checked the snapshot's model while joining, and all four agreed 27 seconds after it started. The Worker's whole local state (D1, the Durable Object, R2: 38 files, 6.7 MB) held none of the memories' words, keys or project, the recovery code, the pairing code, or the backup key in bytes or base64.
+- **Real run across operating systems** (still to do): three machines (Linux, macOS, Windows) on a staging relay. A dead end logged on one is stopped by the PreToolUse hook on another, and the time taken is recorded here.
 
 ## Phases
 
@@ -478,11 +484,12 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
      - the protocol doc and tests.
 
    Nothing in this phase can conflict, and it already shares dead ends.
-2. **Snapshots and pairing**:
-   - snapshots, leases and compaction, with `floor` and `410`;
-   - `telepathy pair`;
+2. **Snapshots and pairing**, done (2026-12-08):
+   - snapshots, leases and compaction, with `floor` and `410`, and catching up from a snapshot, forgets included;
+   - `telepathy pair` and `join --pair`, by SPAKE2;
    - padding;
-   - the real run across three machines.
+   - five machines to a group;
+   - the real run, on one host (the run across operating systems is still to do).
 3. **Fields and conflicts**: trust, contradiction links, resolutions and skills in the record, with their panel questions.
 4. **Project state, feeds, and the hosted instance**:
    - per-machine project state in the briefing;
