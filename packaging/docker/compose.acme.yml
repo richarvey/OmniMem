@@ -3,7 +3,7 @@
 # the server's other settings, including MCP_AUTH_TOKEN, come from omnimem.env.
 services:
   omnimem:
-    image: omnimem-server:7.2.0-rc2
+    image: omnimem-server:7.3.0-dev
     pull_policy: never
     restart: unless-stopped
     ports:
