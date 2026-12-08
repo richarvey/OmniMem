@@ -206,8 +206,9 @@ pub(crate) enum Via {
     /// A part of a backup, up to 64 MiB: ten seconds to connect, and five
     /// minutes to send or fetch it, which an ordinary uplink needs.
     Transfer,
-    /// Telepathy's pull, which the relay holds for up to 25 seconds while
-    /// nothing is waiting: a minute in all.
+    /// Telepathy's pull, which the relay holds while nothing is waiting:
+    /// 10 seconds as this machine asks (25 at most), so a minute in all
+    /// covers it.
     Held,
 }
 
@@ -472,7 +473,7 @@ fn signed(
 static LAST_SIGNED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 /// Set while the request holding [`LAST_SIGNED`] is telepathy's held pull,
-/// which ends within 25 seconds whatever happens. A poll that finds one
+/// which ends within 10 seconds whatever happens (25 at the very most). A poll that finds one
 /// waits for it, rather than giving up its turn as it would behind a
 /// backup's upload: a machine that has joined spends most of its time in a
 /// held pull, and the reporter and the tunnel would otherwise rarely get in.

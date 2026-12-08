@@ -29,7 +29,7 @@
 //! ```text
 //! POST /v1/instances/<id>/telepathy/ask           {"key_id": "<16 hex>" | null}
 //! POST /v1/instances/<id>/telepathy/batches       X-OmniMem-Key-Id, the sealed batch
-//! GET  /v1/instances/<id>/telepathy/batches/<after>?wait=25
+//! GET  /v1/instances/<id>/telepathy/batches/<after>?wait=10
 //!
 //! sealed batch = version (1 byte, 1) || batch_id (26 bytes, a ULID in ASCII)
 //!                || nonce (12 bytes) || ChaCha20-Poly1305(sync key, nonce, aad, plaintext)
@@ -75,8 +75,11 @@ pub const BATCH_RECORDS: usize = 64;
 pub const BATCH_BYTES: usize = 256 * 1024;
 /// The most the relay takes in one push.
 pub const MAX_SEALED: usize = 1 << 20;
-/// How long a pull may be held, at most.
-pub const HOLD_SECONDS: u64 = 25;
+/// How long this machine asks the relay to hold a pull. The relay allows 25,
+/// but a held pull also holds this machine's own changes back (one signed
+/// request at a time), so 10 keeps a change's way to the others under about
+/// ten seconds at worst, and a couple at best.
+pub const HOLD_SECONDS: u64 = 10;
 /// The most of a pull's answer that is read: 4 MiB of batches, in base64.
 const PULL_LIMIT: u64 = 6 << 20;
 

@@ -111,7 +111,7 @@ The additional data is the format version, the origin instance id and the batch'
 The relay lives in `omnimem-cloud-workers`, with one Durable Object per group. The wire format is below, under Wire protocol.
 
 - `POST /v1/instances/<id>/telepathy/batches` is signed with the instance's Ed25519 key, as every instance request is. The relay checks that the instance belongs to the account, gives the batch the next `seq` and stores it. It refuses a batch over 1 MiB, and an instance pushing more than its plan's rate.
-- `GET /v1/instances/<id>/telepathy/batches/<after>?wait=25` returns the batches after `after`, and waits up to 25 seconds when there are none, so a change reaches the other machines within seconds. It never returns a machine's own batches to it.
+- `GET /v1/instances/<id>/telepathy/batches/<after>?wait=10` returns the batches after `after`, and waits when there are none (OmniMem asks for 10 seconds; the relay allows 25). The Worker does the waiting, looking at the group's head in D1 once a second, and wakes the Durable Object only when there is something to send, since a Durable Object is billed for every second a request holds it open. A change reaches the other machines in about ten seconds at worst: a machine's own push waits for its held pull to come back. It never returns a machine's own batches to it.
 - The relay keeps only the columns in the diagram. It can't check what a batch says, so every machine treats incoming changes with the same suspicion as a restore: validated, size-capped, and never trusted to raise trust (below).
 
 ### Joining, and pairing
