@@ -281,6 +281,9 @@ impl Engine {
                         data.get("updated_at")
                             .map_or(Value::Null, |u| u.as_str().into()),
                     );
+                    if let Some(states) = self.states_by_machine(&data) {
+                        m.insert("machine_states".into(), states);
+                    }
                     result.insert("project_context".into(), compact(m));
                 }
                 None => {

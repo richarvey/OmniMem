@@ -326,6 +326,9 @@ impl Engine {
             data.get("updated_at")
                 .map_or(Value::Null, |u| u.as_str().into()),
         );
+        if let Some(states) = self.states_by_machine(&data) {
+            m.insert("machine_states".into(), states);
+        }
         Ok(compact(m))
     }
 
@@ -508,8 +511,56 @@ impl Engine {
             updates.insert("notes".to_owned(), n.to_owned());
         }
         let _audit = audit_op(Op::new("update_project_state"));
-        self.store.set_fields(&key, &updates)?;
+        // Joined to telepathy, this machine's state is kept beside every
+        // other machine's, so two machines' updates don't lose either.
+        let mut entry = Map::new();
+        entry.insert("current_state".into(), current_state.into());
+        if let Some(n) = notes {
+            entry.insert("notes".into(), n.into());
+        }
+        entry.insert("updated_at".into(), updates["updated_at"].as_str().into());
+        if !self.store.telepathy_project_state(&key, &updates, entry)? {
+            self.store.set_fields(&key, &updates)?;
+        }
         Ok(json!({"project_name": name}))
+    }
+
+    /// The latest state each machine gave a project, newest first, each
+    /// labelled with the machine's name in OmniMem Cloud; `None` unless more
+    /// than one machine has given one. Only a store joined to telepathy
+    /// keeps them, so 6.x's results are unchanged everywhere else.
+    pub(crate) fn states_by_machine(&self, data: &Fields) -> Option<Value> {
+        let states = omnimem_store::telepathy_merge::per_machine(
+            data.get(omnimem_store::telepathy_merge::MACHINE_STATES)
+                .map(String::as_str),
+        );
+        if states.len() < 2 {
+            return None;
+        }
+        let labels = self.store.telepathy_labels().unwrap_or_default();
+        let here = self.store.telepathy_origin().ok().flatten();
+        let mut listed: Vec<(String, Value)> = states
+            .into_iter()
+            .map(|(machine, entry)| {
+                let at = entry["at"].as_str().unwrap_or_default().to_owned();
+                let mut m = Map::new();
+                m.insert(
+                    "machine".into(),
+                    labels.get(&machine).unwrap_or(&machine).as_str().into(),
+                );
+                if here.as_deref() == Some(machine.as_str()) {
+                    m.insert("this_machine".into(), true.into());
+                }
+                for field in ["current_state", "notes", "updated_at"] {
+                    if let Some(text) = entry.get(field).and_then(Value::as_str) {
+                        m.insert(field.into(), text.into());
+                    }
+                }
+                (at, Value::Object(m))
+            })
+            .collect();
+        listed.sort_by(|a, b| b.0.cmp(&a.0));
+        Some(Value::Array(listed.into_iter().map(|(_, v)| v).collect()))
     }
 
     /// Keys per namespace belonging to a project, the context entry only when asked.
