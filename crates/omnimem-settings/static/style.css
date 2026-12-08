@@ -2699,3 +2699,10 @@ h2.review-source { font-size: inherit; font-weight: inherit; }
 .recall-table .col-when { width: 10.5rem; }
 .recall-table .bar-cell { width: auto; min-width: 0; }
 @media (max-width: 640px) { .table-scroll > .recall-table { min-width: 46rem; } }
+
+/* Telepathy: its blocks a step apart, and what OmniMem Cloud sees in two columns. */
+.telepathy-now { margin-bottom: 1rem; }
+.list-section + .dash-grid { margin-top: 1.5rem; }
+.telepathy-sees .dash-grid { margin-bottom: 0.5rem; }
+.telepathy-sees .sub-heading { margin-top: 0; }
+.callout + .dash-grid { margin-top: 1rem; }

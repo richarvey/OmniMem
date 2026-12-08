@@ -88,7 +88,7 @@
 {% elif status %}
 {% set j = status.joined %}
 {% set h = status.heard %}
-<section class="panel" aria-labelledby="now-h">
+<section class="panel telepathy-now" aria-labelledby="now-h">
   <div class="panel-head">
     <h2 id="now-h" class="section-heading">Now</h2>
     {% if h and h.group_id %}<span class="panel-meta mono">{{ h.group_id }}</span>{% endif %}
@@ -175,7 +175,7 @@
 </div>
 {% endif %}
 
-<section class="panel" aria-labelledby="sees-h">
+<section class="panel telepathy-sees" aria-labelledby="sees-h">
   <div class="panel-head">
     <h2 id="sees-h" class="section-heading">What OmniMem Cloud can and can't see</h2>
   </div>
