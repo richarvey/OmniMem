@@ -556,6 +556,26 @@ pub struct TelepathyState {
     pub applied: usize,
 }
 
+/// How long a snapshot carries a tombstone: 30 days, in milliseconds. A
+/// machine away for longer forgets by another rule ([`CatchUp`]).
+pub const TOMBSTONE_MS: u64 = 30 * 24 * 3600 * 1000;
+
+/// What catching up from a snapshot needs besides its records: the clock
+/// reading at which this machine was last fully in step (a pull reached the
+/// head with nothing waiting to go), and the keys that never left this
+/// machine (refused by the relay as too large).
+///
+/// A memory the snapshot doesn't mention, stamped no later than `synced`,
+/// was in the group's log at or below the snapshot's `seq` (it had been sent
+/// or received when this machine was in step), so only a forget can have
+/// taken it out of the snapshot: it is forgotten here too. One made later is
+/// this machine's own, still to be sent, and stays.
+#[derive(Debug, Clone, Copy)]
+pub struct CatchUp<'a> {
+    pub synced: &'a str,
+    pub keep: &'a BTreeSet<String>,
+}
+
 /// What applying one batch did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Applied {
@@ -569,6 +589,9 @@ pub struct Applied {
     pub unchanged: usize,
     /// New or changed memories given a vector.
     pub embedded: usize,
+    /// Memories forgotten while this machine was away, whose tombstones the
+    /// snapshot no longer carried ([`CatchUp`]).
+    pub dropped: usize,
 }
 
 impl Store {
@@ -753,6 +776,123 @@ impl Store {
         records: &[SyncRecord],
         embedder: Option<&dyn TextEmbedder>,
     ) -> Result<Applied> {
+        self.apply_records(batch_id, from, records, None, embedder)
+    }
+
+    /// Apply a snapshot: its records as a batch's (so applying one twice, or
+    /// over newer changes, comes out the same), and, when this machine had
+    /// been in step before, forget what the snapshot no longer has
+    /// ([`CatchUp`]). Applied once, by the snapshot's id.
+    pub fn telepathy_apply_snapshot(
+        &self,
+        snapshot_id: &str,
+        from: &str,
+        records: &[SyncRecord],
+        catch_up: Option<CatchUp<'_>>,
+        embedder: Option<&dyn TextEmbedder>,
+    ) -> Result<Applied> {
+        self.apply_records(snapshot_id, from, records, catch_up, embedder)
+    }
+
+    /// Every synced record this store holds, for a snapshot: every synced
+    /// memory with its stamps, a forget for every tombstone stamped at or
+    /// after `tombstones_since_ms`, and every stamped topic, on or off. Read
+    /// in one transaction, and only when nothing is waiting in the outbox:
+    /// `None` otherwise, since a snapshot must cover everything this machine
+    /// has sent.
+    pub fn telepathy_snapshot(&self, tombstones_since_ms: u64) -> Result<Option<Vec<SyncRecord>>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if clock(&tx)?.is_none() {
+            return Err(StoreError::Telepathy(
+                "this store hasn't joined telepathy".into(),
+            ));
+        }
+        let waiting: i64 =
+            tx.query_row("SELECT COUNT(*) FROM telepathy_outbox", [], |r| r.get(0))?;
+        if waiting > 0 {
+            return Ok(None);
+        }
+        let mut records = Vec::new();
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT key, fields FROM memories
+                 WHERE namespace IN ('episodic', 'project', 'knowledge', 'preference')
+                 ORDER BY key",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (key, raw) in rows {
+            if !key_syncs(&key) {
+                continue;
+            }
+            let stamps: BTreeMap<String, String> = stamps_of(&tx, &key)?
+                .into_iter()
+                .filter(|(name, _)| field_syncs(name))
+                .collect();
+            if stamps.is_empty() {
+                continue;
+            }
+            let fields = crate::store::parse_fields(&key, &raw)?
+                .into_iter()
+                .filter(|(name, _)| stamps.contains_key(name))
+                .collect();
+            records.push(SyncRecord::Memory {
+                key,
+                stamps,
+                fields,
+            });
+        }
+        let tombstones: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT key, hlc FROM telepathy_tombstones ORDER BY key")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (key, hlc) in tombstones {
+            let recent = Hlc::parse(&hlc).is_some_and(|h| h.wall >= tombstones_since_ms);
+            if recent && key_syncs(&key) {
+                records.push(SyncRecord::Forget { key, hlc });
+            }
+        }
+        let suppressed: BTreeSet<String> = crate::kv::set_members_of(&tx, SUPPRESSED_TOPICS)?
+            .into_iter()
+            .collect();
+        for (topic, hlc) in stamps_of(&tx, TOPICS_KEY)? {
+            records.push(SyncRecord::Suppress {
+                on: suppressed.contains(&topic),
+                topic,
+                hlc,
+            });
+        }
+        Ok(Some(records))
+    }
+
+    /// This machine's clock reading if nothing is waiting in the outbox, read
+    /// together, so no change can slip in between: the point at which it was
+    /// last fully in step, kept with the pull position once a pull reaches
+    /// the head. `None` while something waits, or before joining.
+    pub fn telepathy_sync_point(&self) -> Result<Option<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let Some(clock) = clock(&tx)? else {
+            return Ok(None);
+        };
+        let waiting: i64 =
+            tx.query_row("SELECT COUNT(*) FROM telepathy_outbox", [], |r| r.get(0))?;
+        Ok((waiting == 0)
+            .then(|| clock.last.map(|last| last.to_string()))
+            .flatten())
+    }
+
+    fn apply_records(
+        &self,
+        batch_id: &str,
+        from: &str,
+        records: &[SyncRecord],
+        catch_up: Option<CatchUp<'_>>,
+        embedder: Option<&dyn TextEmbedder>,
+    ) -> Result<Applied> {
         let _as = enter(Actor::Telepathy, from);
         let mut applied = Applied::default();
         let mut to_embed: Vec<String> = Vec::new();
@@ -815,6 +955,11 @@ impl Store {
                     (true, SyncRecord::Suppress { .. }) => applied.topics += 1,
                 }
             }
+            if let Some(catch_up) = catch_up {
+                let gone = forget_what_left(&tx, &mut audit, records, catch_up)?;
+                applied.dropped = gone.len();
+                removed.extend(gone);
+            }
             audit.finish(&tx)?;
             save_clock(&tx, &clock)?;
             tx.prepare_cached(
@@ -839,6 +984,56 @@ impl Store {
         }
         Ok(applied)
     }
+}
+
+/// Catching up from a snapshot: forget every synced memory here that the
+/// snapshot doesn't mention and that this machine already held when it was
+/// last in step ([`CatchUp`]). Returns the keys that went.
+fn forget_what_left(
+    conn: &Connection,
+    audit: &mut Recorder,
+    records: &[SyncRecord],
+    catch_up: CatchUp<'_>,
+) -> Result<Vec<String>> {
+    let mentioned: BTreeSet<&str> = records
+        .iter()
+        .filter_map(|record| match record {
+            SyncRecord::Memory { key, .. } | SyncRecord::Forget { key, .. } => Some(key.as_str()),
+            SyncRecord::Suppress { .. } => None,
+        })
+        .collect();
+    let keys: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT key FROM memories
+             WHERE namespace IN ('episodic', 'project', 'knowledge', 'preference')
+             ORDER BY key",
+        )?;
+        stmt.query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let mut gone = Vec::new();
+    for key in keys {
+        if !key_syncs(&key) || mentioned.contains(key.as_str()) || catch_up.keep.contains(&key) {
+            continue;
+        }
+        let stamps = stamps_of(conn, &key)?;
+        let Some(first) = stamps.values().min() else {
+            continue;
+        };
+        if first.as_str() > catch_up.synced {
+            // Made here since, and still to be sent.
+            continue;
+        }
+        tombstone(conn, &key, catch_up.synced)?;
+        conn.prepare_cached("DELETE FROM telepathy_outbox WHERE kind = 'memory' AND key = ?1")?
+            .execute([&key])?;
+        gone.extend(crate::store::delete_memories_in(
+            conn,
+            audit,
+            &[key.as_str()],
+        )?);
+    }
+    Ok(gone)
 }
 
 /// Merge one memory record into the store. Returns whether anything here

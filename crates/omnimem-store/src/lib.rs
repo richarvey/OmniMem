@@ -47,8 +47,8 @@ pub use store::{
     valid_from_of, valid_to_known_at, valid_to_of, valid_to_recorded_at,
 };
 pub use telepathy::{
-    Applied, Hlc, NOT_SYNCED, Pending, SyncRecord, TOPICS_KEY, TelepathyState, field_syncs,
-    is_node, key_syncs,
+    Applied, CatchUp, Hlc, NOT_SYNCED, Pending, SyncRecord, TOMBSTONE_MS, TOPICS_KEY,
+    TelepathyState, field_syncs, is_node, key_syncs,
 };
 pub use transcripts::{
     DaydreamRestore, DaydreamSignal, DaydreamTallies, Detail, NewSession, NewSignal, Origin,
