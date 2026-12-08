@@ -143,7 +143,7 @@ To edit it from the host, bind mount a folder instead of using a named volume, o
 
 ## HTTPS with Let's Encrypt
 
-The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-rc2`, a **local** image. Build it from this checkout on the Linux Docker host first:
+The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-rc3`, a **local** image. Build it from this checkout on the Linux Docker host first:
 
 ```bash
 scripts/linux-package.sh

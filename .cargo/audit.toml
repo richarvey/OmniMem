@@ -12,4 +12,14 @@ ignore = [
     # of those crates, and the desktop's one D-Bus call reads its reply as a
     # (bool,). Remove this when tao and tray-icon move past gtk 0.18.
     "RUSTSEC-2024-0429",
+    # zvariant, zvariant_derive and zbus_names are unmaintained, not
+    # vulnerable: zbus 6 took them in as its `wire` module. They reach us only
+    # through the desktop app's keychain on Linux (keyring 4 ->
+    # zbus-secret-service-keyring-store 1.0 -> secret-service 5 -> zbus 5),
+    # and the newest keyring store still asks for zbus 5, so nothing can move
+    # yet. Remove these when zbus-secret-service-keyring-store takes
+    # secret-service 6 (zbus 6).
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
 ]

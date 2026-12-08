@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3199,7 +3199,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-app"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3231,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-core"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-desktop"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-embed"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "omnimem-core",
  "ort",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-engine"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "chrono",
  "omnimem-core",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-llm"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "omnimem-core",
  "reqwest",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-mcp"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "axum",
  "axum-server",
@@ -3356,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-rss"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "chrono",
  "feed-rs",
@@ -3373,7 +3373,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-scrub"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "getrandom 0.4.3",
  "omnimem-scrub",
@@ -3388,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-scrub-wasm"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "omnimem-scrub",
  "serde",
@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-settings"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -3425,7 +3425,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-store"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "getrandom 0.4.3",
  "omnimem-core",
@@ -3441,7 +3441,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-transcripts"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "chrono",
  "omnimem-core",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "omnimem-wireguard"
-version = "7.2.0-rc2"
+version = "7.2.0-rc3"
 dependencies = [
  "omnimem-core",
 ]
@@ -4495,9 +4495,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash",
  "indexmap",
