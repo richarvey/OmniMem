@@ -18,6 +18,7 @@ mod chunking;
 pub mod classification;
 mod compiler;
 mod config;
+mod conflicts;
 mod contradiction;
 pub mod daydream;
 mod dedup;

@@ -403,6 +403,8 @@ impl Engine {
         if let Some(refused) = refusal_for(existing.as_ref(), &skill_id) {
             return Ok(refused);
         }
+        // A person accepted it: telepathy lets another machine write it.
+        let _person = audit_op(Op::new("").person());
         self.commit_proposal(
             &canonical,
             &user,

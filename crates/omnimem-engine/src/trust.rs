@@ -110,6 +110,15 @@ pub(crate) fn unsupersede(row: &Fields, winner: &str, updates: &mut Fields) {
     }
 }
 
+/// A rejection a resolution wrote is taken back (telepathy: a person chose
+/// another machine's resolution over the one that rejected it).
+pub(crate) fn unreject(row: &Fields, updates: &mut Fields) {
+    if trust_of(row) == REJECTED {
+        updates.insert("trust".to_owned(), prior(row));
+        updates.insert("trust_prior".to_owned(), String::new());
+    }
+}
+
 /// What a person can do to a memory's trust.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrustAction {
@@ -193,6 +202,47 @@ impl Engine {
             .get(key)?
             .map_or_else(|| was.clone(), |r| trust_of(&r).to_owned());
         Ok(json!({"key": key, "trust": now, "was": was, "action": action.as_str()}))
+    }
+
+    /// A person settles a trust conflict telepathy left (two machines
+    /// changed it without seeing each other): the memory takes the trust one
+    /// side set. Called through [`Engine::settle_conflict`] from the panel
+    /// or the CLI, never an MCP call. It travels as a change made after both
+    /// sides, so it settles the conflict on every machine.
+    pub(crate) fn settle_trust_conflict(
+        &self,
+        key: &str,
+        chosen: &omnimem_store::ConflictSide,
+        reason: Option<&str>,
+    ) -> Result<Value> {
+        let Some(row) = self.store.get(key)?.filter(|r| !r.is_empty()) else {
+            return Err(EngineError::Invalid(format!("Memory not found: {key}")));
+        };
+        let was = trust_of(&row).to_owned();
+        let set = &chosen.value["fields"];
+        let updates: Fields = omnimem_store::telepathy_merge::TRUST_FIELDS
+            .iter()
+            .map(|name| {
+                let value = set.get(*name).and_then(Value::as_str).unwrap_or_default();
+                ((*name).to_owned(), value.to_owned())
+            })
+            .collect();
+        {
+            let _audit = op(Op::new("trust")
+                .at(AuditLevel::Lifecycle)
+                .reason(reason)
+                .detail(json!({"trust_action": "settle", "chosen": chosen.machine}))
+                .person()
+                .settles());
+            self.store.set_fields(key, &updates)?;
+        }
+        self.invalidate_abandoned_cache();
+        self.cascade_interval(key)?;
+        let now = self
+            .store
+            .get(key)?
+            .map_or_else(|| was.clone(), |r| trust_of(&r).to_owned());
+        Ok(json!({"status": "settled", "kind": "trust", "key": key, "trust": now, "was": was}))
     }
 
     /// Confirm every candidate extracted from `source`, for the settings

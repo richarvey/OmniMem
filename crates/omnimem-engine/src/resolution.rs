@@ -407,6 +407,11 @@ impl Engine {
         if let Some(reason) = &request.reason {
             resolution["reason"] = json!(reason);
         }
+        // Which machine decided, once telepathy syncs this one: two machines
+        // resolving a pair without seeing each other are shown by name.
+        if let Some(machine) = self.store.telepathy_origin()? {
+            resolution["machine"] = json!(machine);
+        }
         // A supersession ends the loser's validity (#27): when the winner
         // says it became true, or now. A loser that already stopped being
         // true earlier keeps its own end. What was written is kept on the
@@ -451,12 +456,17 @@ impl Engine {
         if request.retire != Retire::No {
             detail["retire"] = json!(request.retire.as_str());
         }
-        let _audit = audit_op(
-            Op::new("contradiction_resolve")
-                .at(AuditLevel::Lifecycle)
-                .reason(request.reason.as_deref())
-                .detail(detail),
-        );
+        let mut decision = Op::new("contradiction_resolve")
+            .at(AuditLevel::Lifecycle)
+            .reason(request.reason.as_deref())
+            .detail(detail);
+        // Every caller but an agent left to decide alone
+        // (`HUMAN_APPROVAL=agent`) is a person: the panel, the CLI, or an
+        // agent's request a person accepted when asked.
+        if by != "mcp" {
+            decision = decision.person();
+        }
+        let _audit = audit_op(decision);
 
         let supersedes = request.outcome == Outcome::Supersedes;
         let mut writes: Vec<(String, Fields)> = Vec::new();
@@ -681,6 +691,29 @@ impl Engine {
             };
             at(a).total_cmp(&at(b))
         });
+        // Two machines that resolved one pair without seeing each other
+        // (telepathy) leave one question here too, showing both, with
+        // nothing chosen. Each side is accepted through
+        // [`Engine::settle_conflict`].
+        for conflict in self.telepathy_conflicts()? {
+            if conflict["kind"] != "resolution" {
+                continue;
+            }
+            pending.push(json!({
+                "key_a": conflict["key"],
+                "key_b": conflict["other"],
+                "content_a": conflict["content"],
+                "content_b": conflict["content_other"],
+                "conflict": true,
+                "sides": conflict["sides"],
+                "outcome": "",
+                "winner": "",
+                "reason": "",
+                "retire": "no",
+                "proposed_by": "telepathy",
+                "proposed_at": "",
+            }));
+        }
         Ok(pending)
     }
 

@@ -319,7 +319,11 @@ impl Engine {
                                 .and_then(|c| c.parse::<f64>().ok())
                                 .unwrap_or(0.0)
                         };
-                        t(a).partial_cmp(&t(b)).unwrap_or(std::cmp::Ordering::Equal)
+                        // Ties go by key, so two machines holding the same
+                        // copies (telepathy) keep the same one.
+                        t(a).partial_cmp(&t(b))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| a["key"].as_str().cmp(&b["key"].as_str()))
                     });
                     let Some(newest) = members
                         .last()
