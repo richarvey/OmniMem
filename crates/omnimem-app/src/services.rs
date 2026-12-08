@@ -286,6 +286,15 @@ fn serve_until_shutdown(
             })
             .context("starting OmniMem Cloud backups")?;
     }
+    // Telepathy: until this machine is enrolled and has joined, a look for
+    // a file once a minute and nothing more.
+    std::thread::Builder::new()
+        .name("cloud-telepathy".into())
+        .spawn({
+            let (engine, stop, db) = (engine.clone(), stop.clone(), db.to_path_buf());
+            move || crate::cloud_telepathy::run(&engine, &db, &stop)
+        })
+        .context("starting telepathy")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

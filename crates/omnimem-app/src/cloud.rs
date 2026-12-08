@@ -206,6 +206,9 @@ pub(crate) enum Via {
     /// A part of a backup, up to 64 MiB: ten seconds to connect, and five
     /// minutes to send or fetch it, which an ordinary uplink needs.
     Transfer,
+    /// Telepathy's pull, which the relay holds for up to 25 seconds while
+    /// nothing is waiting: a minute in all.
+    Held,
 }
 
 fn client(via: Via, url: &str) -> Result<reqwest::blocking::Client> {
@@ -216,6 +219,9 @@ fn client(via: Via, url: &str) -> Result<reqwest::blocking::Client> {
         Via::Transfer => builder
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_mins(5)),
+        Via::Held => builder
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_mins(1)),
         Via::Control | Via::Report => builder.timeout(Duration::from_secs(20)),
     };
     if via == Via::Report && !names_an_ipv6_host(url) {
@@ -235,6 +241,14 @@ fn names_an_ipv6_host(url: &str) -> bool {
 /// The most of a control plane's answer that is read: its answers are small
 /// JSON, and one that isn't is not read into memory whole.
 const ANSWER_LIMIT: u64 = 1 << 20;
+
+/// A response's body, if it is no longer than `limit` bytes.
+pub(crate) fn body_bytes(response: reqwest::blocking::Response, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    response.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
 
 fn body_text(response: reqwest::blocking::Response) -> Option<String> {
     use std::io::Read;
@@ -457,6 +471,13 @@ fn signed(
 /// uses [`try_send_signed`] and waits for its next turn instead.
 static LAST_SIGNED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
+/// Set while the request holding [`LAST_SIGNED`] is telepathy's held pull,
+/// which ends within 25 seconds whatever happens. A poll that finds one
+/// waits for it, rather than giving up its turn as it would behind a
+/// backup's upload: a machine that has joined spends most of its time in a
+/// held pull, and the reporter and the tunnel would otherwise rarely get in.
+static HELD_POLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// What the control plane says of a request whose time isn't after the
 /// last one it took from this instance (`signedOver` in omnimem-cloud).
 const SEEN_ALREADY: &str = "that request has been seen already";
@@ -480,7 +501,7 @@ pub(crate) fn send_signed_via(
     let mut last = LAST_SIGNED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    send_holding(&mut last, via, enrolment, method, path, body)
+    send_holding(&mut last, via, enrolment, method, path, "", &[], body)
 }
 
 /// [`send_signed`], unless another request is being answered: then `None`
@@ -493,20 +514,54 @@ pub(crate) fn try_send_signed(
     path: &str,
     body: Vec<u8>,
 ) -> Result<Option<reqwest::blocking::Response>> {
+    try_send_signed_with(via, enrolment, method, path, "", &[], body)
+}
+
+/// [`try_send_signed`] with a query string (which isn't signed, so nothing
+/// that matters goes in it) and headers of its own.
+pub(crate) fn try_send_signed_with(
+    via: Via,
+    enrolment: &Enrolment,
+    method: reqwest::Method,
+    path: &str,
+    query: &str,
+    headers: &[(&str, String)],
+    body: Vec<u8>,
+) -> Result<Option<reqwest::blocking::Response>> {
     let mut last = match LAST_SIGNED.try_lock() {
         Ok(last) => last,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock)
+            if HELD_POLL.load(std::sync::atomic::Ordering::Acquire) =>
+        {
+            LAST_SIGNED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
         Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
     };
-    send_holding(&mut last, via, enrolment, method, path, body).map(Some)
+    let held = via == Via::Held;
+    if held {
+        HELD_POLL.store(true, std::sync::atomic::Ordering::Release);
+    }
+    let sent = send_holding(
+        &mut last, via, enrolment, method, path, query, headers, body,
+    );
+    if held {
+        HELD_POLL.store(false, std::sync::atomic::Ordering::Release);
+    }
+    sent.map(Some)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn send_holding(
     last: &mut u64,
     via: Via,
     enrolment: &Enrolment,
     method: reqwest::Method,
     path: &str,
+    query: &str,
+    headers: &[(&str, String)],
     body: Vec<u8>,
 ) -> Result<reqwest::blocking::Response> {
     let client = client(via, &enrolment.url)?;
@@ -526,10 +581,13 @@ fn send_holding(
         let timestamp = (now() + ahead).max(*last + 1);
         *last = timestamp;
         let mut request = client
-            .request(method.clone(), format!("{}{path}", enrolment.url))
+            .request(method.clone(), format!("{}{path}{query}", enrolment.url))
             .body(body.clone());
         for (name, value) in signed(enrolment, method.as_str(), path, timestamp, &body)? {
             request = request.header(name, value);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, value);
         }
         let response = request
             .send()
@@ -565,6 +623,9 @@ pub fn leave(data_dir: &Path) -> Result<Enrolment> {
     std::fs::remove_file(enrolment_path(data_dir))?;
     // The tunnel it set up goes with it, and the key made for it.
     crate::cloud_tunnel::forget(data_dir);
+    // Telepathy can't go on without the enrolment: the running OmniMem sees
+    // the file gone and stops recording.
+    let _ = std::fs::remove_file(crate::cloud_telepathy::state_path(data_dir));
     Ok(enrolment)
 }
 

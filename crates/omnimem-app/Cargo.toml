@@ -38,6 +38,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 toml_edit.workspace = true
 tracing.workspace = true
+# Telepathy's batch ids.
+ulid.workspace = true
 
 [lints]
 workspace = true

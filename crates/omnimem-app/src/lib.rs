@@ -10,6 +10,7 @@
 pub mod client_files;
 pub mod cloud;
 pub mod cloud_backup;
+pub mod cloud_telepathy;
 pub mod cloud_tunnel;
 pub mod codex;
 pub mod cursor;

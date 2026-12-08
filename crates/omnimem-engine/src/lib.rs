@@ -123,6 +123,12 @@ impl Engine {
         &self.store
     }
 
+    /// The embedder, for what writes memories without going through the
+    /// engine (telepathy embeds what it receives with it).
+    pub fn embedder(&self) -> &Arc<dyn TextEmbedder> {
+        &self.embedder
+    }
+
     pub fn config(&self) -> &EngineConfig {
         &self.config
     }
