@@ -231,6 +231,10 @@ fn serve_until_shutdown(
                     settings_now.clone(),
                 )));
             }
+            panel.set_telepathy(Arc::new(crate::cloud_telepathy::ForPanel::new(
+                engine.clone(),
+                data_dir(db),
+            )));
             Some(panel.admin_router(engine.store().clone(), AccessConfig::from_env()))
         }
         Some(_) => {

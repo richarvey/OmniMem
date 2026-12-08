@@ -62,6 +62,7 @@ mod render;
 mod search;
 mod skills;
 mod telemetry;
+mod telepathy;
 mod trust;
 mod tunnel;
 mod version;
@@ -93,6 +94,10 @@ pub use cloud_backups::{
 };
 pub use configuration::{
     SecretStore, SettingsFileSecrets, secret_settings, set_file_setting, setting_names,
+};
+pub use telepathy::{
+    Telepathy, TelepathyHeard, TelepathyJoined, TelepathyJoinedNow, TelepathyMachine,
+    TelepathyPairing, TelepathyStatus,
 };
 
 /// Where the panel is served on the HTTP server, `$baseURL/admin`. Routes
@@ -143,6 +148,8 @@ pub(crate) struct Shared {
     tunnel_status: RwLock<TunnelStatusCell>,
     /// The app's way to OmniMem Cloud's backups, when it has one.
     cloud_backups: RwLock<Option<Arc<dyn CloudBackups>>>,
+    /// The app's way to telepathy, for the Telepathy page.
+    telepathy: RwLock<Option<Arc<dyn Telepathy>>>,
     /// Whether this instance is enrolled with OmniMem Cloud, as last read,
     /// which is what puts the Cloud section in the menu; and when it was.
     cloud_enrolled: Arc<std::sync::atomic::AtomicBool>,
@@ -190,6 +197,10 @@ impl PanelState {
 
     pub(crate) fn cloud_backups(&self) -> Option<Arc<dyn CloudBackups>> {
         self.0.cloud_backups.read().ok().and_then(|c| c.clone())
+    }
+
+    pub(crate) fn telepathy(&self) -> Option<Arc<dyn Telepathy>> {
+        self.0.telepathy.read().ok().and_then(|t| t.clone())
     }
 
     /// The data folder beside the database, when the app has said where it is.
@@ -254,6 +265,7 @@ impl Panel {
             data_dir: RwLock::new(None),
             tunnel_status: RwLock::new(Arc::new(Mutex::new(None))),
             cloud_backups: RwLock::new(None),
+            telepathy: RwLock::new(None),
             cloud_enrolled: cloud_enrolled.clone(),
             cloud_checked: Mutex::new(None),
             notice: notice.clone(),
@@ -417,6 +429,14 @@ impl Panel {
             .route("/cloud/backups/{id}/restore", post(cloud_backups::restore))
             .route("/cloud/backups/{id}/download", get(cloud_backups::download))
             .route("/cloud/backups/{id}/delete", post(cloud_backups::delete))
+            .route("/cloud/telepathy", get(telepathy::page_handler))
+            .route("/cloud/telepathy/join", post(telepathy::join))
+            .route(
+                "/cloud/telepathy/join-pair",
+                post(telepathy::join_by_pairing),
+            )
+            .route("/cloud/telepathy/pair", post(telepathy::pair))
+            .route("/cloud/telepathy/leave", post(telepathy::leave))
             .route(
                 "/configuration",
                 get(configuration::form).post(configuration::save),
@@ -494,6 +514,13 @@ impl Panel {
     pub fn set_cloud_backups(&self, cloud: Arc<dyn CloudBackups>) {
         if let Ok(mut slot) = self.state.0.cloud_backups.write() {
             *slot = Some(cloud);
+        }
+    }
+
+    /// The app's way to telepathy, for the Telepathy page.
+    pub fn set_telepathy(&self, telepathy: Arc<dyn Telepathy>) {
+        if let Ok(mut slot) = self.state.0.telepathy.write() {
+            *slot = Some(telepathy);
         }
     }
 

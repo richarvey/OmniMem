@@ -71,9 +71,11 @@ use crate::cloud_backup::BackupKey;
 
 pub mod feeds;
 pub mod pairing;
+mod panel;
 pub mod snapshot;
 
 pub use pairing::{Code, Gift, Held, Holder, Joined as Paired, Joiner, Mailbox};
+pub use panel::ForPanel;
 
 /// The format version, the first byte of every sealed batch.
 pub const VERSION: u8 = 1;
@@ -1000,6 +1002,18 @@ pub fn join(
         let _ = store.telepathy_leave();
         return Err(problem);
     }
+    // A person's act, as whoever the caller says is acting (the panel or
+    // the command line): switches and counts, never a key.
+    let _ = store.telepathy_audit(
+        "telepathy_join",
+        serde_json::Map::from_iter([
+            ("queued".to_owned(), serde_json::json!(seeded)),
+            (
+                "sync_key_only".to_owned(),
+                serde_json::json!(sync_key_path(data_dir).exists()),
+            ),
+        ]),
+    );
     Ok((state, seeded))
 }
 
@@ -1017,7 +1031,42 @@ pub fn leave(data_dir: &Path, store: &Store) -> Result<bool> {
     let _ = store.kv_delete(STATUS_KEY);
     let _ = store.kv_delete(LOCAL_KEY);
     let _ = store.kv_delete(feeds::SEEN_KEY);
+    if had_file || had_store {
+        let _ = store.telepathy_audit("telepathy_leave", serde_json::Map::new());
+    }
     Ok(had_file || had_store)
+}
+
+/// What `join` checks before it writes anything: that the group's latest
+/// snapshot was taken with this machine's embedding model. Refuses another
+/// model, and a group started with another recovery code. A machine that
+/// can't reach OmniMem Cloud joins anyway, and the running OmniMem checks
+/// again before it sends anything: that is said in the `Some`.
+pub fn check_group_model(data_dir: &Path, key: &SyncKey) -> Result<Option<String>> {
+    let Some(enrolment) = enrolment(data_dir)? else {
+        return Ok(None);
+    };
+    let relay = CloudRelay { enrolment };
+    let ours = model_name();
+    match group_model(&relay, key) {
+        Ok(Some(theirs)) if theirs != ours => bail!(
+            "this group embeds with {theirs:?} and this machine with {ours:?}: set EMBEDDING_MODEL={theirs} here first, since vectors never travel and every machine has to agree"
+        ),
+        Ok(_) => Ok(None),
+        Err(problem) if problem.to_string() == ANOTHER_KEY => Err(problem),
+        Err(problem) => Ok(Some(format!(
+            "Couldn't check the group's embedding model ({problem:#}); the running OmniMem checks before it sends anything."
+        ))),
+    }
+}
+
+/// The group this machine is in, as OmniMem Cloud says, for pairing.
+pub fn group_of(relay: &CloudRelay) -> Result<String> {
+    relay.ask(None, false)?.group_id.ok_or_else(|| {
+        anyhow!(
+            "this machine is in no group: put it in one in the OmniMem Cloud dashboard, beside the machine you are pairing with"
+        )
+    })
 }
 
 // -- one machine's side --------------------------------------------------------

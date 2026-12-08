@@ -400,6 +400,43 @@ async fn a_change_must_come_from_the_panels_own_pages() {
     assert_eq!(older_browser.status(), StatusCode::OK);
 }
 
+/// The Telepathy page joins, pairs and leaves: it opens only with a panel
+/// session, and each of its actions needs the panel's own pages too. A
+/// refused one never reaches the app.
+#[tokio::test]
+async fn telepathy_opens_only_to_a_session_and_takes_changes_only_from_the_panel() {
+    let f = fixture(AccessConfig::default());
+    let page = get(&f, "/admin/cloud/telepathy", None).await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&page), "/admin/login?next=/cloud/telepathy");
+    let cookie = signed_in(&f).await;
+    for action in ["join", "join-pair", "pair", "leave"] {
+        let uri = format!("/admin/cloud/telepathy/{action}");
+        let post = |cookie: Option<&str>, site: &'static str| {
+            let mut builder = request("POST", &uri, LOCAL)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .header("sec-fetch-site", site);
+            if let Some(cookie) = cookie {
+                builder = builder.header("cookie", cookie);
+            }
+            builder.body(Body::from("code=&pairing_code=")).unwrap()
+        };
+        let anonymous = send(&f, post(None, "same-origin")).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED, "{action}");
+        let forged = send(&f, post(Some(&cookie), "cross-site")).await;
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN, "{action}");
+        // Signed in and from the panel: the panel answers (here, with no
+        // telepathy from the app, by saying so).
+        let ours = send(&f, post(Some(&cookie), "same-origin")).await;
+        assert_eq!(ours.status(), StatusCode::SEE_OTHER, "{action}");
+        assert!(
+            location(&ours).starts_with("/admin/cloud/telepathy?error="),
+            "{action}: {}",
+            location(&ours)
+        );
+    }
+}
+
 #[tokio::test]
 async fn htmx_gets_a_redirect_header_instead_of_a_login_page_in_a_fragment() {
     let f = fixture(AccessConfig::default());

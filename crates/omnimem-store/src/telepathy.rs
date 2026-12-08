@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
-use crate::audit::{Actor, Recorder, SUPPRESSED_TOPICS, enter};
+use crate::audit::{Actor, AuditLevel, Recorder, SUPPRESSED_TOPICS, enter};
 use crate::store::{Fields, load_fields, memory_namespace, validate_key, vector_generation};
 use crate::telepathy_merge::{
     self as merge, MACHINE_STATES, SKILL, Side, TRUST, TRUST_FIELDS, UNION_FIELDS, drop_registers,
@@ -1767,7 +1767,22 @@ pub struct Conflict {
     pub sides: Vec<ConflictSide>,
 }
 
+/// What telepathy's audit rows are filed under.
+pub const AUDIT_KEY: &str = "telepathy";
+
 impl Store {
+    /// A person's act on telepathy itself (joining, pairing, leaving) in the
+    /// audit log, as whoever the thread says is acting (`enter`). `detail`
+    /// is switches and counts only, never a code or a key.
+    pub fn telepathy_audit(&self, action: &str, detail: Map<String, Value>) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        self.recorder()
+            .event(&tx, action, AuditLevel::Lifecycle, AUDIT_KEY, detail)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// This machine's instance id, once it has joined telepathy.
     pub fn telepathy_origin(&self) -> Result<Option<String>> {
         Ok(clock(&self.conn())?.map(|c| c.origin))

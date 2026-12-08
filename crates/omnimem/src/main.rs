@@ -1182,6 +1182,13 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                 if let Some(why) = &status.stopped {
                     println!("Stopped: {why}.");
                 }
+                // The reading list is the group's, and one machine fetches it.
+                let fetching = telepathy::feeds::fetching(&store);
+                if fetching.nobody() {
+                    println!("Feeds: {}.", fetching.words());
+                } else if fetching.feeds > 0 || fetching.here {
+                    println!("Feeds: {}", fetching.words());
+                }
             } else {
                 println!(
                     "OmniMem hasn't heard from OmniMem Cloud about telepathy yet: is it running?"
@@ -1229,41 +1236,18 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
     Ok(())
 }
 
-/// A time as a person reads it, in UTC, which is what the dashboard sets.
-/// What `omnimem telepathy join` checks before it writes anything: that the
-/// group's latest snapshot was taken with this machine's embedding model. A
-/// machine that can't reach OmniMem Cloud joins anyway: the running OmniMem
-/// checks again before it sends anything.
+/// What `omnimem telepathy join` checks before it writes anything (see
+/// `cloud_telepathy::check_group_model`), saying when it couldn't.
 fn check_group_model(data: &Path, key: &omnimem_app::cloud_telepathy::SyncKey) -> Result<()> {
-    use omnimem_app::cloud_telepathy as telepathy;
-    let Some(enrolment) = omnimem_app::cloud::enrolment(data)? else {
-        return Ok(());
-    };
-    let relay = telepathy::CloudRelay { enrolment };
-    let ours = telepathy::model_name();
-    match telepathy::group_model(&relay, key) {
-        Ok(Some(theirs)) if theirs != ours => bail!(
-            "this group embeds with {theirs:?} and this machine with {ours:?}: set EMBEDDING_MODEL={theirs} here first, since vectors never travel and every machine has to agree"
-        ),
-        Ok(_) => Ok(()),
-        Err(problem) if problem.to_string() == telepathy::ANOTHER_KEY => Err(problem),
-        Err(problem) => {
-            eprintln!(
-                "Couldn't check the group's embedding model ({problem:#}); the running OmniMem checks before it sends anything."
-            );
-            Ok(())
-        }
+    if let Some(note) = omnimem_app::cloud_telepathy::check_group_model(data, key)? {
+        eprintln!("{note}");
     }
+    Ok(())
 }
 
 /// The group this machine is in, as OmniMem Cloud says, for pairing.
 fn group_for_pairing(relay: &omnimem_app::cloud_telepathy::CloudRelay) -> Result<String> {
-    use omnimem_app::cloud_telepathy::Relay as _;
-    relay.ask(None, false)?.group_id.ok_or_else(|| {
-        anyhow::anyhow!(
-            "this machine is in no group: put it in one in the OmniMem Cloud dashboard, beside the machine you are pairing with"
-        )
-    })
+    omnimem_app::cloud_telepathy::group_of(relay)
 }
 
 fn enrolled_relay(data: &Path) -> Result<omnimem_app::cloud_telepathy::CloudRelay> {
@@ -1353,6 +1337,7 @@ fn pair_as_joiner(data: &Path, code: &str) -> Result<omnimem_app::cloud_telepath
     }
 }
 
+/// A time as a person reads it, in UTC, which is what the dashboard sets.
 fn utc(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()

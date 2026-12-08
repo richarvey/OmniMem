@@ -55,6 +55,7 @@
         {% if cloud_enrolled() %}
         <li class="nav-section-label">Cloud</li>
         <li><a href="{{ admin }}/cloud/backups" class="nav-link{% if current_page == 'cloud_backups' %} active{% endif %}"{% if current_page == 'cloud_backups' %} aria-current="page"{% endif %}><span class="nav-label">Cloud backups</span></a></li>
+        <li><a href="{{ admin }}/cloud/telepathy" class="nav-link{% if current_page == 'telepathy' %} active{% endif %}"{% if current_page == 'telepathy' %} aria-current="page"{% endif %}><span class="nav-label">Telepathy</span></a></li>
         <li><a href="{{ admin }}/tunnel" class="nav-link{% if current_page == 'tunnel' %} active{% endif %}"{% if current_page == 'tunnel' %} aria-current="page"{% endif %}><span class="nav-label">Tunnel</span></a></li>
         {% endif %}
         <li class="nav-section-label">System</li>

@@ -2761,3 +2761,160 @@ fn a_group_where_no_machine_fetches_says_so() {
     std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
 }
+
+// -- phase 4: the panel's Telepathy page, as the app answers it -------------
+
+/// A data folder enrolled with a control plane nobody answers at, so
+/// joining goes ahead without checking the group's model, as a machine that
+/// can't reach OmniMem Cloud does.
+fn enrolled_folder(label: &str) -> PathBuf {
+    let dir = feeds_dir(label);
+    std::fs::create_dir_all(dir.join("cloud")).unwrap();
+    std::fs::write(
+        crate::cloud::enrolment_path(&dir),
+        r#"{"url": "http://127.0.0.1:9", "instance_id": "inst_panel", "enrolled_at": 0, "key": "none"}"#,
+    )
+    .unwrap();
+    dir
+}
+
+fn unjoined_engine() -> Arc<Engine> {
+    Arc::new(Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        omnimem_engine::EngineConfig::default(),
+    ))
+}
+
+fn panel_rows(engine: &Engine, action: &str) -> Vec<omnimem_store::AuditRow> {
+    engine
+        .store()
+        .audit_entries(&AuditQuery {
+            action: Some(action.into()),
+            ..AuditQuery::default()
+        })
+        .unwrap()
+}
+
+/// The panel joins (the first machine, which makes the key and shows its
+/// code once), refuses to join twice, and leaves; each is audited as the
+/// panel's, with no code in the log, and leaving keeps every memory.
+#[test]
+fn the_panel_joins_and_leaves_as_a_person_and_leaving_keeps_every_memory() {
+    use omnimem_settings::Telepathy as _;
+    let dir = enrolled_folder("panel");
+    let engine = unjoined_engine();
+    engine
+        .store()
+        .set_fields("mem:episodic:01MINE", &fields(&[("content", "my own")]))
+        .unwrap();
+    let panel = ForPanel::new(engine.clone(), dir.clone());
+    let _person = omnimem_store::enter(omnimem_store::Actor::Panel, "");
+
+    let before = panel.status().unwrap();
+    assert!(before.enrolled && !before.hosted && !before.has_key);
+    assert!(before.joined.is_none());
+
+    let joined = panel.join(None, false).unwrap();
+    let code = joined
+        .recovery_code
+        .clone()
+        .expect("the first machine's key");
+    assert_eq!(joined.queued, 1);
+    assert!(joined.said.contains("Joined telepathy"), "{}", joined.said);
+    assert!(joined.said.contains("Couldn't check"), "{}", joined.said);
+    let now = panel.status().unwrap();
+    let mine = now.joined.unwrap();
+    assert_eq!(mine.instance_id, "inst_panel");
+    assert!(!mine.sync_key_only);
+    assert!(panel.join(None, false).unwrap_err().contains("already"));
+
+    let rows = panel_rows(&engine, "telepathy_join");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor, "panel");
+    assert_eq!(rows[0].to["sync_key_only"], false);
+
+    assert!(panel.leave().unwrap());
+    assert!(
+        !panel.leave().unwrap(),
+        "leaving twice says it hadn't joined"
+    );
+    assert_eq!(
+        engine.store().get("mem:episodic:01MINE").unwrap().unwrap()["content"],
+        "my own"
+    );
+    assert!(engine.store().telepathy_state().unwrap().is_none());
+    let rows = panel_rows(&engine, "telepathy_leave");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor, "panel");
+    for row in engine
+        .store()
+        .audit_entries(&AuditQuery::default())
+        .unwrap()
+    {
+        let said = format!("{} {}", row.from, row.to);
+        for part in code.split('-') {
+            assert!(!said.contains(part), "the log holds the code: {said}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A recovery code or a pairing code that isn't one is answered in fixed
+/// words that repeat none of it, before anything is asked of the cloud.
+#[test]
+fn a_wrong_code_is_answered_without_repeating_it() {
+    use omnimem_settings::Telepathy as _;
+    let dir = enrolled_folder("wrong");
+    let panel = ForPanel::new(unjoined_engine(), dir.clone());
+    let real = crate::cloud_backup::BackupKey::from_secret([3; 32]).code();
+    // One letter changed: the right shape, and the checksum catches it.
+    let mut typo = real.clone();
+    let last = typo.pop().unwrap();
+    typo.push(if last == 'A' { 'B' } else { 'A' });
+    for (wrong, sync) in [
+        ("QZQZ-WXWX", false),
+        ("QQQQ-RRRR-SSSS", true),
+        (typo.as_str(), false),
+    ] {
+        let said = panel.join(Some(wrong), sync).unwrap_err();
+        assert!(said.contains("isn't a recovery code"), "{said}");
+        for part in wrong.split(['-', ' ']).filter(|p| p.len() > 2) {
+            assert!(!said.contains(part), "{said}");
+        }
+    }
+    let said = panel.join_by_pairing("12-QQQQ", false).unwrap_err();
+    assert!(said.contains("isn't a pairing code"), "{said}");
+    assert!(!said.contains("QQQQ"), "{said}");
+    assert!(panel.status().unwrap().joined.is_none());
+    assert!(crate::cloud_backup::key(&dir).unwrap().is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Joined with the recovery code and only the sync key, a machine keeps the
+/// key telepathy uses and no backup key, so it opens no backup, and can only
+/// pass that key on.
+#[test]
+fn joining_with_only_the_sync_key_keeps_no_backup_key() {
+    use omnimem_settings::Telepathy as _;
+    let dir = enrolled_folder("synconly");
+    let panel = ForPanel::new(unjoined_engine(), dir.clone());
+    let backup = crate::cloud_backup::BackupKey::from_secret([5; 32]);
+    let joined = panel.join(Some(&backup.code()), true).unwrap();
+    assert!(joined.recovery_code.is_none());
+    assert!(crate::cloud_backup::key(&dir).unwrap().is_none());
+    assert_eq!(sync_key(&dir).unwrap(), Some(SyncKey::from_backup(&backup)));
+    assert!(panel.status().unwrap().joined.unwrap().sync_key_only);
+    assert!(matches!(gift(&dir, false).unwrap(), Gift::SyncKey(_)));
+    // Without the code there's no way to keep only the sync key.
+    let other = enrolled_folder("synconly2");
+    let panel = ForPanel::new(unjoined_engine(), other.clone());
+    assert!(
+        panel
+            .join(None, true)
+            .unwrap_err()
+            .contains("give the recovery code")
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&other).ok();
+}

@@ -13,4 +13,5 @@ mod management;
 mod preview;
 mod skills;
 mod support;
+mod telepathy;
 mod tunnel;

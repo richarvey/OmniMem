@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+
+{% block title %}Telepathy — OmniMem{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1>Telepathy</h1>
+    <p class="page-intro">Keeps this OmniMem in step with your others. Each machine keeps its own memory, so hooks still answer from a file on the machine, and they send each other what changed through OmniMem Cloud, sealed on the machine before it leaves. Nobody there can read it.</p>
+  </div>
+</header>
+
+{% if message %}
+<div class="flash flash-success" role="status">
+  {{ message }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if error %}
+<div class="flash flash-error" role="alert">
+  {{ error }}
+  <button class="flash-close" data-dismiss aria-label="Dismiss">&times;</button>
+</div>
+{% endif %}
+
+{% if recovery_code %}
+<section class="callout callout-accent code-card" role="status" aria-labelledby="code-h">
+  <h2 id="code-h" class="section-heading">This is your recovery code. Write it down now</h2>
+  <p class="mono recovery-code" id="recovery-code">{{ recovery_code }}</p>
+  <p>Joining made this machine's key, and this is the only time the code is shown here without asking. Join your other machines with it, and keep it somewhere that isn't this machine: a password manager, or paper. It opens your cloud backups too.</p>
+  <p><button type="button" class="btn btn-secondary btn-sm" data-copy-target="recovery-code">Copy</button></p>
+</section>
+{% endif %}
+
+{% if pairing_code %}
+<section class="callout callout-accent code-card" role="status" aria-labelledby="pair-code-h">
+  <h2 id="pair-code-h" class="section-heading">Type this on the other machine</h2>
+  <p class="mono recovery-code" id="pairing-code">{{ pairing_code }}</p>
+  <p>On the machine that is joining, put it in this page's <strong>Join by pairing</strong>, or run <span class="mono">omnimem telepathy join --pair</span> with it. It works once, until {{ pairing_expires_at|epoch_datetime }}, and this machine hands over {% if pairing_sync_key_only %}only the key telepathy uses, so the other machine opens none of your backups{% else %}its backup key, so the other machine is set up as the recovery code would set it up{% endif %}. You don't need to keep this page open. A wrong code is allowed twice more, then the pairing closes.</p>
+  <p><button type="button" class="btn btn-secondary btn-sm" data-copy-target="pairing-code">Copy</button></p>
+</section>
+{% endif %}
+
+{% if problem %}
+<div class="callout callout-danger" role="alert"><strong>Telepathy couldn't be read.</strong> {{ problem }}</div>
+{% endif %}
+
+{% if status and not status.enrolled %}
+<section class="empty-panel" aria-labelledby="enrol-h">
+  <h2 id="enrol-h" class="section-heading">This OmniMem isn't enrolled with OmniMem Cloud</h2>
+  <p>Make a code in the OmniMem Cloud dashboard, then run this on the machine OmniMem runs on:</p>
+  <p class="mono snippet">omnimem cloud enrol &lt;code&gt;</p>
+  <p class="text-dim">Then put it in a group in the dashboard, beside your other machines, and switch telepathy on for the group.</p>
+</section>
+
+{% elif status and not status.joined %}
+<p class="note-bar">This machine hasn't joined. Nothing is recorded or sent for telepathy until it does. Put it in a group in the OmniMem Cloud dashboard first, beside the machines it should keep in step with, and switch telepathy on for the group. A group holds up to five machines.</p>
+{% if status.hosted %}
+<p class="callout callout-note">This OmniMem has a name under omnimem.cloud, so somebody else runs the machine it is on. Joining it with only the key telepathy uses is ticked for you: it syncs your memories and opens none of your backups, which carry your settings and secrets.</p>
+{% endif %}
+<div class="dash-grid">
+  <section class="panel" aria-labelledby="pairjoin-h">
+    <h2 id="pairjoin-h" class="section-heading">Join by pairing</h2>
+    <p class="panel-caption panel-caption-spaced">On a machine that has joined, show a pairing code (on its Telepathy page, or <span class="mono">omnimem telepathy pair</span>), and type it here. The two machines agree a key between themselves; OmniMem Cloud carries their messages and can't test guesses at the code.</p>
+    <form method="POST" action="{{ admin }}/cloud/telepathy/join-pair" class="stack-form">
+      <label class="field-label" for="pairing-input">The pairing code</label>
+      <input id="pairing-input" name="pairing_code" type="text" class="form-input mono" autocomplete="off" spellcheck="false" autocapitalize="characters" required placeholder="427-K7MQ-2XWD">
+      <label class="check-inline"><input type="checkbox" name="sync_key_only" value="1"{% if status.hosted %} checked{% endif %} aria-describedby="sync-only-help-pair"> Keep only the sync key</label>
+      <p class="field-help" id="sync-only-help-pair">This machine syncs and opens none of your backups, whatever the other machine sends.</p>
+      <button type="submit" class="btn btn-primary btn-sm">Join</button>
+    </form>
+  </section>
+  <section class="panel" aria-labelledby="codejoin-h">
+    <h2 id="codejoin-h" class="section-heading">Join with the recovery code</h2>
+    <p class="panel-caption panel-caption-spaced">{% if status.has_key %}This machine has a key already. Join with it as it is, or give the recovery code your other machines joined with.{% else %}The code your other machines joined with, the one cloud backups gave you. On the first machine of a group, leave it empty: joining makes the key and shows you its code.{% endif %}</p>
+    <form method="POST" action="{{ admin }}/cloud/telepathy/join" class="stack-form">
+      <label class="field-label" for="join-code">The recovery code{% if status.has_key %} (or leave it empty){% endif %}</label>
+      <input id="join-code" name="code" type="password" class="form-input mono" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="7Q2M-…" aria-describedby="join-code-help">
+      <p class="field-help" id="join-code-help">It never leaves this machine. Telepathy's key is made from it on the machine.</p>
+      <label class="check-inline"><input type="checkbox" name="sync_key_only" value="1"{% if status.hosted %} checked{% endif %} aria-describedby="sync-only-help-code"> Keep only the sync key</label>
+      <p class="field-help" id="sync-only-help-code">Needs the code. This machine keeps the key telepathy uses and forgets the code, so it opens none of your backups.</p>
+      <button type="submit" class="btn btn-secondary btn-sm">Join</button>
+    </form>
+  </section>
+</div>
+
+{% elif status %}
+{% set j = status.joined %}
+{% set h = status.heard %}
+<section class="panel" aria-labelledby="now-h">
+  <div class="panel-head">
+    <h2 id="now-h" class="section-heading">Now</h2>
+    {% if h and h.group_id %}<span class="panel-meta mono">{{ h.group_id }}</span>{% endif %}
+  </div>
+  {% if not h %}
+  <p class="status-line"><span class="indicator warn">Waiting</span> Joined, and OmniMem hasn't heard from OmniMem Cloud about telepathy yet. A running OmniMem asks within a minute.</p>
+  {% elif h.stopped %}
+  <p class="status-line"><span class="indicator err">Stopped</span> This machine has stopped reading the group's changes. It keeps sending its own.</p>
+  <p class="callout callout-danger">{{ h.stopped }}</p>
+  {% elif not h.group_id %}
+  <p class="status-line"><span class="indicator warn">No group</span> This machine is in no group. Put it in one in the OmniMem Cloud dashboard.</p>
+  {% elif not h.on %}
+  <p class="status-line"><span class="indicator warn">Off</span> Telepathy is off for this group. Switch it on in the OmniMem Cloud dashboard; nothing here needs restarting.</p>
+  {% else %}
+  <p class="status-line"><span class="indicator ok">On</span> In step with the group as of {{ h.at|epoch_datetime }}.</p>
+  {% endif %}
+  <dl class="figure-row">
+    <div><dt>Read to</dt><dd>{{ j.position|thousands }}{% if h %} <span class="text-dim">of {{ h.head|thousands }}</span>{% endif %}</dd></div>
+    <div><dt>Waiting to go</dt><dd>{{ j.outbox|thousands }}</dd></div>
+    <div><dt>Applied</dt><dd>{{ j.applied|thousands }} <span class="text-dim">batches</span></dd></div>
+    <div><dt>Latest snapshot</dt><dd>{% if h and h.snapshot is not none %}to {{ h.snapshot|thousands }}{% else %}<span class="text-dim">none yet</span>{% endif %}</dd></div>
+  </dl>
+  <dl class="props">
+    <div><dt>Joined</dt><dd>{{ j.joined_at|epoch_datetime }}, as <span class="mono">{{ j.instance_id }}</span></dd></div>
+    <div><dt>Key</dt><dd><span class="mono">{{ j.key_id }}</span> {% if j.sync_key_only %}<span class="badge">sync key only</span>{% else %}<span class="text-dim">from the backup key</span>{% endif %}</dd></div>
+  </dl>
+</section>
+
+{% if conflicts.total %}
+<p class="note-bar note-warn"><strong>Two of your machines disagree, and it's your call.</strong>
+  {% if conflicts.trust or conflicts.resolution %}{{ conflicts.trust + conflicts.resolution }} on the <a href="{{ admin }}/contradictions">Contradictions</a> page{% if conflicts.skill %}, and {% endif %}{% endif %}{% if conflicts.skill %}{{ conflicts.skill }} on the <a href="{{ admin }}/skills">Skills</a> page{% endif %}. Each side is named by the machine that said it, and nothing is chosen until you pick.</p>
+{% endif %}
+
+{% if status.nobody_fetches %}
+<p class="note-bar note-warn"><strong>No machine in this group fetches feeds.</strong> Your reading list is shared, and only a machine with <span class="mono">TELEPATHY_FEEDS=true</span> fetches it for the group, so no new articles arrive until one does. Set it on one machine that is usually running{% if not status.fetches_here %}, on its <a href="{{ admin }}/configuration#setting-TELEPATHY_FEEDS">Configuration</a> page{% endif %}.</p>
+{% else %}
+<p class="note-bar">{{ status.fetching }} Your reading list is shared by the group, and its articles reach every machine as memories.</p>
+{% endif %}
+
+{% if h and h.machines %}
+<section class="list-section" aria-labelledby="machines-h">
+  <h2 id="machines-h" class="section-heading">Machines in the group <span class="count-chip">{{ h.machines|length }}</span></h2>
+  <div class="table-scroll" tabindex="0" role="region" aria-labelledby="machines-h">
+  <table class="data-table compact-table">
+    <thead>
+      <tr>
+        <th scope="col">Machine</th>
+        <th scope="col">Last sent</th>
+        <th scope="col">Last read</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in h.machines %}
+      <tr>
+        <th scope="row">{{ m.label }}{% if m.this_machine %} <span class="badge">this one</span>{% endif %}<div class="text-dim mono">{{ m.instance_id }}</div></th>
+        <td>{% if m.pushed_at %}<time>{{ m.pushed_at|epoch_datetime }}</time>{% else %}<span class="text-dim">never</span>{% endif %}</td>
+        <td>{% if m.pulled_at %}<time>{{ m.pulled_at|epoch_datetime }}</time>{% else %}<span class="text-dim">never</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+<div class="dash-grid">
+  <section class="panel" aria-labelledby="pair-h">
+    <h2 id="pair-h" class="section-heading">Add a machine</h2>
+    <p class="panel-caption panel-caption-spaced">Show a short code here and type it on the new machine, instead of the recovery code. Both have to be enrolled and in this group.</p>
+    <form method="POST" action="{{ admin }}/cloud/telepathy/pair" class="stack-form">
+      <label class="check-inline"><input type="checkbox" name="sync_key_only" value="1"{% if j.sync_key_only %} checked disabled{% endif %} aria-describedby="pair-sync-help"> Send only the sync key</label>
+      <p class="field-help" id="pair-sync-help">{% if j.sync_key_only %}This machine holds only the sync key, so that's all it can send.{% else %}For a machine somebody else runs, such as a hosted OmniMem: it syncs and opens none of your backups, which carry your settings and secrets.{% endif %}</p>
+      <button type="submit" class="btn btn-primary btn-sm">Show a pairing code</button>
+    </form>
+    {% if status.pairing %}<p class="text-dim">{{ status.pairing }}</p>{% endif %}
+  </section>
+  <section class="panel" aria-labelledby="leave-h">
+    <h2 id="leave-h" class="section-heading">Leave</h2>
+    <p class="panel-caption panel-caption-spaced">Nothing more is recorded or sent, and every memory here stays exactly as it is, the ones that came from your other machines included. They're yours. The other machines carry on.</p>
+    <form method="POST" action="{{ admin }}/cloud/telepathy/leave" class="stack-form" data-confirm="Leave telepathy? This machine stops syncing and keeps every memory it has.">
+      <button type="submit" class="btn btn-danger btn-sm">Leave telepathy</button>
+    </form>
+  </section>
+</div>
+{% endif %}
+
+<section class="panel" aria-labelledby="sees-h">
+  <div class="panel-head">
+    <h2 id="sees-h" class="section-heading">What OmniMem Cloud can and can't see</h2>
+  </div>
+  <div class="dash-grid">
+    <div>
+      <h3 class="sub-heading">It can see</h3>
+      <ul class="plain-list">
+        <li>Your account and the group.</li>
+        <li>Which of your machines sent each batch of changes, and when.</li>
+        <li>How big a batch is, to within a power of two: each is padded before it's sealed, 1 KiB at the least.</li>
+        <li>The IP address it came from.</li>
+        <li>When a snapshot was taken, by which machine, and how big it is.</li>
+        <li>That two of your machines paired, and when.</li>
+      </ul>
+    </div>
+    <div>
+      <h3 class="sub-heading">It can't see</h3>
+      <ul class="plain-list">
+        <li>What any memory says, its tags, its project or its key.</li>
+        <li>Which kind of memory a change is, or what changed.</li>
+        <li>Your reading list, or which feeds you read.</li>
+        <li>Your recovery code, a pairing code, or any key made from them. They never leave your machines.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="panel-foot">Your settings never travel, and nor does anything that belongs to one machine: sign-ins, recall counts, the audit log. A hosted OmniMem is the one exception to all of this: it is a machine of yours that runs on ours, so it holds the key like any other. Run your own reachable OmniMem if you'd rather nobody did.</p>
+</section>
+{% endblock %}
