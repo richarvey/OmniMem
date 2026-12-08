@@ -588,12 +588,21 @@ mod tests {
             "rejected",
             true,
         );
-        assert_eq!(merge_sides(std::slice::from_ref(&a1), std::slice::from_ref(&b2)), vec![b2.clone()]);
-        assert_eq!(merge_sides(std::slice::from_ref(&b2), std::slice::from_ref(&a1)), vec![b2.clone()]);
+        assert_eq!(
+            merge_sides(std::slice::from_ref(&a1), std::slice::from_ref(&b2)),
+            vec![b2.clone()]
+        );
+        assert_eq!(
+            merge_sides(std::slice::from_ref(&b2), std::slice::from_ref(&a1)),
+            vec![b2.clone()]
+        );
         let c3 = side("inst_c", 3, &[("inst_c", 3)], "candidate", false);
         let both = merge_sides(std::slice::from_ref(&b2), std::slice::from_ref(&c3));
         assert_eq!(both.len(), 2);
-        assert_eq!(both, merge_sides(std::slice::from_ref(&c3), std::slice::from_ref(&b2)));
+        assert_eq!(
+            both,
+            merge_sides(std::slice::from_ref(&c3), std::slice::from_ref(&b2))
+        );
         // A machine that changed it twice before sending is still one side
         // after the other: its vector has seen what it replaced.
         let a5 = side("inst_a", 5, &[("inst_a", 5)], "rejected", true);
@@ -607,7 +616,10 @@ mod tests {
             "1796000000009-0000-inst_a",
             true,
         );
-        assert_eq!(merge_sides(&both, std::slice::from_ref(&settled)), vec![settled]);
+        assert_eq!(
+            merge_sides(&both, std::slice::from_ref(&settled)),
+            vec![settled]
+        );
     }
 
     #[test]
