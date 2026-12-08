@@ -19,10 +19,11 @@ The relay can't read what it carries. All merging happens on the user's machines
 
 In scope:
 
-- Syncing memories, experience and dead ends, contradiction links and resolutions, trust, accepted skills, suppressions, and forgets between the machines on one OmniMem Cloud account.
+- Syncing memories, experience and dead ends, contradiction links and resolutions, trust, accepted skills, suppressions, and forgets between the machines in one **group** on an OmniMem Cloud account.
+- Groups in OmniMem Cloud: an account can hold several instances, hosted ones included, and gathers them into groups. Telepathy works within a group.
 - An outbox written in the change's own transaction, hybrid logical clocks, sealing with a key derived from the backup recovery code, and a merge rule for each kind of data.
 - Questions in the panel for the conflicts that are a person's call.
-- The relay on the Workers control plane (`omnimem-cloud-workers`): one ordered log per account, with snapshots for new machines and compaction.
+- The relay on the Workers control plane (`omnimem-cloud-workers`): one ordered log per group, with snapshots for new machines and compaction.
 
 Out of scope:
 
@@ -41,10 +42,12 @@ Ric decided (2026-12-08):
 - **Suppressions sync.** Suppressing a topic on one machine suppresses it on all of them.
 - **The hosted instance stays in the product**, as the endpoint for hosted agents (claude.ai, Mistral's) that can't reach a laptop. It joins as one more machine and so holds the key. The user accepts that when they buy one, and the product and the pricing page say so plainly. Running your own reachable instance avoids it.
 - **A telepathy-only plan** is the entry point, at about £2.50.
+- **Groups** (decided with the build, 2026-12-08): OmniMem Cloud lets an account hold several instances, hosted ones included, in a group, and telepathy syncs the machines in one group. A person with a work group and a home group keeps the two apart.
+- **Off until enrolled and joined.** A machine syncs only when it is enrolled in OmniMem Cloud, its group has telepathy switched on there, and `omnimem telepathy join` has been run on it. Nothing is recorded for syncing before that.
 
 Interpretations taken here, to confirm:
 
-- £2.50 is a month. A hosted instance includes telepathy.
+- £2.50 is a month, for a group. A hosted instance includes telepathy.
 - It ships in 7.3, not 7.2, which is at its second release candidate. It's off until a machine joins (`TELEPATHY`, default `false`).
 - The sync key comes from the backup recovery code, so one code recovers backups and joins machines. It is a separate key (HKDF with its own `info`), so a leaked sync key opens no backup and the other way round.
 - How many machines the £2.50 plan allows (five is suggested here).
@@ -59,7 +62,7 @@ It never sees:
 
 It does see:
 
-- the account;
+- the account and the group;
 - which enrolled instance sent each change;
 - when it was sent;
 - its sealed size;
@@ -72,9 +75,9 @@ The cloud doc's promise ("It never holds a memory … or anything that could rea
 ## Architecture
 
 ```
-machine A ─┐  outbox ─▶ seal ─▶ POST /telepathy/push   ┌─ Durable Object per account
-machine B ─┼─────────────────────────────────────────▶ ├─ ordered log: seq, machine, time, size, ciphertext
-hosted  H ─┘  ◀─ open ◀─ GET /telepathy/pull?after=n ─ └─ snapshots in R2 (sealed)
+machine A ─┐  outbox ─▶ seal ─▶ POST …/telepathy/batches      ┌─ one Durable Object per group
+machine B ─┼──────────────────────────────────────────────────▶ ├─ log: seq, machine, time, size, ciphertext
+hosted  H ─┘  ◀─ open ◀─ GET …/telepathy/batches/<after> ────── └─ snapshots in R2, sealed (phase 2)
               apply (merge rules) ─▶ local store, audited as Actor::Telepathy
 ```
 
@@ -103,7 +106,7 @@ The additional data is the format version, the origin instance id and the batch'
 
 ### The relay
 
-The relay lives in `omnimem-cloud-workers`, with one Durable Object per account:
+The relay lives in `omnimem-cloud-workers`, with one Durable Object per group. The wire format is below, under Wire protocol.
 
 - `POST /telepathy/push` is signed with the instance's Ed25519 key, as reports are (`Via::Report`). The relay checks that the instance belongs to the account, gives the batch the next `seq` and stores it. It refuses a batch over 1 MiB, and an instance pushing more than its plan's rate.
 - `GET /telepathy/pull?after=<seq>` returns the batches after `seq`, and waits up to 25 seconds when there are none, so a change reaches the other machines within seconds. It never returns a machine's own batches to it.
@@ -135,6 +138,116 @@ Compaction is also how a forget leaves the relay. A forgotten memory's earlier c
 
 A machine that has been offline longer than the log keeps (30 days) starts again from the snapshot, keeping whatever it wrote while away in its outbox.
 
+## Wire protocol
+
+This is the contract between OmniMem and `omnimem-cloud-workers`. It extends `docs/protocol.md` there. Every instance request is signed as that document says (`omnimem-cloud-v1`, method, path, timestamp, body SHA-256). The path is signed and the query string isn't, so anything that matters goes in the path.
+
+### Groups (the owner)
+
+Until accounts and the dashboard exist, these take `Authorization: Bearer <ADMIN_TOKEN>`, like the other owner routes:
+
+- `POST /v1/groups` with `{"account": "…", "name": "home"}` answers `201 {"group_id": "grp_…"}`. A name is 1 to 64 letters, digits, spaces and `. _ -`, and is unique in its account.
+- `GET /v1/groups?account=…` lists the account's groups. Each comes with:
+  - its instances (id, label, last push and pull);
+  - telepathy (`on`, `paid_until`);
+  - the log's size and head.
+- `PUT /v1/instances/<id>/group` with `{"group_id": "grp_…"}` puts an instance in a group, or `null` takes it out. An instance is in at most one group, and only a group of its own account (`409` otherwise).
+- `PUT /v1/groups/<group_id>/telepathy` with `{"on": true}`, and `"paid_until"`, works as a tunnel's switch does: switching on a group that isn't paid for answers `402`.
+- `POST /v1/groups/<group_id>/telepathy/checkout` and `/billing` are Stripe's pages, as for backups, with `product: "telepathy"` and `group_id` on the subscription.
+- `DELETE /v1/groups/<group_id>` deletes an empty group and its log (`409` while it holds an instance).
+
+### Asking
+
+```http
+POST /v1/instances/<id>/telepathy/ask
+{"key_id": "0123456789abcdef"}
+```
+
+`key_id` is the first 16 hex digits of `SHA-256("omnimem-telepathy-key-id\n" || sync key)`, or `null` before the machine has a key. The answer:
+
+```http
+200
+{"on": true, "group_id": "grp_…", "key_id": "0123456789abcdef", "head": 42, "floor": 0,
+ "machines": [{"instance_id": "inst_…", "label": "laptop", "pushed_at": 1796000000, "pulled_at": 1796000100}],
+ "ask_again_seconds": 300}
+```
+
+- `on` is false when the instance is in no group, or its group has telepathy off or unpaid. Then `group_id` may be `null` and the other fields are left out, and the machine neither pushes nor pulls.
+- `key_id` is the group's key: the first one any machine pushed with, kept until the log is empty again. A machine whose key differs is told so here and refused at push (`409`). That way two machines set up with different recovery codes never feed one log.
+- `head` is the newest `seq`, and `floor` the oldest still kept. A machine whose position is below `floor` has to start again from a snapshot. Snapshots are phase 2; until then the log isn't compacted and `floor` is 0.
+
+### Pushing
+
+```http
+POST /v1/instances/<id>/telepathy/batches
+X-OmniMem-Key-Id: 0123456789abcdef
+X-OmniMem-Content-SHA256: <hex>
+<the sealed batch, bytes>
+```
+
+Signed over the digest in the header, as a backup part is. At most 1 MiB. The answer is `201 {"seq": 43}`. The refusals:
+
+- `402` when telepathy is off for the group;
+- `409` for another key;
+- `413` over the size;
+- `429` past 120 batches a minute from one instance;
+- `507` once the group's log holds 512 MiB.
+
+### Pulling
+
+```http
+GET /v1/instances/<id>/telepathy/batches/<after>?wait=25
+```
+
+Signed, with an empty body. `after` is in the path so it is signed. It answers the batches with `seq > after`, oldest first, up to 4 MiB:
+
+```http
+200
+{"batches": [{"seq": 43, "from": "inst_…", "at": 1796000200, "data": "<base64url>"}], "head": 43, "more": false}
+```
+
+- The machine's own batches are left out, but `head` still moves past them, so it never asks for them again.
+- With none waiting, the relay holds the request for up to `wait` seconds (at most 25). It answers as soon as one arrives, or with an empty list.
+- `410` when `after` is below `floor`.
+
+Every signed request needs a timestamp newer than the last, to the second, so one machine sends at most one a second across everything it asks the cloud. A held pull is one of those, which is why a machine waits for it to come back before pushing again.
+
+### A sealed batch
+
+```
+version   1 byte, 1
+batch_id  26 bytes, a ULID in ASCII
+nonce     12 bytes
+sealed    ChaCha20-Poly1305(sync key, nonce, aad, plaintext)
+aad       "omnimem-telepathy-v1\n" + group_id + "\n" + origin instance id + "\n" + batch_id
+```
+
+The sync key is `HKDF-SHA256(salt "omnimem-telepathy-v1", ikm = the backup key, info "sync")`.
+
+The receiver builds the additional data from the group it is in, the relay's `from` and the batch's own id. So a batch moved to another group, or under another machine's name, doesn't open. A machine applies each `batch_id` once, so a batch sent twice, or replayed at another `seq`, changes nothing.
+
+The plaintext is JSON:
+
+```json
+{"v": 1, "model": "sentence-transformers/all-MiniLM-L6-v2", "records": [ … ]}
+```
+
+`model` is the sender's `EMBEDDING_MODEL`. A batch from another model stops the pull, and the panel says why. Each record carries what one key looks like now, and when each part last changed:
+
+```json
+{"kind": "memory", "key": "mem:episodic:01M…", "stamps": {"content": "<hlc>", "tags": "<hlc>", …}, "fields": {"content": "…", "tags": [ … ], …}}
+{"kind": "forget", "key": "mem:episodic:01M…", "hlc": "<hlc>"}
+{"kind": "suppress", "topic": "…", "on": true, "hlc": "<hlc>"}
+```
+
+A hybrid logical clock is written `<wall ms, 13 digits>-<counter, 4 digits>-<instance id>`, so comparing two as strings compares them as clocks.
+
+Records are state, not operations. A machine that edits one memory five times between pushes sends it once, as it is now, with a stamp on each field. The receiver keeps, per field, whichever side has the later stamp.
+
+That is the "latest change wins, per field" rule in the table below. It makes applying a record twice, or two records in either order, come out the same.
+
+In phase 1 a memory's trust, its contradiction links and resolutions, and its counts and recall bookkeeping stay out of the record. A memory that arrives new takes the trust a restore would give it. Phase 3 brings those fields in, with the conflict rules below.
+
 ## Merge rules
 
 | Data | Rule |
@@ -163,11 +276,20 @@ A change the receiving machine can't apply (a newer format, a field it doesn't k
 - Context threads (`meta:thread:`) and daydream's transcript index. What daydream writes into memory syncs.
 - The audit log. Each machine audits what it applied, as `Actor::Telepathy` with the origin machine's label.
 
+## Switching it on
+
+There is no setting that switches telepathy on. A machine syncs when, and only when:
+
+1. it is enrolled (`cloud/instance.json`);
+2. it has joined (`cloud/telepathy.json`, written by `omnimem telepathy join` and deleted by `leave`);
+3. the cloud says its group has telepathy on, at each ask.
+
+Before it joins, nothing is written to the outbox, so a machine that never joins pays nothing for the feature. When the group is switched off in the cloud, the machine stops pushing and pulling and keeps what it has.
+
 ## Settings
 
 | Name | Default | Meaning |
 |---|---|---|
-| `TELEPATHY` | `false` | Push and pull. `telepathy join` sets it |
 | `TELEPATHY_FEEDS` | `false` | Whether this machine fetches the reading list (see open questions) |
 
 `.env.example`, `packaging/linux/omnimem.env`, `docs/configuration.md` and the panel's catalogue move together.
@@ -183,7 +305,7 @@ A change the receiving machine can't apply (a newer format, a field it doesn't k
 
 ## Schema
 
-Version 8 adds `telepathy_outbox`, `telepathy_stamps`, `telepathy_tombstones` and `telepathy_state` (the pull position and lease). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
+Version 8 adds `telepathy_outbox` (the keys and topics changed since they were last pushed), `telepathy_stamps`, `telepathy_tombstones` and `telepathy_batches` (the batch ids applied). The pull position is kv (`meta:telepathy:`, which backups leave out). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
 
 ## Tests
 
@@ -199,20 +321,26 @@ Version 8 adds `telepathy_outbox`, `telepathy_stamps`, `telepathy_tombstones` an
 
 ## Phases
 
-1. **Foundations** (this repo):
-   - schema version 8, the outbox, clocks and stamps;
-   - sealing, and a fake relay;
-   - applying memories, experience, forgets and suppressions;
-   - the convergence, forget, echo and plaintext tests.
+1. **Foundations, in both repositories.**
+   - In OmniMem:
+     - schema version 8, the outbox, clocks and stamps;
+     - sealing;
+     - applying memories, experience, forgets and suppressions as state records;
+     - the client loop (ask, push, pull, apply), and `telepathy join`, `status` and `leave`;
+     - the convergence, forget, echo, tamper and plaintext tests against an in-process fake relay.
+   - In `omnimem-cloud-workers`:
+     - groups (D1, the owner routes);
+     - the relay as a Durable Object per group (ask, push, pull with a held wait);
+     - Stripe for telepathy;
+     - the protocol doc and tests.
 
    Nothing in this phase can conflict, and it already shares dead ends.
-2. **The relay** (`omnimem-cloud-workers`):
-   - push, pull and long-poll;
-   - snapshots, leases and compaction;
-   - `telepathy join`, `pair`, `status` and `leave`;
-   - padding and batching;
-   - the real run.
-3. **Fields and conflicts**: latest-change-wins for the remaining fields; trust, resolutions and skills, with their panel questions.
+2. **Snapshots and pairing**:
+   - snapshots, leases and compaction, with `floor` and `410`;
+   - `telepathy pair`;
+   - padding;
+   - the real run across three machines.
+3. **Fields and conflicts**: trust, contradiction links, resolutions and skills in the record, with their panel questions.
 4. **Project state, feeds, and the hosted instance**:
    - per-machine project state in the briefing;
    - the reading list;
