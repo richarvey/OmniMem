@@ -331,6 +331,10 @@ CREATE TABLE scrub_fingerprints (
 ///   as a hybrid logical clock; topics under `topics:suppressed`.
 /// - `telepathy_tombstones`: forgotten keys, and when.
 /// - `telepathy_batches`: the batches from other machines applied here.
+/// - `telepathy_registers`: a memory's trust, and an accepted skill, as each
+///   machine last set it, with the clocks of every change it has seen, so
+///   two made without seeing each other can be told from one made after the
+///   other ([`REGISTERS`]).
 const V8: &str = r"
 CREATE TABLE telepathy_outbox (
     kind TEXT NOT NULL CHECK (kind IN ('memory', 'topic')),
@@ -357,6 +361,17 @@ CREATE TABLE telepathy_batches (
     batch_id   TEXT PRIMARY KEY NOT NULL,
     origin     TEXT NOT NULL,
     applied_at REAL NOT NULL
+) STRICT;
+";
+
+/// Telepathy's registers (phase 3), part of version 8. On its own so a 7.3
+/// development store already at 8 from before phase 3 gains the table too.
+const REGISTERS: &str = r"
+CREATE TABLE IF NOT EXISTS telepathy_registers (
+    key   TEXT NOT NULL,
+    name  TEXT NOT NULL CHECK (name IN ('trust', 'skill')),
+    sides TEXT NOT NULL CHECK (json_valid(sides)),
+    PRIMARY KEY (key, name)
 ) STRICT;
 ";
 
@@ -518,7 +533,12 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         )?;
     }
     if version < 8 {
-        conn.execute_batch(&format!("BEGIN; {V8} PRAGMA user_version = 8; COMMIT;"))?;
+        conn.execute_batch(&format!(
+            "BEGIN; {V8} {REGISTERS} PRAGMA user_version = 8; COMMIT;"
+        ))?;
+    } else {
+        // A 7.3 development store from before phase 3 lacks the registers.
+        conn.execute_batch(REGISTERS)?;
     }
     conn.execute_batch(&ensured_indexes())?;
     ensure_vector_generation(conn)?;
@@ -927,6 +947,7 @@ mod tests {
             "telepathy_stamps",
             "telepathy_tombstones",
             "telepathy_batches",
+            "telepathy_registers",
         ] {
             let n: i64 = conn
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))

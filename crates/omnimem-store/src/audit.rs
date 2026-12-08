@@ -160,6 +160,8 @@ pub struct Op {
     reason: Option<String>,
     detail: Option<Map<String, Value>>,
     fold_into: Option<String>,
+    person: bool,
+    settles: bool,
 }
 
 impl Op {
@@ -193,6 +195,27 @@ impl Op {
         if let Value::Object(map) = detail {
             self.detail = Some(map);
         }
+        self
+    }
+
+    /// A person made this change, as a click in the panel or a command is
+    /// one: an agent's request a person accepted when asked (elicitation),
+    /// say. Telepathy carries it, since another machine lets an incoming
+    /// change raise trust, or write a skill, only when a person made it.
+    /// The panel and the CLI are a person's already ([`Actor::Panel`],
+    /// [`Actor::Cli`]). An operation nested inside takes it from this one.
+    #[must_use]
+    pub fn person(mut self) -> Self {
+        self.person = true;
+        self
+    }
+
+    /// This write settles a telepathy conflict: what it writes is sent as a
+    /// change made after every side of it, even where the value is one the
+    /// memory already holds.
+    #[must_use]
+    pub fn settles(mut self) -> Self {
+        self.settles = true;
         self
     }
 
@@ -270,6 +293,9 @@ pub fn op(mut op: Op) -> OpGuard {
         if op.reason.is_none() {
             op.reason = ambient.op.as_ref().and_then(|o| o.reason.clone());
         }
+        let outer = ambient.op.as_ref();
+        op.person |= outer.is_some_and(|o| o.person);
+        op.settles |= outer.is_some_and(|o| o.settles);
         ambient.op.replace(op)
     });
     OpGuard { previous }
@@ -374,7 +400,7 @@ fn wanted(name: &str, full: bool) -> bool {
 // facts that moved, a suppression, a contradiction link's other side, a
 // resolution's choice, a project and the scrub count itself. Everything
 // else in a row that isn't in `KEPT` is a field only `full` records.
-const BOOKKEEPING: [&str; 17] = [
+const BOOKKEEPING: [&str; 18] = [
     "namespace",
     "trust_action",
     "other_fields",
@@ -392,6 +418,8 @@ const BOOKKEEPING: [&str; 17] = [
     "scrubbed",
     "trust_offered",
     "sessions",
+    // Which machine's side of a telepathy conflict a person chose.
+    "chosen",
 ];
 
 /// Empty what earlier rows said about `key`, keeping who, when, the action
@@ -593,6 +621,11 @@ pub(crate) struct Recorder {
     pub(crate) actor_now: Actor,
     /// Whether this call's changes go in telepathy's outbox (`telepathy.rs`).
     pub(crate) sync: crate::telepathy::Sync,
+    /// Whether a person made this call's changes ([`Op::person`], or the
+    /// panel or the CLI), read whatever the level, for telepathy.
+    pub(crate) person_now: bool,
+    /// Whether this call settles a telepathy conflict ([`Op::settles`]).
+    pub(crate) settles_now: bool,
 }
 
 impl Store {
@@ -604,6 +637,15 @@ impl Store {
         } else {
             AMBIENT.with(|a| a.borrow().clone())
         };
+        let (actor_now, person, settles) = AMBIENT.with(|a| {
+            let a = a.borrow();
+            let op = a.op.as_ref();
+            (
+                a.actor.unwrap_or(Actor::Unknown),
+                op.is_some_and(|o| o.person),
+                op.is_some_and(|o| o.settles),
+            )
+        });
         Recorder {
             level,
             actor: ambient.actor.unwrap_or(Actor::Unknown),
@@ -612,8 +654,10 @@ impl Store {
             at: now(),
             folded: Vec::new(),
             scrubbed: std::collections::HashMap::new(),
-            actor_now: AMBIENT.with(|a| a.borrow().actor).unwrap_or(Actor::Unknown),
+            actor_now,
             sync: crate::telepathy::Sync::Unknown,
+            person_now: person || matches!(actor_now, Actor::Panel | Actor::Cli),
+            settles_now: settles,
         }
     }
 

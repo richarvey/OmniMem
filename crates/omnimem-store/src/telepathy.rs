@@ -17,6 +17,10 @@
 //!   tombstone wins: anything that arrives later for that key is dropped.
 //! - **Batches** (`telepathy_batches`): every batch id applied, so a batch
 //!   sent twice, or replayed at another `seq`, changes nothing.
+//! - **Registers** (`telepathy_registers`, phase 3): a memory's trust and a
+//!   skill, kept with what each change had seen, so two made apart become a
+//!   question for a person ([`Store::telepathy_conflicts`]) rather than
+//!   one quietly winning (`telepathy_merge.rs`).
 //!
 //! The outbox and stamps are written by the audit recorder, in the change's
 //! own transaction, from the same write paths that record themselves in the
@@ -30,6 +34,10 @@ use serde_json::{Map, Value, json};
 
 use crate::audit::{Actor, Recorder, SUPPRESSED_TOPICS, enter};
 use crate::store::{Fields, load_fields, memory_namespace, validate_key, vector_generation};
+use crate::telepathy_merge::{
+    self as merge, SKILL, Side, TRUST, TRUST_FIELDS, UNION_FIELDS, drop_registers, register_of,
+    registers_of, save_register,
+};
 use crate::time::now;
 use crate::{Result, Store, StoreError};
 use omnimem_core::{Namespace, TextEmbedder, content_hash};
@@ -37,46 +45,63 @@ use omnimem_core::{Namespace, TextEmbedder, content_hash};
 /// The key topic stamps are kept under: the suppressed-topics set.
 pub const TOPICS_KEY: &str = SUPPRESSED_TOPICS;
 
-/// The memory fields that never travel in phase 1. Each belongs to this
-/// machine, or to a later phase with conflict rules of its own:
+/// The memory fields that never travel. Each belongs to this machine:
 ///
-/// - trust and what goes with it (`trust`, `trust_prior`, `retired_at`):
-///   a person's call on each machine until phase 3;
-/// - contradiction links and resolutions (`contradictions`, and the
-///   `superseded_by` and `supersedes` a resolution writes): phase 3;
 /// - recall bookkeeping (`recall_count`, `last_recalled`, `access_count`,
 ///   `last_accessed`);
 /// - what the store derives itself (`content_hash`, from the content) and
-///   the vector, which never travels: each machine embeds what it receives.
-pub const NOT_SYNCED: [&str; 13] = [
-    "trust",
-    "trust_prior",
-    "retired_at",
-    "contradictions",
-    "superseded_by",
-    "supersedes",
+///   the vector, which never travels: each machine embeds what it receives;
+/// - a skill's pending draft (`proposal`), which waits for this machine's
+///   person.
+///
+/// Phase 3 took trust, contradiction links and resolutions off this list.
+/// Trust travels in a register of its own ([`TRUST_FIELDS`]), links and
+/// abandoned approaches as unions ([`UNION_FIELDS`]), and the supersession a
+/// resolution writes (`superseded_by`, `supersedes`) as ordinary fields.
+pub const NOT_SYNCED: [&str; 7] = [
     "recall_count",
     "last_recalled",
     "access_count",
     "last_accessed",
     "content_hash",
     "vector",
-    // Accepted skills are phase 3; a skill's pending draft never travels.
     "proposal",
 ];
 
-/// Whether a field of a memory travels.
-pub fn field_syncs(name: &str) -> bool {
+/// Whether a field of a memory travels at all, in a record's fields or in
+/// its trust register.
+pub fn field_travels(name: &str) -> bool {
     !NOT_SYNCED.contains(&name)
 }
 
-/// The namespaces whose memories travel in phase 1. Skills wait for phase 3,
-/// where an accepted body has rules of its own.
+/// Whether a field of a memory travels as a stamped field of the record
+/// (latest change wins, or a union for [`UNION_FIELDS`]). Trust travels in
+/// its register instead.
+pub fn field_syncs(name: &str) -> bool {
+    field_travels(name) && !TRUST_FIELDS.contains(&name)
+}
+
+/// The namespaces whose memories travel: all of them. A skill travels as
+/// one register, the accepted body and everything with it
+/// ([`crate::telepathy_merge::SKILL`]).
 pub fn key_syncs(key: &str) -> bool {
-    matches!(
-        memory_namespace(key),
-        Ok(Namespace::Episodic | Namespace::Project | Namespace::Knowledge | Namespace::Preference)
-    )
+    memory_namespace(key).is_ok()
+}
+
+fn is_skill(key: &str) -> bool {
+    matches!(memory_namespace(key), Ok(Namespace::Skill))
+}
+
+/// The format of a batch's and a snapshot's plaintext (`"v"`) this version
+/// writes. Version 2 is phase 3: memory records carry `registers`, and
+/// links, resolutions, supersession and skills. A phase 1 or 2 machine
+/// reads only version 1, so it stops at a version 2 batch and says to
+/// update, rather than drop what it can't merge.
+pub const RECORD_VERSION: u64 = 2;
+
+/// The plaintext versions this version reads.
+pub fn reads_version(v: u64) -> bool {
+    v == 1 || v == 2
 }
 
 /// The longest value a record may carry for one field. Generous (a memory's
@@ -270,14 +295,28 @@ impl Recorder {
             Some(new) => {
                 let empty = Fields::new();
                 let old = old.unwrap_or(&empty);
-                let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
                 let mut changed = false;
-                for name in names {
-                    if !field_syncs(name) || old.get(name) == new.get(name) {
-                        continue;
+                if is_skill(key) {
+                    // A skill travels whole, as the body a person accepted.
+                    let value = travelling(new);
+                    if self.settles_now || value != travelling(old) {
+                        self.set_register(conn, key, SKILL, value, &hlc)?;
+                        changed = true;
                     }
-                    stamp(conn, key, name, &hlc)?;
-                    changed = true;
+                } else {
+                    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+                    for name in names {
+                        if !field_syncs(name) || old.get(name) == new.get(name) {
+                            continue;
+                        }
+                        stamp(conn, key, name, &hlc)?;
+                        changed = true;
+                    }
+                    let trust = trust_fields(new);
+                    if self.settles_now || trust != trust_fields(old) {
+                        self.set_register(conn, key, TRUST, trust, &hlc)?;
+                        changed = true;
+                    }
                 }
                 if !changed {
                     return Ok(());
@@ -285,6 +324,24 @@ impl Recorder {
             }
         }
         dirty(conn, "memory", key, &hlc)
+    }
+
+    /// This machine changed a register: its new side follows every side it
+    /// held, so it replaces them everywhere it arrives.
+    fn set_register(
+        &self,
+        conn: &Connection,
+        key: &str,
+        name: &str,
+        value: Fields,
+        hlc: &str,
+    ) -> Result<()> {
+        let Some(me) = Hlc::parse(hlc).map(|h| h.node) else {
+            return Ok(());
+        };
+        let held = register_of(conn, key, name)?;
+        let side = merge::local_side(&held, value, &me, hlc, self.person_now);
+        save_register(conn, key, name, &[side])
     }
 
     /// Topics suppressed or unsuppressed here.
@@ -313,6 +370,23 @@ impl Recorder {
     }
 }
 
+/// The fields of a memory that travel.
+fn travelling(fields: &Fields) -> Fields {
+    fields
+        .iter()
+        .filter(|(name, _)| field_travels(name))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// A memory's trust fields, as it holds them.
+fn trust_fields(fields: &Fields) -> Fields {
+    TRUST_FIELDS
+        .iter()
+        .filter_map(|name| fields.get(*name).map(|v| ((*name).to_owned(), v.clone())))
+        .collect()
+}
+
 fn stamp(conn: &Connection, key: &str, field: &str, hlc: &str) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO telepathy_stamps (key, field, hlc) VALUES (?1, ?2, ?3)
@@ -339,7 +413,7 @@ fn tombstone(conn: &Connection, key: &str, hlc: &str) -> Result<()> {
     .execute(params![key, hlc])?;
     conn.prepare_cached("DELETE FROM telepathy_stamps WHERE key = ?1")?
         .execute([key])?;
-    Ok(())
+    drop_registers(conn, key)
 }
 
 fn tombstone_of(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -371,6 +445,9 @@ pub enum SyncRecord {
         key: String,
         stamps: BTreeMap<String, String>,
         fields: Fields,
+        /// The memory's trust, or a skill's accepted body, as registers
+        /// (`telepathy_merge.rs`): empty in a version 1 record.
+        registers: BTreeMap<String, Vec<Side>>,
     },
     Forget {
         key: String,
@@ -406,7 +483,7 @@ fn stored_value(value: &Value) -> Option<String> {
     }
 }
 
-fn is_field_name(name: &str) -> bool {
+pub(crate) fn is_field_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -429,12 +506,23 @@ impl SyncRecord {
                 key,
                 stamps,
                 fields,
+                registers,
             } => {
                 let fields: Map<String, Value> = fields
                     .iter()
                     .map(|(name, raw)| (name.clone(), wire_value(name, raw)))
                     .collect();
-                json!({"kind": "memory", "key": key, "stamps": stamps, "fields": fields})
+                let mut out =
+                    json!({"kind": "memory", "key": key, "stamps": stamps, "fields": fields});
+                if !registers.is_empty() {
+                    out["registers"] = Value::Object(
+                        registers
+                            .iter()
+                            .map(|(name, sides)| (name.clone(), merge::sides_to_value(sides)))
+                            .collect(),
+                    );
+                }
+                out
             }
             Self::Forget { key, hlc } => json!({"kind": "forget", "key": key, "hlc": hlc}),
             Self::Suppress { topic, on, hlc } => {
@@ -486,10 +574,37 @@ impl SyncRecord {
                     }
                     fields.insert(name.clone(), stored);
                 }
+                let mut registers = BTreeMap::new();
+                if let Some(raw) = object.get("registers") {
+                    let raw = raw
+                        .as_object()
+                        .ok_or("a memory record's registers aren't")?;
+                    for (name, sides) in raw {
+                        let fits = match name.as_str() {
+                            TRUST => !is_skill(key),
+                            SKILL => is_skill(key),
+                            _ => false,
+                        };
+                        if !fits {
+                            return Err(format!(
+                                "a memory record has a register {:?} this version doesn't merge there",
+                                name.chars().take(32).collect::<String>()
+                            ));
+                        }
+                        registers.insert(name.clone(), merge::sides_from_value(sides)?);
+                    }
+                }
+                if is_skill(key) && !fields.is_empty() {
+                    return Err(
+                        "a skill's record carries fields, where this version merges a skill whole"
+                            .into(),
+                    );
+                }
                 Ok(Self::Memory {
                     key: key.to_owned(),
                     stamps,
                     fields,
+                    registers,
                 })
             }
             Some("forget") => {
@@ -528,7 +643,13 @@ impl SyncRecord {
     /// Every clock the record carries.
     fn clocks(&self) -> Vec<&str> {
         match self {
-            Self::Memory { stamps, .. } => stamps.values().map(String::as_str).collect(),
+            Self::Memory {
+                stamps, registers, ..
+            } => stamps
+                .values()
+                .chain(registers.values().flatten().flat_map(|s| s.vv.values()))
+                .map(String::as_str)
+                .collect(),
             Self::Forget { hlc, .. } | Self::Suppress { hlc, .. } => vec![hlc.as_str()],
         }
     }
@@ -620,11 +741,7 @@ impl Store {
         let hlc = tick(&tx)?.expect("joined just now");
         let mut seeded = 0;
         let rows: Vec<(String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT key, fields FROM memories
-                 WHERE namespace IN ('episodic', 'project', 'knowledge', 'preference')
-                 ORDER BY key",
-            )?;
+            let mut stmt = tx.prepare("SELECT key, fields FROM memories ORDER BY key")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
@@ -633,8 +750,23 @@ impl Store {
                 continue;
             }
             let fields = crate::store::parse_fields(&key, &raw)?;
-            for name in fields.keys().filter(|n| field_syncs(n)) {
-                stamp(&tx, &key, name, &hlc)?;
+            // What is already here was decided before this machine joined,
+            // so nobody can say a person made it: elsewhere it raises no
+            // trust and writes no skill without a person there.
+            if is_skill(&key) {
+                let held = register_of(&tx, &key, SKILL)?;
+                let side = merge::local_side(&held, travelling(&fields), origin, &hlc, false);
+                save_register(&tx, &key, SKILL, &[side])?;
+            } else {
+                for name in fields.keys().filter(|n| field_syncs(n)) {
+                    stamp(&tx, &key, name, &hlc)?;
+                }
+                let trust = trust_fields(&fields);
+                if !trust.is_empty() {
+                    let held = register_of(&tx, &key, TRUST)?;
+                    let side = merge::local_side(&held, trust, origin, &hlc, false);
+                    save_register(&tx, &key, TRUST, &[side])?;
+                }
             }
             dirty(&tx, "memory", &key, &hlc)?;
             seeded += 1;
@@ -657,6 +789,7 @@ impl Store {
         let was = tx.execute("DELETE FROM store_meta WHERE name = ?1", [CLOCK])? > 0;
         tx.execute("DELETE FROM telepathy_outbox", [])?;
         tx.execute("DELETE FROM telepathy_stamps", [])?;
+        tx.execute("DELETE FROM telepathy_registers", [])?;
         tx.commit()?;
         Ok(was)
     }
@@ -705,19 +838,7 @@ impl Store {
                     hlc: stamp,
                 })
             } else if let Some(fields) = load_fields(&conn, &key)? {
-                let stamps = stamps_of(&conn, &key)?;
-                let fields = fields
-                    .into_iter()
-                    .filter(|(name, _)| field_syncs(name) && stamps.contains_key(name))
-                    .collect();
-                Some(SyncRecord::Memory {
-                    key: key.clone(),
-                    stamps: stamps
-                        .into_iter()
-                        .filter(|(name, _)| field_syncs(name))
-                        .collect(),
-                    fields,
-                })
+                Some(memory_record(&conn, &key, fields)?)
             } else {
                 tombstone_of(&conn, &key)?.map(|hlc| SyncRecord::Forget {
                     key: key.clone(),
@@ -815,11 +936,7 @@ impl Store {
         }
         let mut records = Vec::new();
         let rows: Vec<(String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT key, fields FROM memories
-                 WHERE namespace IN ('episodic', 'project', 'knowledge', 'preference')
-                 ORDER BY key",
-            )?;
+            let mut stmt = tx.prepare("SELECT key, fields FROM memories ORDER BY key")?;
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
@@ -827,22 +944,14 @@ impl Store {
             if !key_syncs(&key) {
                 continue;
             }
-            let stamps: BTreeMap<String, String> = stamps_of(&tx, &key)?
-                .into_iter()
-                .filter(|(name, _)| field_syncs(name))
-                .collect();
-            if stamps.is_empty() {
+            let fields = crate::store::parse_fields(&key, &raw)?;
+            let record = memory_record(&tx, &key, fields)?;
+            if matches!(&record, SyncRecord::Memory { stamps, registers, .. }
+                if stamps.is_empty() && registers.is_empty())
+            {
                 continue;
             }
-            let fields = crate::store::parse_fields(&key, &raw)?
-                .into_iter()
-                .filter(|(name, _)| stamps.contains_key(name))
-                .collect();
-            records.push(SyncRecord::Memory {
-                key,
-                stamps,
-                fields,
-            });
+            records.push(record);
         }
         let tombstones: Vec<(String, String)> = {
             let mut stmt = tx.prepare("SELECT key, hlc FROM telepathy_tombstones ORDER BY key")?;
@@ -923,12 +1032,16 @@ impl Store {
                         key,
                         stamps,
                         fields,
+                        registers,
                     } => apply_memory(
                         &tx,
                         &mut audit,
-                        key,
-                        stamps,
-                        fields,
+                        Incoming {
+                            key,
+                            stamps,
+                            fields,
+                            registers,
+                        },
                         &self.origin_id,
                         &mut to_embed,
                     )?,
@@ -1003,11 +1116,7 @@ fn forget_what_left(
         })
         .collect();
     let keys: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT key FROM memories
-             WHERE namespace IN ('episodic', 'project', 'knowledge', 'preference')
-             ORDER BY key",
-        )?;
+        let mut stmt = conn.prepare("SELECT key FROM memories ORDER BY key")?;
         stmt.query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
@@ -1017,7 +1126,12 @@ fn forget_what_left(
             continue;
         }
         let stamps = stamps_of(conn, &key)?;
-        let Some(first) = stamps.values().min() else {
+        let registers = registers_of(conn, &key)?;
+        let Some(first) = stamps
+            .values()
+            .chain(registers.values().flatten().map(|s| &s.at))
+            .min()
+        else {
             continue;
         };
         if first.as_str() > catch_up.synced {
@@ -1036,17 +1150,58 @@ fn forget_what_left(
     Ok(gone)
 }
 
+/// One memory record, as [`apply_memory`] takes it.
+struct Incoming<'a> {
+    key: &'a str,
+    stamps: &'a BTreeMap<String, String>,
+    fields: &'a Fields,
+    registers: &'a BTreeMap<String, Vec<Side>>,
+}
+
+/// The record a memory sends as it is now: every stamped field that travels
+/// with its stamp, and its registers.
+fn memory_record(conn: &Connection, key: &str, fields: Fields) -> Result<SyncRecord> {
+    let stamps: BTreeMap<String, String> = stamps_of(conn, key)?
+        .into_iter()
+        .filter(|(name, _)| field_syncs(name) && !is_skill(key))
+        .collect();
+    let fields = fields
+        .into_iter()
+        .filter(|(name, _)| stamps.contains_key(name))
+        .collect();
+    Ok(SyncRecord::Memory {
+        key: key.to_owned(),
+        stamps,
+        fields,
+        registers: registers_of(conn, key)?,
+    })
+}
+
 /// Merge one memory record into the store. Returns whether anything here
 /// changed.
+///
+/// - A stamped field takes whichever side changed it later, except a list
+///   that is only added to ([`UNION_FIELDS`]), which takes the union.
+/// - Trust merges as a register. A change made after seeing this machine's
+///   applies; two made apart put the memory in dispute. Either way it never
+///   raises trust here unless a person on another machine made it, as a
+///   restore never does.
+/// - A skill merges as a register too, and its body is written only when it
+///   is the body already here or a person accepted it: otherwise it waits
+///   here for a person ([`Store::telepathy_conflicts`]).
 fn apply_memory(
     conn: &Connection,
     audit: &mut Recorder,
-    key: &str,
-    stamps: &BTreeMap<String, String>,
-    fields: &Fields,
+    record: Incoming<'_>,
     origin_id: &str,
     to_embed: &mut Vec<String>,
 ) -> Result<bool> {
+    let Incoming {
+        key,
+        stamps,
+        fields,
+        registers,
+    } = record;
     // A forget wins over everything for its key.
     if tombstone_of(conn, key)?.is_some() {
         return Ok(false);
@@ -1055,14 +1210,29 @@ fn apply_memory(
     let local = load_fields(conn, key)?;
     let local_stamps = stamps_of(conn, key)?;
     let mut merged = local.clone().unwrap_or_default();
-    let mut taken = Vec::new();
+    let mut moved = false;
     for (name, stamp) in stamps {
-        if !field_syncs(name) {
+        if !field_syncs(name) || is_skill(key) {
             continue;
         }
         let newer = local_stamps
             .get(name)
             .is_none_or(|here| stamp.as_str() > here.as_str());
+        if UNION_FIELDS.contains(&name.as_str()) {
+            if let Some(text) = merge::merge_list(
+                name,
+                merged.get(name).map(String::as_str),
+                fields.get(name).map(String::as_str),
+            ) {
+                merged.insert(name.clone(), text);
+                moved = true;
+            }
+            if newer {
+                self::stamp(conn, key, name, stamp)?;
+                moved = true;
+            }
+            continue;
+        }
         if !newer {
             continue;
         }
@@ -1074,15 +1244,54 @@ fn apply_memory(
                 merged.remove(name);
             }
         }
-        taken.push((name.as_str(), stamp.as_str()));
-    }
-    if taken.is_empty() {
-        return Ok(false);
-    }
-    for (name, stamp) in &taken {
         self::stamp(conn, key, name, stamp)?;
+        moved = true;
     }
-    if local.as_ref() == Some(&merged) {
+    if let Some(incoming) = registers.get(TRUST).filter(|_| !is_skill(key)) {
+        let held = register_of(conn, key, TRUST)?;
+        let sides = merge::merge_sides(&held, incoming);
+        if sides != held {
+            save_register(conn, key, TRUST, &sides)?;
+            moved = true;
+            let (effective, _) = merge::effective_trust(&merged, &sides);
+            let mut offered = merged.clone();
+            for name in TRUST_FIELDS {
+                offered.remove(name);
+            }
+            offered.extend(effective);
+            let by_person = sides.iter().any(|s| s.person && !held.contains(s));
+            if by_person
+                || !merge::raises_trust(
+                    crate::store::trust_of(&merged),
+                    crate::store::trust_of(&offered),
+                )
+            {
+                merged = offered;
+            }
+        }
+    }
+    if let Some(incoming) = registers.get(SKILL).filter(|_| is_skill(key)) {
+        let held = register_of(conn, key, SKILL)?;
+        let sides = merge::merge_sides(&held, incoming);
+        if sides != held {
+            save_register(conn, key, SKILL, &sides)?;
+            moved = true;
+            if let Some(pick) = merge::latest(&sides) {
+                let body = |f: &Fields| f.get("body").cloned().unwrap_or_default();
+                let same_body = local.as_ref().is_some_and(|l| body(l) == body(&pick.value));
+                let by_person = sides
+                    .iter()
+                    .any(|s| s.person && !held.contains(s) && body(&s.value) == body(&pick.value));
+                // Nothing writes a skill's body here without a person: one
+                // nobody accepted waits for this machine's person.
+                if same_body || by_person {
+                    merged.retain(|name, _| !field_travels(name));
+                    merged.extend(pick.value.clone());
+                }
+            }
+        }
+    }
+    if !moved || local.as_ref() == Some(&merged) {
         return Ok(false);
     }
     let created = local.is_none();
@@ -1090,10 +1299,13 @@ fn apply_memory(
         if merged.is_empty() {
             return Ok(false);
         }
-        // What a restore gives a memory new here: a fact extracted elsewhere
-        // is a candidate (trust_of reads that from `enriched_from`), and so
-        // is something daydream suggested, which only a person makes more.
-        if merged.get("origin").is_some_and(|o| o == "daydream") {
+        // A record from a phase 1 or 2 machine carries no trust, so a memory
+        // new here takes what a restore would give it: a fact extracted
+        // elsewhere is a candidate (trust_of reads that from
+        // `enriched_from`), and so is something daydream suggested, which
+        // only a person makes more. A version 2 record carries daydream's
+        // `candidate` in its trust register, so this is only for the older.
+        if !registers.contains_key(TRUST) && merged.get("origin").is_some_and(|o| o == "daydream") {
             merged.insert("trust".to_owned(), "candidate".to_owned());
         }
         merged
@@ -1120,7 +1332,7 @@ fn apply_memory(
     )?
     .execute(params![key, namespace.as_str(), json])?;
     audit.memory(conn, key, local.as_ref(), Some(&merged))?;
-    if created || content_moved {
+    if created || content_moved || is_skill(key) {
         to_embed.push(key.to_owned());
     }
     Ok(true)
@@ -1154,6 +1366,249 @@ fn apply_topic(
             Ok(true)
         }
         _ => Ok(false),
+    }
+}
+
+// -- conflicts ----------------------------------------------------------------
+
+/// Where the group's machine labels are kept, from the relay's answer to an
+/// ask: instance id to label.
+const LABELS_KEY: &str = "meta:telepathy:machines";
+
+/// What a conflict is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    /// Two machines changed a memory's trust without seeing each other.
+    Trust,
+    /// Two machines accepted different bodies of one skill, or one arrived
+    /// that nobody here has accepted.
+    Skill,
+    /// Two machines resolved one contradiction without seeing each other.
+    Resolution,
+}
+
+impl ConflictKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Trust => "trust",
+            Self::Skill => "skill",
+            Self::Resolution => "resolution",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "trust" => Some(Self::Trust),
+            "skill" => Some(Self::Skill),
+            "resolution" => Some(Self::Resolution),
+            _ => None,
+        }
+    }
+}
+
+/// One side of a conflict: what one machine said.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConflictSide {
+    /// The instance id of the machine that said it (empty for a resolution
+    /// made before this machine joined).
+    pub machine: String,
+    /// For trust, `{"trust": …, "fields": {…}}`, what it reads as and the
+    /// fields it sets; for a skill, its fields; for a
+    /// resolution, the resolution (without its history).
+    pub value: Value,
+    /// A person made it.
+    pub person: bool,
+    /// This is what the memory holds here now.
+    pub current: bool,
+}
+
+/// A question telepathy leaves for a person: the sides, and nothing chosen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Conflict {
+    pub kind: ConflictKind,
+    pub key: String,
+    /// The other memory of a contradiction's pair.
+    pub other: Option<String>,
+    pub sides: Vec<ConflictSide>,
+}
+
+impl Store {
+    /// This machine's instance id, once it has joined telepathy.
+    pub fn telepathy_origin(&self) -> Result<Option<String>> {
+        Ok(clock(&self.conn())?.map(|c| c.origin))
+    }
+
+    /// The group's machines by instance id, with the label each has in
+    /// OmniMem Cloud, as the relay last said.
+    pub fn telepathy_labels(&self) -> Result<BTreeMap<String, String>> {
+        Ok(self
+            .string_get(LABELS_KEY)?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default())
+    }
+
+    /// Keep the group's machine labels, for the panel to say which machine
+    /// said what.
+    pub fn telepathy_keep_labels(&self, labels: &BTreeMap<String, String>) -> Result<()> {
+        let text = serde_json::to_string(labels).map_err(|source| StoreError::CorruptRecord {
+            key: LABELS_KEY.to_owned(),
+            source,
+        })?;
+        self.string_set(LABELS_KEY, &text, None)
+    }
+
+    /// Every conflict waiting for a person here, by kind and key. The same on
+    /// every machine once they are in step, since each is worked out from
+    /// what travels, except a skill that arrived without a person's
+    /// acceptance, which waits only where it was refused.
+    pub fn telepathy_conflicts(&self) -> Result<Vec<Conflict>> {
+        let conn = self.conn();
+        let mut out = Vec::new();
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT key, name, sides FROM telepathy_registers ORDER BY key, name")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let here = clock(&conn)?.map(|c| c.origin).unwrap_or_default();
+        for (key, name, raw) in rows {
+            let Some(row) = load_fields(&conn, &key)? else {
+                continue;
+            };
+            let Ok(sides) = serde_json::from_str::<Value>(&raw)
+                .map_err(|e| e.to_string())
+                .and_then(|v| merge::sides_from_value(&v))
+            else {
+                continue;
+            };
+            if name == TRUST {
+                let trusts: BTreeSet<String> = sides
+                    .iter()
+                    .map(|s| merge::trust_value(&row, &s.value))
+                    .collect();
+                if trusts.len() < 2 {
+                    continue;
+                }
+                out.push(Conflict {
+                    kind: ConflictKind::Trust,
+                    key,
+                    other: None,
+                    sides: sides
+                        .iter()
+                        .map(|s| ConflictSide {
+                            machine: s.machine.clone(),
+                            value: json!({
+                                "trust": merge::trust_value(&row, &s.value),
+                                "fields": s.value,
+                            }),
+                            person: s.person,
+                            current: false,
+                        })
+                        .collect(),
+                });
+            } else {
+                let body = |f: &Fields| f.get("body").cloned().unwrap_or_default();
+                let bodies: BTreeSet<String> = sides.iter().map(|s| body(&s.value)).collect();
+                let latest = merge::latest(&sides).map(|s| body(&s.value));
+                let waiting = latest.as_ref().is_some_and(|b| *b != body(&row));
+                if bodies.len() < 2 && !waiting {
+                    continue;
+                }
+                let fields = |f: &Fields| {
+                    Value::Object(
+                        f.iter()
+                            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                            .collect(),
+                    )
+                };
+                let mut listed: Vec<ConflictSide> = Vec::new();
+                if waiting {
+                    listed.push(ConflictSide {
+                        machine: here.clone(),
+                        value: fields(&travelling(&row)),
+                        person: true,
+                        current: true,
+                    });
+                }
+                for side in &sides {
+                    if listed.iter().any(|l| l.value["body"] == body(&side.value)) {
+                        continue;
+                    }
+                    listed.push(ConflictSide {
+                        machine: side.machine.clone(),
+                        value: fields(&side.value),
+                        person: side.person,
+                        current: body(&side.value) == body(&row),
+                    });
+                }
+                out.push(Conflict {
+                    kind: ConflictKind::Skill,
+                    key,
+                    other: None,
+                    sides: listed,
+                });
+            }
+        }
+        // Resolutions made apart, kept on the link side by side.
+        let linked: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT key, fields FROM memories WHERE {} ORDER BY key",
+                crate::schema::LINKED_CONDITION
+            ))?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for (key, raw) in linked {
+            let row = crate::store::parse_fields(&key, &raw)?;
+            let links: Vec<Value> = row
+                .get("contradictions")
+                .and_then(|l| serde_json::from_str(l).ok())
+                .unwrap_or_default();
+            for link in links {
+                let Some(other) = link.get("key").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(resolution) = link.get("resolution") else {
+                    continue;
+                };
+                let beside = resolution
+                    .get("concurrent")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                // Each pair once, from its lower key.
+                if beside.is_empty() || other <= key.as_str() {
+                    continue;
+                }
+                let strip = |r: &Value| {
+                    let mut r = r.clone();
+                    if let Some(map) = r.as_object_mut() {
+                        map.remove("history");
+                        map.remove("concurrent");
+                    }
+                    r
+                };
+                let side = |r: &Value, current: bool| ConflictSide {
+                    machine: r
+                        .get("machine")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    value: strip(r),
+                    person: r.get("resolved_by").and_then(Value::as_str) != Some("mcp"),
+                    current,
+                };
+                let mut sides = vec![side(resolution, true)];
+                sides.extend(beside.iter().map(|r| side(r, false)));
+                out.push(Conflict {
+                    kind: ConflictKind::Resolution,
+                    key: key.clone(),
+                    other: Some(other.to_owned()),
+                    sides,
+                });
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -1234,12 +1689,6 @@ mod tests {
         assert_eq!(
             NOT_SYNCED,
             [
-                "trust",
-                "trust_prior",
-                "retired_at",
-                "contradictions",
-                "superseded_by",
-                "supersedes",
                 "recall_count",
                 "last_recalled",
                 "access_count",
@@ -1261,13 +1710,20 @@ mod tests {
             "outcome",
             "abandoned_approaches",
             "lesson",
+            "contradictions",
+            "superseded_by",
+            "supersedes",
         ] {
             assert!(field_syncs(travels), "{travels}");
         }
+        for in_its_register in TRUST_FIELDS {
+            assert!(field_travels(in_its_register) && !field_syncs(in_its_register));
+        }
         assert!(key_syncs("mem:episodic:01A"));
         assert!(key_syncs("mem:knowledge:01A"));
-        assert!(!key_syncs("mem:skill:x"));
+        assert!(key_syncs("mem:skill:gen:rust"));
         assert!(!key_syncs("meta:telepathy:position"));
+        assert!(reads_version(1) && reads_version(2) && !reads_version(3));
     }
 
     #[test]
@@ -1282,13 +1738,16 @@ mod tests {
                 ("content".into(), "hello".into()),
                 ("tags".into(), r#"["a","b"]"#.into()),
             ]),
+            registers: BTreeMap::new(),
         };
         let value = record.to_value();
         assert_eq!(value["fields"]["tags"], json!(["a", "b"]));
         assert_eq!(SyncRecord::from_value(&value).unwrap(), record);
         for bad in [
             json!({"kind": "trust", "key": "mem:episodic:01A"}),
-            json!({"kind": "memory", "key": "mem:skill:x", "stamps": {}, "fields": {}}),
+            json!({"kind": "memory", "key": "mem:skill:x", "stamps": {"body": "1796000000000-0000-inst_a"}, "fields": {"body": "x"}}),
+            json!({"kind": "memory", "key": "mem:episodic:01A", "stamps": {}, "fields": {}, "registers": {"skill": []}}),
+            json!({"kind": "memory", "key": "mem:episodic:01A", "stamps": {}, "fields": {}, "registers": {"trust": [{"value": {"trust": "accepted"}, "vv": {"inst_b": "1796000000000-0000-inst_b"}, "machine": "inst_a", "at": "1796000000000-0000-inst_b", "person": true}]}}),
             json!({"kind": "memory", "key": "mem:episodic:01A", "stamps": {}, "fields": {"content": "x"}}),
             json!({"kind": "memory", "key": "mem:episodic:01A", "stamps": {"content": "soon"}, "fields": {}}),
             json!({"kind": "memory", "key": "mem:episodic:01A", "stamps": {"content": "1796000000000-0000-inst_a"}, "fields": {"content": 5}}),
