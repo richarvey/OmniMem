@@ -785,42 +785,8 @@ impl Store {
         let previous = vector_generation(&tx)?;
         let mut removed_memories: Vec<String> = Vec::new();
         let mut audit = self.recorder();
-        scrub_recall_log(&tx, &memory_keys)?;
         for chunk in memory_keys.chunks(IN_CHUNK) {
-            // A daydreamed memory takes the words it was made from with it.
-            crate::transcripts::scrub_signals_of(&tx, chunk)?;
-            // Before the delete's own row is written, so it can say how many
-            // earlier rows lost their text.
-            audit
-                .scrubbed
-                .extend(crate::audit::scrub_forgotten(&tx, chunk)?);
-            // The fields come back with the key when the log is on, which is
-            // all it needs to say what was deleted.
-            let columns = if audit.enabled() {
-                "key, fields"
-            } else {
-                "key, ''"
-            };
-            let sql = format!(
-                "DELETE FROM memories WHERE key IN ({}) RETURNING {columns}",
-                placeholders(chunk.len())
-            );
-            let mut stmt = tx.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(chunk), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?;
-            let mut gone = Vec::new();
-            for row in rows {
-                gone.push(row?);
-            }
-            drop(stmt);
-            for (key, raw) in gone {
-                if audit.enabled() {
-                    let old = parse_fields(&key, &raw)?;
-                    audit.memory(&tx, &key, Some(&old), None)?;
-                }
-                removed_memories.push(key);
-            }
+            removed_memories.extend(delete_memories_in(&tx, &mut audit, chunk)?);
         }
         audit.finish(&tx)?;
         let mut deleted = removed_memories.len();
@@ -1575,7 +1541,11 @@ pub(crate) fn merge_audited_into(
     updates: &Fields,
     origin_id: &str,
 ) -> Result<()> {
-    let old = audit.enabled().then(|| existing.clone()).flatten();
+    let old = if audit.wants_old(conn)? {
+        existing.clone()
+    } else {
+        None
+    };
     let new = merge_memory_into(conn, key, namespace, existing, updates, origin_id)?;
     audit.memory(conn, key, old.as_ref(), Some(&new))
 }
@@ -1631,6 +1601,54 @@ pub(crate) fn merge_memory_into(
     Ok(fields)
 }
 
+/// Delete memories inside the caller's transaction, with everything a
+/// forget takes along: the recall log entries that name them, what daydream
+/// kept of the words they were made from, and their text in the audit log.
+/// Each is recorded (in the log, and in telepathy's outbox as a tombstone).
+/// Returns the keys that were there. The caller drops them from the matrix.
+pub(crate) fn delete_memories_in(
+    tx: &Connection,
+    audit: &mut Recorder,
+    keys: &[&str],
+) -> Result<Vec<String>> {
+    let mut removed = Vec::new();
+    scrub_recall_log(tx, keys)?;
+    let wants_old = audit.wants_old(tx)?;
+    for chunk in keys.chunks(IN_CHUNK) {
+        // A daydreamed memory takes the words it was made from with it.
+        crate::transcripts::scrub_signals_of(tx, chunk)?;
+        // Before the delete's own row is written, so it can say how many
+        // earlier rows lost their text.
+        audit
+            .scrubbed
+            .extend(crate::audit::scrub_forgotten(tx, chunk)?);
+        // The fields come back with the key when the log or telepathy wants
+        // them, which is all either needs to say what was deleted.
+        let columns = if wants_old { "key, fields" } else { "key, ''" };
+        let sql = format!(
+            "DELETE FROM memories WHERE key IN ({}) RETURNING {columns}",
+            placeholders(chunk.len())
+        );
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(chunk), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut gone = Vec::new();
+        for row in rows {
+            gone.push(row?);
+        }
+        drop(stmt);
+        for (key, raw) in gone {
+            if wants_old {
+                let old = parse_fields(&key, &raw)?;
+                audit.memory(tx, &key, Some(&old), None)?;
+            }
+            removed.push(key);
+        }
+    }
+    Ok(removed)
+}
+
 pub(crate) fn write_vector(conn: &Connection, key: &str, vector: &[f32]) -> Result<()> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO vectors (key, data) VALUES (?1, ?2)
@@ -1659,7 +1677,7 @@ pub(crate) fn vector_generation(conn: &Connection) -> Result<i64> {
 /// The log is read once and matched in memory, not scanned once per key:
 /// deleting a project of 2,000 memories against 5,000 log entries was ten
 /// seconds of full scans with the connection held.
-fn scrub_recall_log(tx: &rusqlite::Transaction<'_>, keys: &[&str]) -> Result<usize> {
+fn scrub_recall_log(tx: &Connection, keys: &[&str]) -> Result<usize> {
     if keys.is_empty() {
         return Ok(0);
     }

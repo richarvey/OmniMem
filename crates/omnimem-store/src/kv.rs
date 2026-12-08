@@ -194,7 +194,7 @@ pub(crate) fn hash_merge_expiring(
 }
 
 /// The members of a set, empty when there is none.
-fn set_members_of(conn: &Connection, key: &str) -> Result<Vec<String>> {
+pub(crate) fn set_members_of(conn: &Connection, key: &str) -> Result<Vec<String>> {
     Ok(match load(conn, key)? {
         Some(entry) => {
             expect(key, &entry, Kind::Set)?;
@@ -236,6 +236,36 @@ pub(crate) fn set_union(conn: &Connection, key: &str, members: &[String]) -> Res
     let added = current.len() - before;
     save(conn, key, Kind::Set, &Value::from(current), expiry)?;
     Ok(added)
+}
+
+/// SREM inside the caller's transaction: the members that were there and
+/// went, in the set's order.
+pub(crate) fn set_remove_in(
+    conn: &Connection,
+    key: &str,
+    members: &[String],
+) -> Result<Vec<String>> {
+    let Some(entry) = load(conn, key)? else {
+        return Ok(Vec::new());
+    };
+    expect(key, &entry, Kind::Set)?;
+    let current: Vec<String> = entry
+        .value
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (gone, kept): (Vec<String>, Vec<String>) =
+        current.into_iter().partition(|m| members.contains(m));
+    if kept.is_empty() {
+        conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
+    } else if !gone.is_empty() {
+        save(conn, key, Kind::Set, &Value::from(kept), entry.expires_at)?;
+    }
+    Ok(gone)
 }
 
 impl Store {
@@ -439,9 +469,9 @@ impl Store {
         validate_key(key)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let audit = self.recorder();
+        let mut audit = self.recorder();
         // Only the topics that weren't there are a change worth a row.
-        let fresh: Vec<String> = if audit.enabled() {
+        let fresh: Vec<String> = if audit.wants_old(&tx)? {
             let current = set_members_of(&tx, key)?;
             let mut fresh: Vec<String> = members
                 .iter()
@@ -464,38 +494,10 @@ impl Store {
     pub fn set_remove(&self, key: &str, members: &[String]) -> Result<usize> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let conn = &tx;
-        let Some(entry) = load(conn, key)? else {
-            return Ok(0);
-        };
-        expect(key, &entry, Kind::Set)?;
-        let current: Vec<String> = entry
-            .value
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let kept: Vec<String> = current
-            .iter()
-            .filter(|m| !members.contains(m))
-            .cloned()
-            .collect();
-        let removed = current.len() - kept.len();
-        let gone: Vec<String> = current
-            .into_iter()
-            .filter(|m| members.contains(m))
-            .collect();
-        if kept.is_empty() {
-            conn.execute("DELETE FROM kv WHERE key = ?1", params![key])?;
-        } else {
-            save(conn, key, Kind::Set, &Value::from(kept), entry.expires_at)?;
-        }
-        self.recorder().topics(conn, key, &[], &gone)?;
+        let gone = set_remove_in(&tx, key, members)?;
+        self.recorder().topics(&tx, key, &[], &gone)?;
         tx.commit()?;
-        Ok(removed)
+        Ok(gone.len())
     }
 
     /// SMEMBERS, sorted.

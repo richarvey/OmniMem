@@ -43,6 +43,10 @@ use crate::{Fields, Result, Store, StoreError};
 /// The key families a backup carries, as `dump_all` exported them.
 pub const BACKUP_KEY_PREFIXES: [&str; 4] = ["mem:", "topics:", "log:recall:", "meta:"];
 
+/// Where telepathy keeps its pull position and the last word from the
+/// relay. Backups leave it out: it belongs to the machine.
+pub const TELEPATHY_KV_PREFIX: &str = "meta:telepathy:";
+
 /// Recall logs expire after this long, as the recall pipeline sets them.
 const RECALL_LOG_TTL: f64 = 30.0 * 86_400.0;
 
@@ -293,11 +297,28 @@ impl Store {
                         .map(|a| a.iter().filter_map(as_field).collect())
                         .unwrap_or_default();
                     if !members.is_empty() {
+                        // Topics the store didn't suppress, for telepathy.
+                        let fresh: Vec<String> = if key == crate::audit::SUPPRESSED_TOPICS {
+                            let current = crate::kv::set_members_of(&tx, key).unwrap_or_default();
+                            let mut fresh: Vec<String> = members
+                                .iter()
+                                .filter(|m| !current.contains(m))
+                                .cloned()
+                                .collect();
+                            fresh.sort();
+                            fresh.dedup();
+                            fresh
+                        } else {
+                            Vec::new()
+                        };
                         // A key already holding a hash is left alone, as the
                         // hash path leaves a set alone: one odd record must
                         // not abort the whole restore.
                         match set_union(&tx, key, &members) {
-                            Ok(_) => report.sets += 1,
+                            Ok(_) => {
+                                report.sets += 1;
+                                audit.sync_topics(&tx, key, &fresh, &[])?;
+                            }
                             Err(StoreError::WrongType { .. }) => report.skipped_invalid += 1,
                             Err(e) => return Err(e),
                         }
@@ -335,6 +356,11 @@ impl Store {
                     }
                 }
 
+                // Where telepathy has got to belongs to the machine that
+                // wrote it, never to one a backup is restored onto.
+                if key.starts_with(TELEPATHY_KV_PREFIX) {
+                    continue;
+                }
                 if key.starts_with("mem:") {
                     // A non-finite `updated_at` compares as newer than
                     // anything (NaN fails every `>=`), so it is refused
@@ -547,7 +573,10 @@ impl Store {
         let mut rows = stmt.query([now()])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
-            if key.starts_with("mem:") || !BACKUP_KEY_PREFIXES.iter().any(|p| key.starts_with(p)) {
+            if key.starts_with("mem:")
+                || key.starts_with(TELEPATHY_KV_PREFIX)
+                || !BACKUP_KEY_PREFIXES.iter().any(|p| key.starts_with(p))
+            {
                 continue;
             }
             let kind: String = row.get(1)?;

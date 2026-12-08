@@ -23,13 +23,16 @@ mod reindex;
 mod rss;
 mod schema;
 mod store;
+mod telepathy;
 mod time;
 pub mod tool_metrics;
 mod transcripts;
 mod vectors;
 
 pub use audit::{Actor, AuditLevel, AuditQuery, AuditRow, Op, OpGuard, ScopeGuard, enter, op};
-pub use backup::{BACKUP_KEY_PREFIXES, BackupFile, ImportReport, read_backup, write_backup};
+pub use backup::{
+    BACKUP_KEY_PREFIXES, BackupFile, ImportReport, TELEPATHY_KV_PREFIX, read_backup, write_backup,
+};
 pub use error::StoreError;
 pub use migrations::MigrationReport;
 pub use oauth::{OAuthStore, TokenKind, secret_hash};
@@ -42,6 +45,10 @@ pub use store::{
 pub use store::{
     known_at, retired_at_of, time_of, trust_at, trust_of, valid_at, valid_at_as_known,
     valid_from_of, valid_to_known_at, valid_to_of, valid_to_recorded_at,
+};
+pub use telepathy::{
+    Applied, Hlc, NOT_SYNCED, Pending, SyncRecord, TOPICS_KEY, TelepathyState, field_syncs,
+    is_node, key_syncs,
 };
 pub use transcripts::{
     DaydreamRestore, DaydreamSignal, DaydreamTallies, Detail, NewSession, NewSignal, Origin,

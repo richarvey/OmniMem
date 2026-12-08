@@ -110,6 +110,9 @@ pub enum Actor {
     Cli,
     /// `omnimem import`.
     Import,
+    /// A change another of this person's machines made, applied here by
+    /// telepathy. The row's `client` names that machine.
+    Telepathy,
     /// A write nobody attributed. Every entry point sets an actor, so this
     /// only shows a path that was missed.
     Unknown,
@@ -126,6 +129,7 @@ impl Actor {
             Self::Rss => "rss",
             Self::Cli => "cli",
             Self::Import => "import",
+            Self::Telepathy => "telepathy",
             Self::Unknown => "unknown",
         }
     }
@@ -141,6 +145,7 @@ impl Actor {
             "rss" => Self::Rss,
             "cli" => Self::Cli,
             "import" => Self::Import,
+            "telepathy" => Self::Telepathy,
             "unknown" => Self::Unknown,
             _ => return None,
         })
@@ -583,6 +588,11 @@ pub(crate) struct Recorder {
     /// Rows [`scrub_forgotten`] emptied, per deleted key, for the delete's
     /// own entry to say.
     pub(crate) scrubbed: std::collections::HashMap<String, usize>,
+    /// Who is calling, read whatever the level: telepathy needs it to tell
+    /// a change made here from one applied from elsewhere.
+    pub(crate) actor_now: Actor,
+    /// Whether this call's changes go in telepathy's outbox (`telepathy.rs`).
+    pub(crate) sync: crate::telepathy::Sync,
 }
 
 impl Store {
@@ -602,6 +612,8 @@ impl Store {
             at: now(),
             folded: Vec::new(),
             scrubbed: std::collections::HashMap::new(),
+            actor_now: AMBIENT.with(|a| a.borrow().actor).unwrap_or(Actor::Unknown),
+            sync: crate::telepathy::Sync::Unknown,
         }
     }
 
@@ -620,6 +632,12 @@ impl Recorder {
     /// True when changes are being recorded at all.
     pub(crate) fn enabled(&self) -> bool {
         self.level != AuditLevel::Off
+    }
+
+    /// Whether a write needs the record as it was before: for the log, or
+    /// for telepathy's field stamps.
+    pub(crate) fn wants_old(&mut self, conn: &Connection) -> Result<bool> {
+        Ok(self.enabled() || self.syncing(conn)?)
     }
 
     fn insert(
@@ -662,6 +680,7 @@ impl Recorder {
         old: Option<&Fields>,
         new: Option<&Fields>,
     ) -> Result<()> {
+        self.sync_memory(conn, key, old, new)?;
         if !self.enabled() {
             return Ok(());
         }
@@ -757,12 +776,13 @@ impl Recorder {
 
     /// Topics added to or removed from the suppressed set, one row each.
     pub(crate) fn topics(
-        &self,
+        &mut self,
         conn: &Connection,
         key: &str,
         added: &[String],
         removed: &[String],
     ) -> Result<()> {
+        self.sync_topics(conn, key, added, removed)?;
         if !self.enabled() || key != SUPPRESSED_TOPICS {
             return Ok(());
         }

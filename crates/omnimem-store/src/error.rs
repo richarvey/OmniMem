@@ -49,6 +49,9 @@ pub enum StoreError {
     #[error("embedding failed: {0}")]
     Embedding(String),
 
+    #[error("telepathy: {0}")]
+    Telepathy(String),
+
     #[error("could not complete RSS digest: {0}")]
     RssDigest(String),
 }

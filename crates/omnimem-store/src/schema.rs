@@ -13,7 +13,7 @@ pub const HEURISTIC_EXPLANATION: &str = "These memories discuss the same topic b
 /// a heuristic link from one the model confirmed.
 pub const HEURISTIC_LINK_EXPLANATION: &str = "Opposing language patterns detected.";
 
-pub(crate) const SCHEMA_VERSION: i64 = 7;
+pub(crate) const SCHEMA_VERSION: i64 = 8;
 
 /// The trust a record with no `trust` field has: an extracted fact or
 /// preference (it carries `enriched_from`) is OmniMem's own conclusion and
@@ -321,6 +321,45 @@ CREATE TABLE scrub_fingerprints (
 ) STRICT;
 ";
 
+/// Version 8: telepathy (7.3), syncing one person's machines through the
+/// cloud's relay (`telepathy.rs`, `docs/telepathy-spec.md`). All four stay
+/// empty until the machine joins.
+///
+/// - `telepathy_outbox`: the keys (`memory`) and suppressed topics (`topic`)
+///   changed here since they were last sent, each with its latest clock.
+/// - `telepathy_stamps`: when each synced field of a memory last changed,
+///   as a hybrid logical clock; topics under `topics:suppressed`.
+/// - `telepathy_tombstones`: forgotten keys, and when.
+/// - `telepathy_batches`: the batches from other machines applied here.
+const V8: &str = r"
+CREATE TABLE telepathy_outbox (
+    kind TEXT NOT NULL CHECK (kind IN ('memory', 'topic')),
+    key  TEXT NOT NULL,
+    hlc  TEXT NOT NULL,
+    PRIMARY KEY (kind, key)
+) STRICT;
+
+CREATE INDEX telepathy_outbox_hlc ON telepathy_outbox (hlc);
+
+CREATE TABLE telepathy_stamps (
+    key   TEXT NOT NULL,
+    field TEXT NOT NULL,
+    hlc   TEXT NOT NULL,
+    PRIMARY KEY (key, field)
+) STRICT;
+
+CREATE TABLE telepathy_tombstones (
+    key TEXT PRIMARY KEY NOT NULL,
+    hlc TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE telepathy_batches (
+    batch_id   TEXT PRIMARY KEY NOT NULL,
+    origin     TEXT NOT NULL,
+    applied_at REAL NOT NULL
+) STRICT;
+";
+
 /// Whether `transcript_sessions` has its `digest` column. The first 7.2
 /// development builds made the table without it, and `ADD COLUMN` has no
 /// `IF NOT EXISTS`. It can go once 7.2.0 is out.
@@ -477,6 +516,9 @@ pub(crate) fn migrate(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "ALTER TABLE transcript_sessions ADD COLUMN digest TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(digest));",
         )?;
+    }
+    if version < 8 {
+        conn.execute_batch(&format!("BEGIN; {V8} PRAGMA user_version = 8; COMMIT;"))?;
     }
     conn.execute_batch(&ensured_indexes())?;
     ensure_vector_generation(conn)?;
@@ -854,20 +896,47 @@ mod tests {
         assert_eq!(times(&conn, "loser"), (None, Some(300.0), Some(300.0)));
     }
 
-    /// A 7.1 build supports version 6 and refuses this one, as this build
-    /// refuses anything past 7.
+    /// A 7.2 build supports version 7 and refuses this one, as this build
+    /// refuses anything past 8.
     #[test]
-    fn version_7_is_past_what_7_1_supports() {
-        assert_eq!(SCHEMA_VERSION, 7);
+    fn version_8_is_past_what_7_2_supports() {
+        assert_eq!(SCHEMA_VERSION, 8);
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("PRAGMA user_version = 8").unwrap();
+        conn.execute_batch("PRAGMA user_version = 9").unwrap();
         assert!(matches!(
             migrate(&conn),
             Err(StoreError::SchemaTooNew {
-                found: 8,
-                supported: 7
+                found: 9,
+                supported: 8
             })
         ));
+    }
+
+    /// A schema 7 store (7.2) gains telepathy's tables, empty.
+    #[test]
+    fn a_schema_7_store_gains_the_telepathy_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (v5, v6) = (v5(), v6());
+        conn.execute_batch(&format!(
+            "BEGIN; {V1} {V2} {V3} {V4} {v5} {v6} {V7} PRAGMA user_version = 7; COMMIT;"
+        ))
+        .unwrap();
+        migrate(&conn).unwrap();
+        for table in [
+            "telepathy_outbox",
+            "telepathy_stamps",
+            "telepathy_tombstones",
+            "telepathy_batches",
+        ] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 8);
     }
 
     /// A schema 6 store (7.1) gains the daydream tables, empty, and nothing
@@ -893,7 +962,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(memories(&conn), before);
         for table in [
             "transcript_sources",
