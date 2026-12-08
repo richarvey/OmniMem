@@ -182,12 +182,12 @@ POST /v1/instances/<id>/telepathy/ask
 {"on": true, "group_id": "grp_…", "key_id": "0123456789abcdef", "head": 42, "floor": 30,
  "machines": [{"instance_id": "inst_…", "label": "laptop", "pushed_at": 1796000000, "pulled_at": 1796000100}],
  "snapshot": {"snapshot_id": "snp_…", "seq": 30, "from": "inst_…", "at": 1796000050, "size": 8192, "parts": 1},
- "snapshot_due": {"lease": "lse_…", "until": 1796000900},
+ "snapshot_due": {"lease": "lse_…", "until": 1796000900, "part_bytes": 16777216},
  "ask_again_seconds": 300}
 ```
 
 - `snapshot` is the latest complete snapshot, or `null` before there is one.
-- `snapshot_due` is there only when a snapshot is due and this machine, having said it could, now holds the lease (below, under Snapshots).
+- `snapshot_due` is there only when a snapshot is due and this machine, having said it could, now holds the lease (below, under Snapshots). `part_bytes` is the size of the parts the snapshot is to be sent in.
 
 - `on` is false when the instance is in no group, or its group has telepathy off or unpaid. The answer still carries `on`, `group_id` (`null` when the machine is in no group) and `ask_again_seconds`, and leaves the others out, and the machine neither pushes nor pulls.
 - `ask_again_seconds` is 300 normally, and 15 for ten minutes after the owner changes something in the dashboard.

@@ -4,12 +4,12 @@ If you run OmniMem on a laptop, a desktop and a server, you have three memories.
 
 The relay in the middle can't read any of it. Everything is sealed on your machine before it leaves, with a key that never leaves, and all the merging happens on your machines.
 
-It's $2.50 a month for a group, and it's off until you switch it on.
+It's $2.50 a month for a group of up to five machines, and it's off until you switch it on.
 
 ## What you need
 
 - Each machine enrolled in OmniMem Cloud (`omnimem cloud enrol <code>`, see [cloud.md](cloud.md)).
-- The machines in one **group** in the dashboard, with telepathy switched on for that group. A group is how you keep work and home apart: telepathy only ever syncs within one.
+- The machines in one **group** in the dashboard, with telepathy switched on for that group. A group is how you keep work and home apart: telepathy only ever syncs within one. A group holds up to five machines.
 - The same recovery code on every machine. It's the one `omnimem cloud backup setup` gave you, and if you haven't made one yet, joining makes it.
 - The same `EMBEDDING_MODEL` everywhere. Vectors never travel: each machine embeds what it receives, so they have to agree on the model.
 
@@ -26,6 +26,22 @@ If it has no backup key yet, it makes one and prints the recovery code. Keep it 
 ```bash
 omnimem telepathy join --code-stdin
 ```
+
+Or skip the code altogether. On a machine that has already joined, run:
+
+```bash
+omnimem telepathy pair
+```
+
+It shows a short code, something like `427-K7MQ-2XWD`, good for ten minutes and one machine. On the new one:
+
+```bash
+omnimem telepathy join --pair 427-K7MQ-2XWD
+```
+
+The first machine hands its key over, sealed, and the new one joins exactly as if you'd typed the recovery code: its backups open with the same code, and it can pair the next one. Both machines have to be enrolled and in the same group. The code never goes anywhere: the two machines use it to agree a key between themselves (SPAKE2, a PAKE), and OmniMem Cloud, which carries their messages, can't test guesses at it. A wrong code is allowed twice more, then the pairing closes and you start again. `--sync-key-only` sends only the key telepathy uses, so the other machine syncs but can't open your backups, which hold your settings and secrets.
+
+A new machine doesn't have to work through every change the group ever made. It starts from the group's latest snapshot, then reads what came after. If the group's machines embed with a different `EMBEDDING_MODEL` from this one, joining says so and stops, since vectors don't travel and every machine has to agree.
 
 Joining queues every memory already on the machine, so what each one knew before reaches the others. A running OmniMem notices within a minute; there's nothing to restart.
 
@@ -49,6 +65,12 @@ Settings never travel. Each machine keeps its own `omnimem.env` and secrets.
 
 When two machines change the same memory, each field goes to whichever changed it last, by a clock that copes with a machine whose own clock is a bit out. Two machines that edit different fields of one memory both keep their change.
 
+## Snapshots
+
+Once a day, if anything has changed, one of your machines takes a snapshot: everything that travels, as it stands, sealed with the same key as everything else. OmniMem Cloud keeps that one snapshot and the changes after it, and deletes the rest. That keeps the log small, and it's how a forgotten memory leaves the cloud: its old changes are gone within about a day of the forget. Nothing tells OmniMem Cloud a forget happened.
+
+A machine that was switched off while that happened (a laptop in a drawer for a month) starts again from the snapshot when it comes back, and then sends whatever it did while it was away. The snapshot keeps forgets for 30 days; a machine away for longer still drops what was forgotten in the meantime, because it remembers which memories it had already shared and treats one the snapshot no longer has as forgotten. Anything it made while away is kept and sent.
+
 ## What OmniMem Cloud can and can't see
 
 It can see:
@@ -56,8 +78,10 @@ It can see:
 - your account and the group;
 - which of your enrolled machines sent each batch of changes;
 - when it was sent;
-- how big it is, sealed;
-- the IP address it came from.
+- how big it is, sealed, to within a power of two: every batch and snapshot is padded before it's sealed, 1 KiB at the least;
+- the IP address it came from;
+- when a snapshot was taken, by which machine and how big it is;
+- that two of your machines paired, and when.
 
 It can't see what any memory says, its tags, its project, its key, which namespace it's in, or anything else inside a batch. It never has your recovery code or any key made from it. The key that seals batches is derived from your backup key, and it's a different key: one can't open what the other sealed.
 
