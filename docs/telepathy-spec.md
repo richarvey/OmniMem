@@ -41,16 +41,16 @@ Ric decided (2026-12-08):
 - **Settings never sync.** Each machine keeps its own `omnimem.env` and secrets.
 - **Suppressions sync.** Suppressing a topic on one machine suppresses it on all of them.
 - **The hosted instance stays in the product**, as the endpoint for hosted agents (claude.ai, Mistral's) that can't reach a laptop. It joins as one more machine and so holds the key. The user accepts that when they buy one, and the product and the pricing page say so plainly. Running your own reachable instance avoids it.
-- **A telepathy-only plan** is the entry point, at about £2.50.
+- **A telepathy-only plan** is the entry point, at $2.50 a month, for a group.
 - **Groups** (decided with the build, 2026-12-08): OmniMem Cloud lets an account hold several instances, hosted ones included, in a group, and telepathy syncs the machines in one group. A person with a work group and a home group keeps the two apart.
 - **Off until enrolled and joined.** A machine syncs only when it is enrolled in OmniMem Cloud, its group has telepathy switched on there, and `omnimem telepathy join` has been run on it. Nothing is recorded for syncing before that.
 
 Interpretations taken here, to confirm:
 
-- £2.50 is a month, for a group. A hosted instance includes telepathy.
+- A hosted instance includes telepathy.
 - It ships in 7.3, not 7.2, which is at its second release candidate. It's off until a machine joins (`TELEPATHY`, default `false`).
 - The sync key comes from the backup recovery code, so one code recovers backups and joins machines. It is a separate key (HKDF with its own `info`), so a leaked sync key opens no backup and the other way round.
-- How many machines the £2.50 plan allows (five is suggested here).
+- How many machines the $2.50 plan allows (five is suggested here).
 
 ## What the relay sees, and what it doesn't
 
