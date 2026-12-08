@@ -125,6 +125,10 @@ tokenizers = { version = "0.23", default-features = false, features = ["fancy-re
 
 # Identity and hashing (v7 schema)
 sha2 = "0.11"
+# Telepathy's pairing: SPAKE2, so a short code can't be tested offline by the relay
+# in the middle. 0.5 is the line built on the same RustCrypto crates as the rest
+# (sha2 0.11, hkdf 0.13, curve25519-dalek 5); its protocol is 0.4's.
+spake2 = { version = "=0.5.0-pre.0", default-features = false, features = ["getrandom"] }
 unicode-normalization = "0.1"
 ulid = "3.0"
 

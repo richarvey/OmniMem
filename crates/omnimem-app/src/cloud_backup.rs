@@ -154,6 +154,11 @@ impl BackupKey {
             .collect()
     }
 
+    /// A key handed over by telepathy's pairing.
+    pub(crate) fn from_secret(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
     /// The key's bytes, for telepathy to derive its own key from (HKDF, with
     /// its own salt and info, so neither key opens the other's data).
     pub(crate) fn secret(&self) -> &[u8; 32] {

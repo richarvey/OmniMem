@@ -30,13 +30,21 @@
 //! POST /v1/instances/<id>/telepathy/ask           {"key_id": "<16 hex>" | null}
 //! POST /v1/instances/<id>/telepathy/batches       X-OmniMem-Key-Id, the sealed batch
 //! GET  /v1/instances/<id>/telepathy/batches/<after>?wait=10
+//! POST /v1/instances/<id>/telepathy/snapshots        and its parts, as a backup's
+//! …/telepathy/pairings, …/pairing-slots/<slot>      pairing's mailbox (pairing.rs)
 //!
 //! sealed batch = version (1 byte, 1) || batch_id (26 bytes, a ULID in ASCII)
 //!                || nonce (12 bytes) || ChaCha20-Poly1305(sync key, nonce, aad, plaintext)
 //! aad          = "omnimem-telepathy-v1\n" || group_id || "\n" || origin || "\n" || batch_id
-//! plaintext    = {"v": 1, "model": "<EMBEDDING_MODEL>", "records": [...]}
+//! plaintext    = {"v": 1, "model": "<EMBEDDING_MODEL>", "records": [...]}, padded
+//!                with spaces to a power of two, 1 KiB at least
 //! key_id       = hex(SHA-256("omnimem-telepathy-key-id\n" || sync key))[..16]
 //! ```
+//!
+//! A snapshot (snapshot.rs) is the group's synced state up to a `seq`, which
+//! lets the relay drop the log before it; a machine below that `seq` starts
+//! again from it. One machine at a time takes it, holding the lease an ask
+//! gives.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,13 +59,18 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use omnimem_core::TextEmbedder;
 use omnimem_engine::Engine;
-use omnimem_store::{Pending, Store, SyncRecord};
+use omnimem_store::{CatchUp, Pending, Store, SyncRecord, TOMBSTONE_MS};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 use crate::cloud::{Enrolment, Via, answer, enrolment, keep_private, now};
 use crate::cloud_backup::BackupKey;
+
+pub mod pairing;
+pub mod snapshot;
+
+pub use pairing::{Code, Gift, Held, Holder, Joined as Paired, Joiner, Mailbox};
 
 /// The format version, the first byte of every sealed batch.
 pub const VERSION: u8 = 1;
@@ -87,6 +100,26 @@ const PULL_LIMIT: u64 = 6 << 20;
 /// (`meta:telepathy:`, which backups leave out).
 const POSITION_KEY: &str = "meta:telepathy:position";
 const STATUS_KEY: &str = "meta:telepathy:status";
+/// The memories that never left this machine (the relay refused them as too
+/// large): a snapshot leaves them out, and catching up from one keeps them.
+const LOCAL_KEY: &str = "meta:telepathy:local";
+
+/// The smallest padded plaintext, and padding's step: a power of two.
+const PAD_LEAST: usize = 1024;
+
+/// `len` padded up to the next power of two, 1 KiB at least, and no further
+/// than `most` (never below `len` itself).
+pub(crate) fn padded(len: usize, most: usize) -> usize {
+    len.max(PAD_LEAST)
+        .checked_next_power_of_two()
+        .unwrap_or(usize::MAX)
+        .min(most)
+        .max(len)
+}
+
+/// The most a batch's plaintext may be padded to: what fits in the relay's
+/// 1 MiB once sealed.
+const MOST_PLAIN: usize = MAX_SEALED - HEADER - TAG_LEN;
 
 // -- the key ----------------------------------------------------------------
 
@@ -116,6 +149,15 @@ impl SyncKey {
             .and_then(|okm| okm.fill(&mut out))
             .expect("HKDF-SHA256 fills 32 bytes");
         Self(out)
+    }
+
+    /// The key as a pairing hands it over, when only the sync key goes.
+    pub fn bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
     }
 
     /// Which key this is, for the relay: 16 hex digits of a hash.
@@ -258,7 +300,44 @@ pub struct Asked {
     pub head: u64,
     pub floor: u64,
     pub machines: Vec<Machine>,
+    /// The group's latest complete snapshot.
+    pub snapshot: Option<SnapshotInfo>,
+    /// The lease to take a snapshot, when one is due and this machine has it.
+    pub lease: Option<Lease>,
     pub again: Duration,
+}
+
+/// The group's latest snapshot, as the relay lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub id: String,
+    pub seq: u64,
+    pub from: String,
+    pub size: u64,
+    pub parts: u32,
+}
+
+/// The lease to take a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub id: String,
+    pub until: u64,
+    /// How the relay wants the snapshot cut up: 16 MiB unless it says.
+    pub part_bytes: usize,
+}
+
+/// An id the relay made: a prefix, then 24 lowercase letters and digits.
+fn relay_id(value: &serde_json::Value, prefix: &str) -> Option<String> {
+    value
+        .as_str()
+        .filter(|id| {
+            id.len() == prefix.len() + 24
+                && id.starts_with(prefix)
+                && id[prefix.len()..]
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        .map(str::to_owned)
 }
 
 /// One batch a pull brought.
@@ -303,10 +382,15 @@ fn refused_status(problem: &anyhow::Error) -> Option<u16> {
 /// The relay, as this machine sees it. Behind a trait so the tests can run
 /// several machines against one in-process relay.
 pub trait Relay: Send + Sync {
-    fn ask(&self, key_id: Option<&str>) -> Result<Asked>;
+    /// `willing`: this machine could take a snapshot, if one is due.
+    fn ask(&self, key_id: Option<&str>, willing: bool) -> Result<Asked>;
     /// The sealed batch's `seq`.
     fn push(&self, key_id: &str, sealed: &[u8]) -> Result<u64>;
     fn pull(&self, after: u64, wait: u64) -> Result<Pulled>;
+    /// Send a sealed snapshot up to `seq` under `lease`. Gives the new floor.
+    fn put_snapshot(&self, lease: &Lease, seq: u64, key_id: &str, sealed: &[u8]) -> Result<u64>;
+    /// The group's latest snapshot, sealed, exactly as long as its listing says.
+    fn get_snapshot(&self, snapshot: &SnapshotInfo) -> Result<Vec<u8>>;
 }
 
 /// The relay at OmniMem Cloud, reached with this instance's signed requests.
@@ -393,8 +477,26 @@ pub fn read_ask(said: &serde_json::Value) -> Asked {
             .into_iter()
             .filter(|m| omnimem_store::is_node(&m.instance_id))
             .collect(),
+        snapshot: read_snapshot(&said["snapshot"]),
+        lease: relay_id(&said["snapshot_due"]["lease"], "lse_").map(|id| Lease {
+            id,
+            until: said["snapshot_due"]["until"].as_u64().unwrap_or(0),
+            part_bytes: said["snapshot_due"]["part_bytes"]
+                .as_u64()
+                .map_or(SNAPSHOT_PART, |n| n.clamp(1 << 10, 64 << 20) as usize),
+        }),
         again: Duration::from_secs(again),
     }
+}
+
+fn read_snapshot(said: &serde_json::Value) -> Option<SnapshotInfo> {
+    Some(SnapshotInfo {
+        id: relay_id(&said["snapshot_id"], "snp_")?,
+        seq: said["seq"].as_u64()?,
+        from: plain_id(&said["from"])?,
+        size: said["size"].as_u64()?,
+        parts: u32::try_from(said["parts"].as_u64()?).ok()?,
+    })
 }
 
 /// A pull's answer.
@@ -427,8 +529,9 @@ pub fn read_pull(said: &serde_json::Value) -> Result<Pulled> {
 }
 
 impl Relay for CloudRelay {
-    fn ask(&self, key_id: Option<&str>) -> Result<Asked> {
-        let body = serde_json::to_vec(&serde_json::json!({ "key_id": key_id }))?;
+    fn ask(&self, key_id: Option<&str>, willing: bool) -> Result<Asked> {
+        let body =
+            serde_json::to_vec(&serde_json::json!({ "key_id": key_id, "snapshot": willing }))?;
         let response = self.send(
             Via::Control,
             reqwest::Method::POST,
@@ -480,6 +583,260 @@ impl Relay for CloudRelay {
             serde_json::from_slice(&bytes).context("the relay's answer wasn't JSON")?;
         read_pull(&said)
     }
+
+    fn put_snapshot(&self, lease: &Lease, seq: u64, key_id: &str, sealed: &[u8]) -> Result<u64> {
+        let base = format!("{}/snapshots", self.base());
+        let part_bytes = lease.part_bytes;
+        let parts: Vec<&[u8]> = sealed.chunks(part_bytes).collect();
+        let begin = serde_json::to_vec(&serde_json::json!({
+            "lease": lease.id, "seq": seq, "key_id": key_id, "size": sealed.len(), "parts": parts.len(),
+        }))?;
+        let began = self.blocking(Via::Control, reqwest::Method::POST, &base, begin)?;
+        let id = relay_id(&began["snapshot_id"], "snp_")
+            .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no snapshot id"))?;
+        if began["part_bytes"].as_u64() != Some(part_bytes as u64) {
+            bail!("OmniMem Cloud cuts snapshots into other parts than this OmniMem does");
+        }
+        for (number, part) in parts.iter().enumerate() {
+            self.blocking(
+                Via::Transfer,
+                reqwest::Method::PUT,
+                &format!("{base}/{id}/parts/{number}"),
+                part.to_vec(),
+            )
+            .with_context(|| {
+                format!(
+                    "sending part {} of {} of the snapshot",
+                    number + 1,
+                    parts.len()
+                )
+            })?;
+        }
+        let done = self.blocking(
+            Via::Control,
+            reqwest::Method::POST,
+            &format!("{base}/{id}/complete"),
+            b"{}".to_vec(),
+        )?;
+        done["floor"]
+            .as_u64()
+            .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no floor"))
+    }
+
+    fn get_snapshot(&self, snapshot: &SnapshotInfo) -> Result<Vec<u8>> {
+        use std::io::Read;
+        if snapshot.parts == 0
+            || snapshot.parts > 1024
+            || snapshot.size > snapshot::MAX_SEALED as u64
+        {
+            bail!("OmniMem Cloud lists the group's snapshot as something it can't be");
+        }
+        let mut sealed = Vec::new();
+        sealed
+            .try_reserve_exact(snapshot.size as usize)
+            .map_err(|_| anyhow!("there isn't the memory to fetch the group's snapshot"))?;
+        for number in 0..snapshot.parts {
+            let path = format!("{}/snapshots/{}/parts/{number}", self.base(), snapshot.id);
+            let response = crate::cloud::send_signed_via(
+                Via::Transfer,
+                &self.enrolment,
+                reqwest::Method::GET,
+                &path,
+                Vec::new(),
+            )?;
+            if !response.status().is_success() {
+                return Err(Refused {
+                    status: response.status().as_u16(),
+                    said: answer(response).and_then(|b| b["error"].as_str().map(str::to_owned)),
+                }
+                .into());
+            }
+            let room = snapshot.size - sealed.len() as u64;
+            response
+                .take(room + 1)
+                .read_to_end(&mut sealed)
+                .context("fetching the group's snapshot")?;
+            if sealed.len() as u64 > snapshot.size {
+                bail!("the group's snapshot came back longer than its listing says");
+            }
+        }
+        if sealed.len() as u64 != snapshot.size {
+            bail!("the group's snapshot came back short");
+        }
+        Ok(sealed)
+    }
+}
+
+/// How a snapshot is cut up to be sent: the relay's part size.
+const SNAPSHOT_PART: usize = 16 << 20;
+
+impl CloudRelay {
+    /// A signed request that waits its turn behind any other (a snapshot's
+    /// parts, or pairing from the command line), and its JSON answer.
+    fn blocking(
+        &self,
+        via: Via,
+        method: reqwest::Method,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<serde_json::Value> {
+        let response = crate::cloud::send_signed_via(via, &self.enrolment, method, path, body)?;
+        let status = response.status();
+        let said = answer(response);
+        if !status.is_success() {
+            return Err(Refused {
+                status: status.as_u16(),
+                said: said.and_then(|b| b["error"].as_str().map(str::to_owned)),
+            }
+            .into());
+        }
+        said.ok_or_else(|| anyhow!("OmniMem Cloud's answer wasn't JSON"))
+    }
+
+    fn pairing(
+        &self,
+        method: reqwest::Method,
+        rest: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let body = if method == reqwest::Method::GET {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&body)?
+        };
+        self.blocking(
+            Via::Control,
+            method,
+            &format!("{}/{rest}", self.base()),
+            body,
+        )
+    }
+}
+
+fn text_of(said: &serde_json::Value, name: &str) -> Result<String> {
+    said[name]
+        .as_str()
+        .filter(|t| {
+            t.len() <= 2048
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no {name}"))
+}
+
+impl Mailbox for CloudRelay {
+    fn pair_open(&self, msg: &str) -> Result<pairing::Opened> {
+        let said = self.pairing(
+            reqwest::Method::POST,
+            "pairings",
+            serde_json::json!({ "msg": msg }),
+        )?;
+        Ok(pairing::Opened {
+            pairing_id: relay_id(&said["pairing_id"], "pai_")
+                .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no pairing id"))?,
+            slot: said["slot"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+                .filter(|s| (100..=999).contains(s))
+                .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no slot"))?,
+            expires_at: said["expires_at"].as_u64().unwrap_or(0),
+        })
+    }
+
+    fn pair_look(&self, pairing_id: &str) -> Result<pairing::HolderSees> {
+        let said = match self.pairing(
+            reqwest::Method::GET,
+            &format!("pairings/{pairing_id}"),
+            serde_json::Value::Null,
+        ) {
+            Err(problem) if refused_status(&problem) == Some(410) => {
+                return Ok(pairing::HolderSees::Closed);
+            }
+            other => other?,
+        };
+        Ok(match said["state"].as_str() {
+            Some("answered") => pairing::HolderSees::Answered {
+                joiner: plain_id(&said["joiner"])
+                    .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no joiner"))?,
+                msg: text_of(&said, "msg")?,
+                confirm: text_of(&said, "confirm")?,
+            },
+            _ => pairing::HolderSees::Waiting,
+        })
+    }
+
+    fn pair_send(&self, pairing_id: &str, sealed: &str) -> Result<()> {
+        self.pairing(
+            reqwest::Method::PUT,
+            &format!("pairings/{pairing_id}"),
+            serde_json::json!({ "sealed": sealed }),
+        )
+        .map(|_| ())
+    }
+
+    fn pair_wrong(&self, pairing_id: &str, msg: &str) -> Result<bool> {
+        match self.pairing(
+            reqwest::Method::PUT,
+            &format!("pairings/{pairing_id}"),
+            serde_json::json!({ "wrong": true, "msg": msg }),
+        ) {
+            Ok(_) => Ok(true),
+            Err(problem) if refused_status(&problem) == Some(410) => Ok(false),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    fn pair_find(&self, slot: u16) -> Result<pairing::Found> {
+        let said = match self.pairing(
+            reqwest::Method::GET,
+            &format!("pairing-slots/{slot}"),
+            serde_json::Value::Null,
+        ) {
+            Err(problem) if refused_status(&problem) == Some(404) => bail!(
+                "no pairing {slot} is open in this machine's group: check the code, and that both machines are in the same group"
+            ),
+            other => other?,
+        };
+        Ok(pairing::Found {
+            pairing_id: relay_id(&said["pairing_id"], "pai_")
+                .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no pairing id"))?,
+            holder: plain_id(&said["holder"])
+                .ok_or_else(|| anyhow!("OmniMem Cloud's answer has no holder"))?,
+            msg: text_of(&said, "msg")?,
+        })
+    }
+
+    fn pair_answer(&self, pairing_id: &str, msg: &str, confirm: &str) -> Result<()> {
+        self.pairing(
+            reqwest::Method::POST,
+            &format!("pairings/{pairing_id}/answer"),
+            serde_json::json!({ "msg": msg, "confirm": confirm }),
+        )
+        .map(|_| ())
+    }
+
+    fn pair_wait(&self, pairing_id: &str) -> Result<pairing::JoinerSees> {
+        let said = match self.pairing(
+            reqwest::Method::GET,
+            &format!("pairings/{pairing_id}"),
+            serde_json::Value::Null,
+        ) {
+            Err(problem) if refused_status(&problem) == Some(410) => {
+                return Ok(pairing::JoinerSees::Closed);
+            }
+            other => other?,
+        };
+        Ok(match said["state"].as_str() {
+            Some("done") => pairing::JoinerSees::Done {
+                sealed: text_of(&said, "sealed")?,
+            },
+            Some("refused") => pairing::JoinerSees::Refused {
+                tries_left: said["tries_left"].as_u64().unwrap_or(0),
+            },
+            _ => pairing::JoinerSees::Answered,
+        })
+    }
 }
 
 // -- joining -----------------------------------------------------------------
@@ -509,22 +866,131 @@ pub fn joined(data_dir: &Path) -> Result<Option<Joined>> {
     }
 }
 
-/// Join: needs the enrolment and the backup key (made from `code` when this
-/// machine has none). Writes `cloud/telepathy.json` and puts every memory
-/// and suppressed topic that travels in the outbox. Returns the state and
-/// how many it put there.
-pub fn join(data_dir: &Path, store: &Store, code: Option<&str>) -> Result<(Joined, usize)> {
+/// `<data folder>/cloud/telepathy.key`: a sync key a pairing gave without
+/// the backup key. Telepathy uses it in preference to deriving one.
+fn sync_key_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("telepathy.key")
+}
+
+/// This machine's sync key: the one a pairing gave, or else the one derived
+/// from its backup key, or `None` when it has neither.
+pub fn sync_key(data_dir: &Path) -> Result<Option<SyncKey>> {
+    let path = sync_key_path(data_dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let bytes = URL_SAFE_NO_PAD
+                .decode(text.trim())
+                .ok()
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .ok_or_else(|| anyhow!("{} is damaged", path.display()))?;
+            return Ok(Some(SyncKey(bytes)));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+    Ok(crate::cloud_backup::key(data_dir)?.map(|key| SyncKey::from_backup(&key)))
+}
+
+/// Keep what a pairing gave: a backup key as this machine's backup key (as
+/// `cloud backup setup --code` would, refusing to replace a different one),
+/// or a sync key on its own.
+pub fn keep_gift(data_dir: &Path, gift: &Gift) -> Result<SyncKey> {
+    match gift {
+        Gift::BackupKey(bytes) => {
+            let given = BackupKey::from_secret(*bytes);
+            let kept = crate::cloud_backup::setup(data_dir, Some(&given.code()))?;
+            Ok(SyncKey::from_backup(&kept))
+        }
+        Gift::SyncKey(bytes) => {
+            let given = SyncKey(*bytes);
+            if let Some(have) = sync_key(data_dir)?
+                && have != given
+            {
+                bail!(
+                    "this machine already has a key for telepathy, and it isn't the one the other machine sent: `omnimem telepathy leave` and `omnimem cloud backup forget-key` first if you mean to replace it"
+                );
+            }
+            keep_private(
+                &sync_key_path(data_dir),
+                URL_SAFE_NO_PAD.encode(bytes).as_bytes(),
+            )?;
+            Ok(given)
+        }
+    }
+}
+
+/// What this machine would give in a pairing: its backup key, or with
+/// `sync_only` (or when a pairing only gave it a sync key) the sync key.
+pub fn gift(data_dir: &Path, sync_only: bool) -> Result<Gift> {
+    let paired_sync_only = sync_key_path(data_dir).exists();
+    match (
+        crate::cloud_backup::key(data_dir)?,
+        sync_only || paired_sync_only,
+    ) {
+        (Some(key), false) => Ok(Gift::BackupKey(*key.secret())),
+        _ => sync_key(data_dir)?
+            .map(|key| Gift::SyncKey(key.0))
+            .ok_or_else(|| {
+                anyhow!("this machine has no key to give: join it first (`omnimem telepathy join`)")
+            }),
+    }
+}
+
+/// The model the group's latest snapshot was taken with, if it has one, as
+/// a machine with `key` would find it: `join` refuses a machine that embeds
+/// with another. Refuses outright when the group's key isn't `key`.
+pub fn group_model(relay: &dyn Relay, key: &SyncKey) -> Result<Option<String>> {
+    let asked = relay.ask(Some(&key.id()), false)?;
+    let (Some(group), true) = (asked.group_id.as_deref(), asked.on) else {
+        return Ok(None);
+    };
+    if asked
+        .key_id
+        .as_deref()
+        .is_some_and(|theirs| theirs != key.id())
+    {
+        bail!(ANOTHER_KEY);
+    }
+    let Some(snapshot) = asked.snapshot.as_ref() else {
+        return Ok(None);
+    };
+    let sealed = relay.get_snapshot(snapshot)?;
+    let opened = snapshot::open(key, group, &snapshot.from, snapshot.seq, &sealed)?;
+    Ok(Some(snapshot::read(&opened, &snapshot.from)?.model))
+}
+
+/// Join: needs the enrolment and a sync key: the one a pairing gave, or one
+/// derived from the backup key (made from `code` when this machine has
+/// none). `check` sees the key before anything is written (the command
+/// checks the group's model with it). Writes `cloud/telepathy.json` and puts
+/// every memory and suppressed topic that travels in the outbox. Returns the
+/// state and how many it put there.
+pub fn join(
+    data_dir: &Path,
+    store: &Store,
+    code: Option<&str>,
+    check: impl FnOnce(&SyncKey) -> Result<()>,
+) -> Result<(Joined, usize)> {
     let enrolled = enrolment(data_dir)?.ok_or_else(|| {
         anyhow!("this instance isn't enrolled with OmniMem Cloud: `omnimem cloud enrol` first")
     })?;
-    let key = match (crate::cloud_backup::key(data_dir)?, code) {
+    let key = match (sync_key(data_dir)?, code) {
         (Some(have), None) => have,
-        (_, code) => crate::cloud_backup::setup(data_dir, code)?,
+        (have, code) => {
+            let made = SyncKey::from_backup(&crate::cloud_backup::setup(data_dir, code)?);
+            if have.is_some_and(|have| have != made) {
+                bail!(
+                    "this machine was paired with a sync key of its own, and the recovery code makes another: `omnimem telepathy leave` first"
+                );
+            }
+            made
+        }
     };
+    check(&key)?;
     let state = Joined {
         instance_id: enrolled.instance_id.clone(),
         joined_at: now(),
-        key_id: SyncKey::from_backup(&key).id(),
+        key_id: key.id(),
     };
     let seeded = store.telepathy_join(&state.instance_id)?;
     if let Err(problem) = keep_private(&state_path(data_dir), &serde_json::to_vec_pretty(&state)?) {
@@ -543,8 +1009,10 @@ pub fn leave(data_dir: &Path, store: &Store) -> Result<bool> {
         Err(e) => return Err(e.into()),
     };
     let had_store = store.telepathy_leave()?;
+    let _ = std::fs::remove_file(sync_key_path(data_dir));
     let _ = store.kv_delete(POSITION_KEY);
     let _ = store.kv_delete(STATUS_KEY);
+    let _ = store.kv_delete(LOCAL_KEY);
     Ok(had_file || had_store)
 }
 
@@ -555,6 +1023,15 @@ pub fn leave(data_dir: &Path, store: &Store) -> Result<bool> {
 pub struct Position {
     pub group_id: String,
     pub after: u64,
+    /// This machine's clock when it was last fully in step: a pull reached
+    /// the head with nothing waiting to go. What catching up from a snapshot
+    /// goes by (`omnimem_store::CatchUp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced: Option<String>,
+    /// The group's embedding model, from the last snapshot this machine took
+    /// or applied: a machine on another one sends nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 pub fn position(store: &Store) -> Position {
@@ -564,6 +1041,23 @@ pub fn position(store: &Store) -> Position {
         .flatten()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+/// The memories that never left this machine.
+fn local_only(store: &Store) -> std::collections::BTreeSet<String> {
+    store
+        .string_get(LOCAL_KEY)
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn keep_local(store: &Store, key: &str) -> Result<()> {
+    let mut keys = local_only(store);
+    keys.insert(key.to_owned());
+    store.string_set(LOCAL_KEY, &serde_json::to_string(&keys)?, None)?;
+    Ok(())
 }
 
 fn keep_position(store: &Store, position: &Position) -> Result<()> {
@@ -578,6 +1072,12 @@ pub struct Status {
     pub on: bool,
     pub group_id: Option<String>,
     pub head: u64,
+    /// Where the log starts: the `seq` the group's latest snapshot covers.
+    #[serde(default)]
+    pub floor: u64,
+    /// When the group's latest snapshot was taken up to, if there is one.
+    #[serde(default)]
+    pub snapshot: Option<u64>,
     pub machines: Vec<Machine>,
     /// Why this machine stopped pulling (or pushing), in words.
     pub stopped: Option<String>,
@@ -613,6 +1113,45 @@ impl std::fmt::Display for Stopped {
 }
 
 impl std::error::Error for Stopped {}
+
+/// The relay has compacted its log past this machine's position: it starts
+/// again from the group's snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Behind;
+
+impl std::fmt::Display for Behind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the group's log was compacted past where this machine had read to: it starts again from the group's snapshot")
+    }
+}
+
+impl std::error::Error for Behind {}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn labels_of(asked: &Asked) -> BTreeMap<String, String> {
+    asked
+        .machines
+        .iter()
+        .map(|m| {
+            (
+                m.instance_id.clone(),
+                m.label.clone().unwrap_or_else(|| m.instance_id.clone()),
+            )
+        })
+        .collect()
+}
+
+/// What catching up from a snapshot did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaughtUp {
+    pub seq: u64,
+    pub applied: omnimem_store::Applied,
+}
 
 /// One machine taking part: its store, the relay, who it is and its key.
 pub struct Telepath<'a> {
@@ -666,6 +1205,7 @@ impl Telepath<'_> {
                             key = %records[0].key,
                             "telepathy: one memory is too large for the relay, so it stays on this machine"
                         );
+                        keep_local(self.store, &records[0].key)?;
                         self.store.telepathy_sent(&records)?;
                     }
                     Err(problem) => return Err(problem),
@@ -689,11 +1229,14 @@ impl Telepath<'_> {
             // Another group's log: start this one from its beginning.
             at = Position {
                 group_id: group_id.to_owned(),
-                after: 0,
+                ..Position::default()
             };
             keep_position(self.store, &at)?;
         }
-        let pulled = self.relay.pull(at.after, wait)?;
+        let pulled = match self.relay.pull(at.after, wait) {
+            Err(problem) if refused_status(&problem) == Some(410) => return Err(Behind.into()),
+            other => other?,
+        };
         let mut report = PullReport {
             head: pulled.head,
             more: pulled.more,
@@ -726,6 +1269,14 @@ impl Telepath<'_> {
         if pulled.head > at.after {
             at.after = pulled.head;
             keep_position(self.store, &at)?;
+        }
+        if !pulled.more {
+            // At the head: if nothing is waiting to go either, this machine
+            // is fully in step, and that is the point a catch-up goes by.
+            if let Some(point) = self.store.telepathy_sync_point()? {
+                at.synced = Some(point);
+                keep_position(self.store, &at)?;
+            }
         }
         Ok(report)
     }
@@ -770,11 +1321,13 @@ impl Telepath<'_> {
     /// group is on. Returns the answer to the ask, and how long to wait
     /// before asking again.
     pub fn turn(&self, wait: u64) -> Result<Asked> {
-        let asked = self.relay.ask(Some(&self.key.id()))?;
+        let asked = self.relay.ask(Some(&self.key.id()), true)?;
         let mut status = Status {
             on: asked.on,
             group_id: asked.group_id.clone(),
             head: asked.head,
+            floor: asked.floor,
+            snapshot: asked.snapshot.as_ref().map(|s| s.seq),
             machines: asked.machines.clone(),
             stopped: None,
             at: now(),
@@ -801,24 +1354,188 @@ impl Telepath<'_> {
                 said: None
             });
         }
+        let labels = labels_of(asked);
+        // Below the floor (away while the log was compacted, or new to the
+        // group): start from the snapshot, before sending anything, so a
+        // machine on another model never feeds the group.
+        self.catch_up_if_behind(group_id, asked, &labels)?;
+        self.check_model(group_id)?;
         self.push(group_id)?;
-        let labels: BTreeMap<String, String> = asked
-            .machines
-            .iter()
-            .map(|m| {
-                (
-                    m.instance_id.clone(),
-                    m.label.clone().unwrap_or_else(|| m.instance_id.clone()),
-                )
-            })
-            .collect();
         // Hold the pull only when there is nothing of this machine's waiting.
         let outbox = self
             .store
             .telepathy_state()?
             .map_or(0, |state| state.outbox);
-        self.pull(group_id, if outbox == 0 { wait } else { 0 }, &labels)?;
+        let pulled = match self.pull(group_id, if outbox == 0 { wait } else { 0 }, &labels) {
+            Err(problem) if problem.is::<Behind>() => {
+                // Compacted since the ask: ask again for the snapshot.
+                let again = self.relay.ask(Some(&self.key.id()), false)?;
+                self.catch_up_if_behind(group_id, &again, &labels)?;
+                self.pull(group_id, 0, &labels)?
+            }
+            other => other?,
+        };
+        if let Some(lease) = &asked.lease
+            && !pulled.more
+        {
+            // A snapshot that fails is the next lease's to take; it stops
+            // nothing.
+            if let Err(problem) = self.take_snapshot(group_id, lease, asked.floor) {
+                warn!("telepathy: the snapshot wasn't taken: {problem:#}");
+            }
+        }
         Ok(())
+    }
+
+    /// Catch up from the group's snapshot if this machine's position is
+    /// below the floor. Says whether it did.
+    fn catch_up_if_behind(
+        &self,
+        group_id: &str,
+        asked: &Asked,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Option<CaughtUp>> {
+        let at = position(self.store);
+        let after = if at.group_id == group_id { at.after } else { 0 };
+        if after >= asked.floor {
+            return Ok(None);
+        }
+        let snapshot = asked.snapshot.as_ref().ok_or_else(|| {
+            anyhow!(
+                "the group's log starts after {}, and OmniMem Cloud names no snapshot to start from",
+                asked.floor
+            )
+        })?;
+        self.catch_up(group_id, snapshot, labels).map(Some)
+    }
+
+    /// Fetch the group's snapshot, open it, and apply it with the ordinary
+    /// merge, forgetting here what it no longer has when this machine had
+    /// been in step before (`omnimem_store::CatchUp`). Then pull on from its
+    /// `seq`. Its outbox is left as it is, to be sent.
+    pub fn catch_up(
+        &self,
+        group_id: &str,
+        snapshot: &SnapshotInfo,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<CaughtUp> {
+        let label = labels.get(&snapshot.from).unwrap_or(&snapshot.from);
+        let sealed = self.relay.get_snapshot(snapshot)?;
+        let opened = snapshot::open(&self.key, group_id, &snapshot.from, snapshot.seq, &sealed)?;
+        let contents = snapshot::read(&opened, label)?;
+        if contents.model != self.model {
+            return Err(Stopped(format!(
+                "the group's snapshot was taken with {:?} and this machine embeds with {:?}: set the same EMBEDDING_MODEL here to keep in sync",
+                contents.model, self.model
+            ))
+            .into());
+        }
+        if contents.group_id != group_id || contents.seq != snapshot.seq {
+            bail!("the group's snapshot doesn't say what OmniMem Cloud says of it");
+        }
+        let records = contents
+            .records
+            .iter()
+            .map(|record| {
+                SyncRecord::from_value(record).map_err(|why| {
+                    anyhow::Error::from(Stopped(format!(
+                        "the group's snapshot has a change this version can't apply ({why}): update OmniMem to keep in sync"
+                    )))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut at = position(self.store);
+        if at.group_id != group_id {
+            at = Position {
+                group_id: group_id.to_owned(),
+                ..Position::default()
+            };
+        }
+        let keep = local_only(self.store);
+        let catch_up = at.synced.as_deref().map(|synced| CatchUp {
+            synced,
+            keep: &keep,
+        });
+        let applied = self.store.telepathy_apply_snapshot(
+            &snapshot.id,
+            label,
+            &records,
+            catch_up,
+            self.embedder,
+        )?;
+        info!(
+            seq = snapshot.seq,
+            memories = applied.memories,
+            forgets = applied.forgets + applied.dropped,
+            "telepathy: caught up from the group's snapshot"
+        );
+        at.after = at.after.max(snapshot.seq);
+        at.model = Some(contents.model);
+        keep_position(self.store, &at)?;
+        Ok(CaughtUp {
+            seq: snapshot.seq,
+            applied,
+        })
+    }
+
+    /// A machine whose last snapshot said another model sends nothing.
+    fn check_model(&self, group_id: &str) -> Result<()> {
+        let at = position(self.store);
+        match at.model {
+            Some(theirs) if at.group_id == group_id && theirs != self.model => Err(Stopped(format!(
+                "the group embeds with {theirs:?} and this machine with {:?}: set the same EMBEDDING_MODEL here to keep in sync",
+                self.model
+            ))
+            .into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Take the group's snapshot under `lease`: only when this machine has
+    /// just pulled to the head and has nothing waiting to go, so its store
+    /// covers every batch up to its position, which is the snapshot's `seq`.
+    /// Says the new floor, or `None` when it wasn't the moment.
+    pub fn take_snapshot(&self, group_id: &str, lease: &Lease, floor: u64) -> Result<Option<u64>> {
+        self.take_snapshot_since(
+            group_id,
+            lease,
+            floor,
+            now_ms().saturating_sub(TOMBSTONE_MS),
+        )
+    }
+
+    /// [`Self::take_snapshot`], carrying the tombstones stamped at or after
+    /// `since` (milliseconds): 30 days ago, except in tests.
+    fn take_snapshot_since(
+        &self,
+        group_id: &str,
+        lease: &Lease,
+        floor: u64,
+        since: u64,
+    ) -> Result<Option<u64>> {
+        let mut at = position(self.store);
+        if at.group_id != group_id || at.after <= floor {
+            return Ok(None);
+        }
+        let Some(mut records) = self.store.telepathy_snapshot(since)? else {
+            return Ok(None);
+        };
+        let keep = local_only(self.store);
+        records.retain(|r| !matches!(r, SyncRecord::Memory { key, .. } if keep.contains(key)));
+        let plain = snapshot::plaintext(&records, &self.model, group_id, at.after)?;
+        let sealed = snapshot::seal(&self.key, group_id, &self.instance_id, at.after, &plain)?;
+        let floor = self
+            .relay
+            .put_snapshot(lease, at.after, &self.key.id(), &sealed)?;
+        info!(
+            seq = at.after,
+            records = records.len(),
+            bytes = sealed.len(),
+            "telepathy: took the group's snapshot"
+        );
+        at.model = Some(self.model.clone());
+        keep_position(self.store, &at)?;
+        Ok(Some(floor))
     }
 }
 
@@ -828,6 +1545,7 @@ pub fn why(problem: &anyhow::Error) -> String {
         Some(409) => ANOTHER_KEY.to_owned(),
         Some(402) => "telepathy is off for this group in OmniMem Cloud".to_owned(),
         Some(507) => "the group's log at OmniMem Cloud is full".to_owned(),
+        _ if problem.is::<Behind>() => Behind.to_string(),
         _ => format!("{problem:#}"),
     }
 }
@@ -836,9 +1554,14 @@ pub fn why(problem: &anyhow::Error) -> String {
 /// [`BATCH_BYTES`] of plaintext. Entries with nothing to say come back with
 /// an empty plaintext, to be cleared.
 fn into_batches(pending: &[Pending], model: &str) -> Vec<(Vec<Pending>, Vec<u8>)> {
+    // Padded with spaces, which JSON reads past, so the relay learns a
+    // batch's size to within a power of two.
     let wrap = |records: &[serde_json::Value]| {
-        serde_json::to_vec(&serde_json::json!({"v": 1, "model": model, "records": records}))
-            .expect("JSON values serialise")
+        let mut plain =
+            serde_json::to_vec(&serde_json::json!({"v": 1, "model": model, "records": records}))
+                .expect("JSON values serialise");
+        plain.resize(padded(plain.len(), MOST_PLAIN), b' ');
+        plain
     };
     let mut out = Vec::new();
     let mut silent = Vec::new();
@@ -994,7 +1717,7 @@ fn once(
     {
         store.telepathy_join(&state.instance_id)?;
     }
-    let key = crate::cloud_backup::key(data_dir)?.ok_or_else(|| {
+    let key = sync_key(data_dir)?.ok_or_else(|| {
         anyhow!("this machine has no backup key, which telepathy's key comes from: `omnimem telepathy join --code-stdin`")
     })?;
     let relay = CloudRelay {
@@ -1004,7 +1727,7 @@ fn once(
         store,
         relay: &relay,
         instance_id: state.instance_id.clone(),
-        key: SyncKey::from_backup(&key),
+        key,
         model: model.to_owned(),
         embedder: Some(embedder),
     };
@@ -1020,21 +1743,15 @@ fn once(
         };
         me.push(group)?;
         let outbox = store.telepathy_state()?.map_or(0, |s| s.outbox);
-        let labels = asked
-            .machines
-            .iter()
-            .map(|m| {
-                (
-                    m.instance_id.clone(),
-                    m.label.clone().unwrap_or_else(|| m.instance_id.clone()),
-                )
-            })
-            .collect();
+        let labels = labels_of(&asked);
         let wait = if outbox == 0 { HOLD_SECONDS } else { 0 };
         match me.pull(group, wait, &labels) {
             // An unheld pull, or one that came back early, is followed by a
             // breath, so a machine never asks more than about once a second.
             Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+            // Compacted past this machine: ask again now, and the turn
+            // catches up from the snapshot.
+            Err(problem) if problem.is::<Behind>() => return Ok(Duration::ZERO),
             Err(problem) => {
                 let mut status = self::status(store).unwrap_or_default();
                 status.stopped = Some(why(&problem));
