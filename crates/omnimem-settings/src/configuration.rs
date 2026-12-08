@@ -825,6 +825,13 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "true",
                 "Lets the OmniMem Cloud dashboard ask this instance to restore one of its account's backups. Only a backup sealed with this instance's own key opens, and what is here is backed up first. Off refuses it, leaving omnimem cloud backup restore on this machine as the only way.",
             ),
+            setting(
+                "TELEPATHY_FEEDS",
+                "Fetch feeds for the telepathy group",
+                Kind::Flag,
+                "false",
+                "Once this machine has joined telepathy, the reading list is shared by the group and only the machine with this on fetches it; the articles reach the others as memories. Turn it on for one machine, one that is usually running. A machine that hasn't joined fetches feeds as always, whatever this says.",
+            ),
         ],
     ),
     (
