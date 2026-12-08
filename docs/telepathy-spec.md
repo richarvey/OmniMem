@@ -40,10 +40,12 @@ Ric decided (2026-12-08):
 - **Merging happens on the machines.** The relay holds ciphertext and the metadata it needs to route it, never anything that could read a memory. That makes it a deliberate choice to let us see your data, and the only way to make that choice is to buy a hosted instance.
 - **Settings never sync.** Each machine keeps its own `omnimem.env` and secrets.
 - **Suppressions sync.** Suppressing a topic on one machine suppresses it on all of them.
-- **The hosted instance stays in the product**, as the endpoint for hosted agents (claude.ai, Mistral's) that can't reach a laptop. It joins as one more machine and so holds the key. The user accepts that when they buy one, and the product and the pricing page say so plainly. Running your own reachable instance avoids it.
+- **The hosted instance stays in the product**, as the endpoint for hosted agents (claude.ai, Mistral's) that can't reach a laptop. It joins as one more machine and so holds the sync key. The user accepts that when they buy one, and the product and the pricing page say so plainly. Running your own reachable instance avoids it. It joins by pairing with `--sync-key-only` (2026-12-08), so it never holds the backup key, and its owner, who usually has no shell on it, does it all from the panel's Telepathy page.
 - **A telepathy-only plan** is the entry point, at $2.50 a month, for a group.
 - **Groups** (decided with the build, 2026-12-08): OmniMem Cloud lets an account hold several instances, hosted ones included, in a group, and telepathy syncs the machines in one group. A person with a work group and a home group keeps the two apart.
 - **Five machines to a group** (2026-12-08): the $2.50 plan covers a group of up to five machines.
+- **The reading list syncs, and one machine fetches** (2026-12-08). `feeds.yml` entries travel as a set keyed by URL, each entry's settings latest change wins, removals kept as tombstones. Only a machine with `TELEPATHY_FEEDS=true` (default `false`) runs the RSS scheduler's fetching while it is joined to a group with telepathy on, and the articles travel as ordinary knowledge memories. A machine that isn't joined fetches as it always has. When no machine in the group fetches, status and the panel say so. `TELEPATHY_FEEDS` is per machine, like every setting.
+- **Leaving keeps every memory** (2026-12-08), the ones that arrived from other machines included: they're the user's own.
 - **Off until enrolled and joined.** A machine syncs only when it is enrolled in OmniMem Cloud, its group has telepathy switched on there, and `omnimem telepathy join` has been run on it. Nothing is recorded for syncing before that.
 
 Interpretations taken here, to confirm:
@@ -57,6 +59,16 @@ Interpretations taken here, to confirm:
   - While two skill bodies wait, every machine holds the one accepted last, so they agree; both were a person's acceptance.
   - Two trust changes that disagree put the memory in dispute with no `trust_prior`, so a later "both stand" returns it to its default trust.
   - The record format moved to 2, and the registers table joined schema version 8 rather than making a 9, since 7.3 is unreleased.
+- Phase 4 (2026-12-08), to confirm:
+  - Only `update_project_state` keeps a state per machine. `set_project_context` and `compile_project_context` write `current_state` as an ordinary field (latest change wins) and leave the per-machine states as they are.
+  - `machine_states` is shown only once two or more machines have given a state, so one machine's state alone, and an unjoined store, return exactly what 6.x did.
+  - A removed feed is latest change wins against a later re-add or edit (a person adding a feed back is a real change), unlike a forgotten memory, whose tombstone always wins. Feed tombstones are a URL and a clock, so a snapshot carries all of them, not only those under 30 days old.
+  - Each machine says whether it fetches as a record of its own (`fetcher`), and "nobody fetches" counts only machines the relay currently lists in the group, since a machine that left can't take its record back. Two machines with `TELEPATHY_FEEDS=true` both fetch: it works, and pays twice, and status says so.
+  - Whether the group is on comes from the relay's last answer: a joined machine that hasn't heard yet leaves fetching to the group, and one whose group is off, or that is in none, fetches.
+  - A feed from elsewhere must pass the checks an uploaded reading list gets, unchanged, or it stops the pull (as any change a machine can't apply does). A feed this machine's checks refuse stays in its own `feeds.yml` and never travels.
+  - The panel's **Keep only the sync key** is a joiner's choice too: given the recovery code, the machine keeps only the derived sync key; given the backup key by a pairing, it keeps only the sync key derived from it. It's ticked by default where the enrolment has a name under omnimem.cloud (Marketplace or hosted), which is the only sign this build can read.
+  - The tray has no Cloud items, so it gains none for telepathy; the Settings item opens the panel, where the page is.
+  - The record format moved to 3 (feeds, fetchers, and project states per machine, which a phase 3 machine would merge as one field), and `telepathy_entries` joined schema version 8.
 
 ## What the relay sees, and what it doesn't
 
@@ -100,7 +112,7 @@ A change is:
 | `id` | A ULID. The receiving machine applies each change once, by this id |
 | `origin` | The enrolled instance id that made it |
 | `hlc` | A hybrid logical clock: wall milliseconds, a counter and `origin`, so the order is total and survives a machine whose clock is a little wrong |
-| `kind` | `memory`, `fields`, `forget`, `suppress`, `unsuppress`, `link`, `resolution`, `trust`, `skill`, `project_state` |
+| `kind` | `memory`, `fields`, `forget`, `suppress`, `unsuppress`, `link`, `resolution`, `trust`, `skill`, `project_state`, `feed`, `fetcher` |
 | `key` | The memory key, topic or project |
 | `body` | What changed: the whole record for `memory`, the field names and values for `fields` |
 
@@ -260,7 +272,7 @@ The plaintext is JSON:
 {"v": 2, "model": "sentence-transformers/all-MiniLM-L6-v2", "records": [ … ]}
 ```
 
-`v` is the record format. Phase 3 made it 2, for the registers and the fields phase 1 kept back (below). A machine reads 1 and 2 and stops at anything else; a phase 1 or 2 machine reads only 1, so it stops at the first batch from an updated one and says to update, rather than drop fields it can't merge. A snapshot's JSON carries the same `v`.
+`v` is the record format. Phase 3 made it 2, for the registers and the fields phase 1 kept back (below), and phase 4 made it 3, for the reading list and a project's state per machine. A machine reads 1 to 3 and stops at anything else; an older machine stops at the first batch from an updated one and says to update, rather than drop or wrongly merge what it can't. A snapshot's JSON carries the same `v`.
 
 padded with spaces (which JSON ignores, so a phase 1 machine reads a padded batch as it is) to the next power of two of at least 1 KiB, and never past what fits in the relay's 1 MiB once sealed.
 
@@ -271,6 +283,8 @@ padded with spaces (which JSON ignores, so a phase 1 machine reads a padded batc
  "registers": {"trust": [{"value": {"trust": "accepted"}, "vv": {"inst_a": "<hlc>", "inst_b": "<hlc>"}, "machine": "inst_a", "at": "<hlc>", "person": true}]}}
 {"kind": "forget", "key": "mem:episodic:01M…", "hlc": "<hlc>"}
 {"kind": "suppress", "topic": "…", "on": true, "hlc": "<hlc>"}
+{"kind": "feed", "url": "https://…", "feed": {"url": "https://…", "name": "…", …} | null, "hlc": "<hlc>"}
+{"kind": "fetcher", "machine": "inst_…", "on": true, "hlc": "<hlc>"}
 ```
 
 A hybrid logical clock is written `<wall ms, 13 digits>-<counter, 4 digits>-<instance id>`, so comparing two as strings compares them as clocks. A machine takes in every clock it receives, so whatever its own wall clock says, its next change is later than anything it has seen.
@@ -281,6 +295,9 @@ What the records hold, exactly:
 - `registers` (format 2, optional): what latest-change-wins can't merge, as a multi-value register. `trust` holds a memory's `trust`, `trust_prior` and `retired_at`, which travel nowhere else. `skill` holds every field of a skill that travels; a skill (`mem:skill:`) record has empty `stamps` and `fields`, since it travels whole. Each side is one change: what it set (`value`), the clock of the latest change it had seen from each machine, its own included (`vv`), the machine that made it and when (`at`, which is `vv[machine]`), and whether a person made it (`person`). A side whose `vv` is at or past another's for every machine had seen that one and replaces it; two sides neither of which had seen the other are both kept. A machine that changes a register itself writes one side, after every side it held. The table `telepathy_registers` keeps them.
 - `forget`: a tombstone wins outright. A `memory` record for a forgotten key is dropped, whenever it was made.
 - `suppress`: `on` is whether the topic is suppressed after the change, and `hlc` when it changed.
+- `feed` (format 3): one feed of the reading list, by URL, as the list keeps it after the checks an upload gets, or `null` once it was taken off. Latest change wins per feed.
+- `fetcher` (format 3): whether a machine fetches the reading list (`TELEPATHY_FEEDS` there). Only that machine writes it, and a machine that never fetched sends none.
+- A project context's `machine_states` field (format 3) is a JSON object from instance id to that machine's latest `{current_state, notes, updated_at, at}`, `at` its clock. It merges entry by entry, the later `at` winning, and is stored with its keys sorted so every machine holds the same bytes.
 
 A batch that doesn't open (a flipped bit, the wrong group or sender, another key) is refused and passed over, since only the relay could have put it there, and the relay can drop batches anyway. One that opens but can't be applied stops the pull, as below.
 
@@ -417,7 +434,9 @@ The joiner keeps a backup key as `cloud/backup.key` (refusing, as `cloud backup 
 | Supersession (`superseded_by`, `supersedes`) | What a resolution writes; latest change wins, per field |
 | Trust (`trust`, `trust_prior`, `retired_at`) | A register. A change made after seeing the last one applies. Two that differ, made without seeing each other, put the memory back in dispute (`disputed`) and ask in the panel, each side named by its machine; a person's choice there (or `omnimem telepathy settle`) is a change made after both. An incoming change never raises trust (to `accepted`, or out of `rejected`) unless a side it brings was made by a person: the panel, the CLI, or an agent's request a person accepted when asked. So `TRUST_ENRICHMENT=accepted` stays that machine's setting (its facts are candidates elsewhere), an agent can't raise trust anywhere, and what a machine held before it joined is no person's (joining can't say who decided it). Lowering always travels. A memory that arrives new from a phase 1 or 2 machine carries no trust and takes what a restore gives it |
 | An accepted skill | A register over the whole skill. The accepted body travels. Two different bodies accepted without seeing each other: every machine holds the one made last meanwhile and lists both in the panel's Skills page, each named by its machine, for a person to pick. A body is written on a machine only if a person accepted it (or it is the body there already): one written with nobody asked (`HUMAN_APPROVAL=agent` on its machine, or held before joining) waits for this machine's person in the same list, and a compile here proposes as it always has, behind the same gate |
-| Project state (`update_project_state`) | The latest from each machine is kept, and the briefing shows them together, labelled by machine (phase 4). The other project context fields are latest change wins |
+| Project state (`update_project_state`) | The latest from each machine is kept in `machine_states`, merged entry by entry (each machine writes only its own). Once more than one machine has given one, the briefing and `get_project_context` add `machine_states`, newest first, labelled by machine. `current_state` and the other project context fields are latest change wins |
+| The reading list (`feeds.yml`) | A set keyed by URL; each feed's settings latest change wins, and a removal is a tombstone with its clock (latest change wins against a re-add). Each machine notices what changed in its file since it last read or wrote it, and writes the group's list back into it, keeping its order |
+| Who fetches the reading list | Each machine's own record, latest change wins. Only a machine with `TELEPATHY_FEEDS=true` fetches while in a group with telepathy on |
 | Enrichment | Only the machine that wrote a memory enriches it. The facts travel as memories |
 
 A change the receiving machine can't apply (a newer format, a field it doesn't know, a failed validation) stops the pull at that change. It doesn't skip it. The panel says "update OmniMem to keep in sync", and the machine keeps pushing its own changes.
@@ -447,22 +466,22 @@ Before it joins, nothing is written to the outbox, so a machine that never joins
 
 | Name | Default | Meaning |
 |---|---|---|
-| `TELEPATHY_FEEDS` | `false` | Whether this machine fetches the reading list (see open questions) |
+| `TELEPATHY_FEEDS` | `false` | Whether this machine fetches the reading list for its group. Only read while it has joined a group with telepathy on: a machine that hasn't joined fetches as always |
 
 `.env.example`, `packaging/linux/omnimem.env`, `docs/configuration.md` and the panel's catalogue move together.
 
 ## Commands and panel
 
 - `omnimem telepathy join`, `pair`, `status` (machines, last push and pull, waiting changes, conflicts) and `leave` (stops syncing and keeps the local store as it is).
-- The panel's Cloud section gains Telepathy:
-  - the machines;
-  - when each was last heard from;
-  - the conflicts waiting, listed with the pending skills and contradictions;
+- The panel's Cloud section gains Telepathy (`/admin/cloud/telepathy`, phase 4), which does everything the commands do for an owner with no shell:
+  - status: the group and whether it's on, the machines with when each last sent and read, the position against the head, the outbox, why it stopped, the conflicts waiting (linked to the Contradictions and Skills pages, where they're listed with the pending skills and contradictions), and who fetches the feeds;
+  - join with the recovery code or by pairing, each with **Keep only the sync key**; show a pairing code (once, not cached, the holder's side running on in the background); leave;
   - the metadata the relay sees, spelt out.
+  Every action is a POST behind the panel session and its same-origin check, and joining, pairing and leaving are audited (`telepathy_join`, `telepathy_pair`, `telepathy_leave`, under the key `telepathy`, with switches and counts only). A code typed in is answered in fixed words that never repeat it.
 
 ## Schema
 
-Version 8 adds `telepathy_outbox` (the keys and topics changed since they were last pushed), `telepathy_stamps`, `telepathy_tombstones`, `telepathy_batches` (the batch ids applied) and, from phase 3, `telepathy_registers` (each memory's trust register and each skill's). 7.3 is unreleased, so phase 3 added that table to version 8 rather than make a version 9; a development store already at 8 gains it when it opens. The pull position is kv (`meta:telepathy:`, which backups leave out). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
+Version 8 adds `telepathy_outbox` (the keys, topics, feeds and fetchers changed since they were last pushed), `telepathy_stamps`, `telepathy_tombstones`, `telepathy_batches` (the batch ids applied), from phase 3 `telepathy_registers` (each memory's trust register and each skill's), and from phase 4 `telepathy_entries` (the reading list and who fetches it). 7.3 is unreleased, so phases 3 and 4 added to version 8 rather than make a version 9; a development store already at 8 gains the tables when it opens, and its outbox is made again to take the new kinds. What `feeds.yml` held when last read or written is kv (`meta:telepathy:feeds-seen`). The pull position is kv (`meta:telepathy:`, which backups leave out). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
 
 ## Tests
 
@@ -481,6 +500,7 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
 - **Pairing**: success with either kind of key, a wrong code refused twice and the third closing it with nothing ever sealed, single use, expiry, and the key in no byte the fake mailbox saw, raw or in base64url. On the relay: the mailbox's states, groups and limits (vitest).
 - **Padding**: sizes go to the next power of two from 1 KiB, two batches of different lengths seal to the same size, and a padded batch still applies.
 - **Real run** (phase 2, 2026-12-08, one Linux arm64 host): the Worker under `wrangler dev --local` in Docker (Node 22), with a day shortened to 60 seconds and a 120-second lease in `.dev.vars`, and four OmniMem servers (debug build of `v7.3.x`), each its own data folder, `HOME` and `MCP_PORT`, `RSS_ENABLED=false UPDATE_CHECK=false`, driven over MCP. Three machines enrolled, were put in a group with telepathy on, joined (one with `join`, two with `join --code-stdin`) and converged on each other's memory 27 seconds after they started, 20 of them the loop's settle delay. A `remember` on one reached the other two in 5.5 seconds. One machine was stopped at position 5 after the others held a memory it had too; that memory was forgotten, two more were made, and 30 seconds later a machine took the snapshot (seq 7, 7 records, 2104 bytes sealed: 2048 padded, plus header and tag) and the log went to nothing. The stopped machine, restarted below the floor, caught up from the snapshot (two memories, one forget) and agreed with the others 26 seconds after it started. A fourth machine paired with one of the three: `telepathy pair` showed `171-D8MG-8YM2`, `telepathy join --pair` with it got the backup key (byte for byte the first machine's) 2.5 seconds later, checked the snapshot's model while joining, and all four agreed 27 seconds after it started. The Worker's whole local state (D1, the Durable Object, R2: 38 files, 6.7 MB) held none of the memories' words, keys or project, the recovery code, the pairing code, or the backup key in bytes or base64.
+- **Phase 4** (`cloud_telepathy/tests.rs`, `omnimem-settings/tests/edges/telepathy.rs`, `tests/access.rs`, `omnimem-rss/tests/ingest.rs`): two machines' `update_project_state` both kept and shown together, newest first and labelled, on every machine, and in the briefing; one machine's alone adds nothing; an unjoined store's `update_project_state`, `get_project_context` and briefing byte for byte against their pinned output. The reading list converging over three machines with a rename and a removal made apart, a feed this version won't send staying put, and a fourth machine joining with a list of its own; the relay holding no URL or name. The fetch gate as a table, an unjoined folder fetching, and the scheduler fetching nothing while its gate is shut and fetching once it opens. "No machine fetches" on every machine until one does. The panel: sign-in and the same-origin check on every action, a wrong recovery or pairing code answered without repeating it, a new recovery code and a pairing code each shown once and not cached, joining and leaving audited as the panel's with no code in the log, leaving keeping every memory, and joining with only the sync key keeping no backup key. The randomised convergence and compaction tests now give project states, change the reading list and say who fetches.
 - **Real run across operating systems** (still to do): three machines (Linux, macOS, Windows) on a staging relay. A dead end logged on one is stopped by the PreToolUse hook on another, and the time taken is recorded here.
 
 ## Phases
@@ -511,15 +531,15 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
    - trust and skills only raised or written elsewhere by a person;
    - the conflicts in the panel (Contradictions and Skills pages) and in `omnimem telepathy status`, settled with `omnimem telepathy settle` or in the panel;
    - the same text on two machines left to the maintenance pass, with its tie broken by key.
-4. **Project state, feeds, and the hosted instance**:
-   - per-machine project state in the briefing;
-   - the reading list;
-   - a hosted instance joining by pairing;
+4. **Project state, feeds, and the hosted instance**, done (2026-12-08):
+   - per-machine project state in the briefing and `get_project_context`;
+   - the reading list, and one machine fetching it (`TELEPATHY_FEEDS`), with a warning when none does;
+   - a hosted instance joining by pairing with only the sync key, from the panel;
    - the panel's Telepathy page;
-   - the guides.
+   - the guide (`guides/telepathy.md`), linked from the README, the docs index and `docs/cloud.md`.
 
 ## Open questions
 
-- **The reading list.** `feeds.yml` isn't a setting, so it could sync, with one machine fetching (`TELEPATHY_FEEDS`) and the articles travelling as knowledge. Or each machine could keep its own list.
-- **Leaving**: what a machine that has left does with memories it only got through telepathy (kept, is the suggestion, since they're the user's own).
+- **Telling a hosted instance apart.** The panel ticks **Keep only the sync key** where the enrolment has a name under omnimem.cloud, which Marketplace instances have; whether a hosted instance from OmniMem Cloud always has one too is for the control plane to settle. A flag in the enrolment answer would make it certain.
+
 - **Teams**: several people sharing one memory needs per-person keys and a say over who sees what. That is a different product, kept out of this design on purpose.
