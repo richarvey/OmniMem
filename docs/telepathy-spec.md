@@ -96,6 +96,8 @@ A change is:
 | `key` | The memory key, topic or project |
 | `body` | What changed: the whole record for `memory`, the field names and values for `fields` |
 
+As built, the outbox is lighter than that table: a set of dirty keys and topics, each with the clock of its latest change, and the record is built from the row as it is when it is sent (state, not operations: see "A sealed batch" below). The table is what a record carries between them.
+
 The outbox only records writes made on this machine. Writes made by applying another machine's change run under `enter(Actor::Telepathy, …)`, are audited as that actor, and are never added to the outbox, so nothing echoes forever.
 
 ### Sealing
@@ -108,8 +110,8 @@ The additional data is the format version, the origin instance id and the batch'
 
 The relay lives in `omnimem-cloud-workers`, with one Durable Object per group. The wire format is below, under Wire protocol.
 
-- `POST /telepathy/push` is signed with the instance's Ed25519 key, as reports are (`Via::Report`). The relay checks that the instance belongs to the account, gives the batch the next `seq` and stores it. It refuses a batch over 1 MiB, and an instance pushing more than its plan's rate.
-- `GET /telepathy/pull?after=<seq>` returns the batches after `seq`, and waits up to 25 seconds when there are none, so a change reaches the other machines within seconds. It never returns a machine's own batches to it.
+- `POST /v1/instances/<id>/telepathy/batches` is signed with the instance's Ed25519 key, as every instance request is. The relay checks that the instance belongs to the account, gives the batch the next `seq` and stores it. It refuses a batch over 1 MiB, and an instance pushing more than its plan's rate.
+- `GET /v1/instances/<id>/telepathy/batches/<after>?wait=25` returns the batches after `after`, and waits up to 25 seconds when there are none, so a change reaches the other machines within seconds. It never returns a machine's own batches to it.
 - The relay keeps only the columns in the diagram. It can't check what a batch says, so every machine treats incoming changes with the same suspicion as a restore: validated, size-capped, and never trusted to raise trust (below).
 
 ### Joining, and pairing
@@ -172,8 +174,10 @@ POST /v1/instances/<id>/telepathy/ask
  "ask_again_seconds": 300}
 ```
 
-- `on` is false when the instance is in no group, or its group has telepathy off or unpaid. Then `group_id` may be `null` and the other fields are left out, and the machine neither pushes nor pulls.
-- `key_id` is the group's key: the first one any machine pushed with, kept until the log is empty again. A machine whose key differs is told so here and refused at push (`409`). That way two machines set up with different recovery codes never feed one log.
+- `on` is false when the instance is in no group, or its group has telepathy off or unpaid. The answer still carries `on`, `group_id` (`null` when the machine is in no group) and `ask_again_seconds`, and leaves the others out, and the machine neither pushes nor pulls.
+- `ask_again_seconds` is 300 normally, and 15 for ten minutes after the owner changes something in the dashboard.
+- A machine keeps the `group_id` beside its pull position (in kv). When an ask returns a different `group_id` from the one stored, it sets its position back to 0 itself: the old group's batches can't open in the new one anyway, since `group_id` is in the additional data.
+- `key_id` is the group's key: the first one any machine pushed with, kept until the log is empty again. A machine whose key differs is told so here and refused at push (`409`). That way two machines set up with different recovery codes never feed one log. `omnimem telepathy status` says plainly that the group was started with another recovery code, rather than show a bare 409.
 - `head` is the newest `seq`, and `floor` the oldest still kept. A machine whose position is below `floor` has to start again from a snapshot. Snapshots are phase 2; until then the log isn't compacted and `floor` is 0.
 
 ### Pushing
@@ -187,7 +191,8 @@ X-OmniMem-Content-SHA256: <hex>
 
 Signed over the digest in the header, as a backup part is. At most 1 MiB. The answer is `201 {"seq": 43}`. The refusals:
 
-- `402` when telepathy is off for the group;
+- `400` when the body doesn't match `X-OmniMem-Content-SHA256`;
+- `402` when the instance is in no group, or its group has telepathy off or unpaid;
 - `409` for another key;
 - `413` over the size;
 - `429` past 120 batches a minute from one instance;
@@ -206,8 +211,10 @@ Signed, with an empty body. `after` is in the path so it is signed. It answers t
 {"batches": [{"seq": 43, "from": "inst_…", "at": 1796000200, "data": "<base64url>"}], "head": 43, "more": false}
 ```
 
-- The machine's own batches are left out, but `head` still moves past them, so it never asks for them again.
-- With none waiting, the relay holds the request for up to `wait` seconds (at most 25). It answers as soon as one arrives, or with an empty list.
+- `head` is how far this answer reaches, and the next pull uses it as `after`. When `more` is false it is the log's newest `seq`, past the machine's own batches that were left out, so it never asks for them again. When `more` is true it is the last `seq` in the answer, and the machine never takes a newer head from an ask in its place. An answer carries at least one batch whenever there is one.
+- With none waiting, the relay holds the request for up to `wait` seconds. Left out, there is no wait; over 25 is taken as 25; anything that isn't a whole number answers `400`. It answers as soon as a batch arrives, or with an empty list.
+- `402`, as for a push, when the instance is in no group or its group is off or unpaid.
+- An `after` beyond the log's head answers with the real, smaller `head`. The machine takes that as its position being wrong, sets it to that head and logs it.
 - `410` when `after` is below `floor`.
 
 Every signed request needs a timestamp newer than the last, to the second, so one machine sends at most one a second across everything it asks the cloud. A held pull is one of those, which is why a machine waits for it to come back before pushing again.
@@ -240,7 +247,15 @@ The plaintext is JSON:
 {"kind": "suppress", "topic": "…", "on": true, "hlc": "<hlc>"}
 ```
 
-A hybrid logical clock is written `<wall ms, 13 digits>-<counter, 4 digits>-<instance id>`, so comparing two as strings compares them as clocks.
+A hybrid logical clock is written `<wall ms, 13 digits>-<counter, 4 digits>-<instance id>`, so comparing two as strings compares them as clocks. A machine takes in every clock it receives, so whatever its own wall clock says, its next change is later than anything it has seen.
+
+What the records hold, exactly:
+
+- `memory`: `stamps` names every synced field with the clock of its last change; `fields` holds the value of each one the memory has. A stamped field missing from `fields` was removed. Values are the stored strings, except `tags`, sent as the JSON array its text spells (and stored back as that text). The fields that never travel in phase 1 are one list in `omnimem-store/src/telepathy.rs` (`NOT_SYNCED`): `trust`, `trust_prior`, `retired_at`, `contradictions`, `superseded_by`, `supersedes`, the recall counts, `content_hash` (each machine works it out from the content) and the vector. Skills (`mem:skill:`) don't travel until phase 3.
+- `forget`: a tombstone wins outright. A `memory` record for a forgotten key is dropped, whenever it was made.
+- `suppress`: `on` is whether the topic is suppressed after the change, and `hlc` when it changed.
+
+A batch that doesn't open (a flipped bit, the wrong group or sender, another key) is refused and passed over, since only the relay could have put it there, and the relay can drop batches anyway. One that opens but can't be applied stops the pull, as below.
 
 Records are state, not operations. A machine that edits one memory five times between pushes sends it once, as it is now, with a stamp on each field. The receiver keeps, per field, whichever side has the later stamp.
 
