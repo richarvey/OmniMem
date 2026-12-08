@@ -51,6 +51,12 @@ Interpretations taken here, to confirm:
 - A hosted instance includes telepathy.
 - It ships in 7.3, not 7.2, which is at its second release candidate. It's off until a machine joins (`TELEPATHY`, default `false`).
 - The sync key comes from the backup recovery code, so one code recovers backups and joins machines. It is a separate key (HKDF with its own `info`), so a leaked sync key opens no backup and the other way round.
+- Phase 3 (2026-12-08), to confirm:
+  - What a machine held before it joined counts as nobody's call (`person: false`), since nothing records who made it. So a fact confirmed, or a skill accepted, before joining arrives on the others to confirm or accept again there, rather than raising trust or writing a skill on a guess.
+  - A "person" is the panel, the CLI, or an agent's request a person accepted when asked (elicitation). A resolution or skill write under `HUMAN_APPROVAL=agent` is not one: its trust raises nothing elsewhere and its skill body waits for a person on the other machines.
+  - While two skill bodies wait, every machine holds the one accepted last, so they agree; both were a person's acceptance.
+  - Two trust changes that disagree put the memory in dispute with no `trust_prior`, so a later "both stand" returns it to its default trust.
+  - The record format moved to 2, and the registers table joined schema version 8 rather than making a 9, since 7.3 is unreleased.
 
 ## What the relay sees, and what it doesn't
 
@@ -251,15 +257,18 @@ The receiver builds the additional data from the group it is in, the relay's `fr
 The plaintext is JSON:
 
 ```json
-{"v": 1, "model": "sentence-transformers/all-MiniLM-L6-v2", "records": [ … ]}
+{"v": 2, "model": "sentence-transformers/all-MiniLM-L6-v2", "records": [ … ]}
 ```
+
+`v` is the record format. Phase 3 made it 2, for the registers and the fields phase 1 kept back (below). A machine reads 1 and 2 and stops at anything else; a phase 1 or 2 machine reads only 1, so it stops at the first batch from an updated one and says to update, rather than drop fields it can't merge. A snapshot's JSON carries the same `v`.
 
 padded with spaces (which JSON ignores, so a phase 1 machine reads a padded batch as it is) to the next power of two of at least 1 KiB, and never past what fits in the relay's 1 MiB once sealed.
 
 `model` is the sender's `EMBEDDING_MODEL`. A batch from another model stops the pull, and the panel says why. Each record carries what one key looks like now, and when each part last changed:
 
 ```json
-{"kind": "memory", "key": "mem:episodic:01M…", "stamps": {"content": "<hlc>", "tags": "<hlc>", …}, "fields": {"content": "…", "tags": [ … ], …}}
+{"kind": "memory", "key": "mem:episodic:01M…", "stamps": {"content": "<hlc>", "tags": "<hlc>", …}, "fields": {"content": "…", "tags": [ … ], …},
+ "registers": {"trust": [{"value": {"trust": "accepted"}, "vv": {"inst_a": "<hlc>", "inst_b": "<hlc>"}, "machine": "inst_a", "at": "<hlc>", "person": true}]}}
 {"kind": "forget", "key": "mem:episodic:01M…", "hlc": "<hlc>"}
 {"kind": "suppress", "topic": "…", "on": true, "hlc": "<hlc>"}
 ```
@@ -268,7 +277,8 @@ A hybrid logical clock is written `<wall ms, 13 digits>-<counter, 4 digits>-<ins
 
 What the records hold, exactly:
 
-- `memory`: `stamps` names every synced field with the clock of its last change; `fields` holds the value of each one the memory has. A stamped field missing from `fields` was removed. Values are the stored strings, except `tags`, sent as the JSON array its text spells (and stored back as that text). The fields that never travel in phase 1 are one list in `omnimem-store/src/telepathy.rs` (`NOT_SYNCED`): `trust`, `trust_prior`, `retired_at`, `contradictions`, `superseded_by`, `supersedes`, the recall counts, `content_hash` (each machine works it out from the content) and the vector. Skills (`mem:skill:`) don't travel until phase 3.
+- `memory`: `stamps` names every synced field with the clock of its last change; `fields` holds the value of each one the memory has. A stamped field missing from `fields` was removed. Values are the stored strings, except `tags`, sent as the JSON array its text spells (and stored back as that text). The fields that never travel are one list in `omnimem-store/src/telepathy.rs` (`NOT_SYNCED`): the recall counts, `content_hash` (each machine works it out from the content), the vector, and a skill's pending `proposal`. Phase 3 took `trust`, `trust_prior`, `retired_at`, `contradictions`, `superseded_by` and `supersedes` off it.
+- `registers` (format 2, optional): what latest-change-wins can't merge, as a multi-value register. `trust` holds a memory's `trust`, `trust_prior` and `retired_at`, which travel nowhere else. `skill` holds every field of a skill that travels; a skill (`mem:skill:`) record has empty `stamps` and `fields`, since it travels whole. Each side is one change: what it set (`value`), the clock of the latest change it had seen from each machine, its own included (`vv`), the machine that made it and when (`at`, which is `vv[machine]`), and whether a person made it (`person`). A side whose `vv` is at or past another's for every machine had seen that one and replaces it; two sides neither of which had seen the other are both kept. A machine that changes a register itself writes one side, after every side it held. The table `telepathy_registers` keeps them.
 - `forget`: a tombstone wins outright. A `memory` record for a forgotten key is dropped, whenever it was made.
 - `suppress`: `on` is whether the topic is suppressed after the change, and `hlc` when it changed.
 
@@ -278,7 +288,7 @@ Records are state, not operations. A machine that edits one memory five times be
 
 That is the "latest change wins, per field" rule in the table below. It makes applying a record twice, or two records in either order, come out the same.
 
-In phase 1 a memory's trust, its contradiction links and resolutions, and its counts and recall bookkeeping stay out of the record. A memory that arrives new takes the trust a restore would give it. Phase 3 brings those fields in, with the conflict rules below.
+In phases 1 and 2 a memory's trust, its contradiction links and resolutions, and skills stayed out of the record. Phase 3 brought them in (format 2), with the merge rules below. Counts and recall bookkeeping never travel.
 
 ### Snapshots
 
@@ -396,19 +406,23 @@ The joiner keeps a backup key as `cloud/backup.key` (refusing, as `cloud backup 
 | Data | Rule |
 |---|---|
 | A new memory (any namespace, extracted facts included) | No conflict. Keys are ULIDs, unique across machines. Applied as an upsert |
-| The same text remembered on two machines | Same content hash. Folded by the same rule an exact duplicate follows today on one machine (checked in phase 1). Near-duplicates are left to `find_duplicates` and the maintenance pass |
-| Experience, abandoned approaches, breakthroughs, lessons | Only added to, so they merge. A dead end from any machine warns on every machine's hook |
+| The same text remembered on two machines | Left to housekeeping, which is the rule an exact duplicate follows on one machine: `remember` refuses a near-duplicate where it can see one, and the maintenance pass (the briefing's housekeeping) archives the older copies of a duplicate cluster and keeps the newest by `created_at`. Both copies travel with their `created_at`, so every machine's pass keeps the same one; phase 3 made a tie go by key, so two copies made in the same instant fold the same way everywhere too. The archive is an ordinary change and travels. Folding when a record arrives isn't done: it would be a write nobody made, and the pass already converges |
+| Abandoned approaches (`abandoned_approaches`) | Only added to, so a union: every item from both sides, the same item once, in one order (as the side that holds the union wrote it, else sorted). Two machines logging a dead end against one memory at once both keep both. A dead end from any machine warns on every machine's hook |
+| Experience scores, breakthroughs, lessons, gotchas | Each is one value, so latest change wins, per field |
 | Tags, `licence`, `provenance`, `valid_from`, `valid_to`, archive, deprioritise, reinstate | Latest change wins, per field, by `hlc`. Each field's stamp is kept in `telepathy_stamps` |
 | Forget | A tombstone, and it wins: a later change to a forgotten key is dropped. Each machine runs `delete_many`, so `scrub_forgotten` cleans its audit log. Each machine keeps its tombstones for good; a snapshot carries those less than 30 days old, and a machine catching up from one forgets what it held that the snapshot no longer has (Snapshots and compaction) |
 | Suppress, unsuppress | Latest change wins, per topic. The panel shows which machine did it |
-| Contradiction links | Only added to (links are never deleted), so they merge |
-| A resolution | If the other machine had already seen the earlier one (its `hlc` is later than the resolution it replaces), it applies. Two resolutions of one pair made without seeing each other become a pending proposal in the panel, through `propose_resolution`, showing both. Nothing is chosen automatically |
-| Trust | A change made after seeing the last one applies. Two different trust changes made without seeing each other put the memory back in dispute and ask in the panel. Incoming changes never raise trust where a person on this machine hasn't (as `restore_from_file` already refuses), except a confirm made by a person on another machine, which is the same person |
-| An accepted skill | The accepted body travels. Compilation is deterministic, so machines with the same memories propose the same body. Two different bodies accepted without seeing each other become a pending proposal |
+| Contradiction links (`contradictions`) | Only added to (links are never deleted), so a union by the memory each link points at. One pair linked on two machines at once is one link: the one a model confirmed, else the one that sorts first, with their resolutions merged |
+| A resolution (on a link) | One that holds the other in its history (`put_resolution` keeps what a resolution replaced there) was made after seeing it, and replaces it. Two made without seeing each other are both kept on the link: the one that settles the pair and was made last is its `resolution`, so a settled pair stays settled everywhere (`link_is_resolved`), and the other goes in `resolution.concurrent`. Every machine then lists one pending proposal for the pair, with the pending resolutions an agent left, showing both, each named by the machine that made it (a resolution carries `machine` once its machine has joined). Nothing is chosen automatically. A person's choice is an ordinary resolution made after both, so it replaces both everywhere, and taking it first takes back what the side not chosen did (its supersession's trust and end of validity, a both-wrong's rejection) |
+| Supersession (`superseded_by`, `supersedes`) | What a resolution writes; latest change wins, per field |
+| Trust (`trust`, `trust_prior`, `retired_at`) | A register. A change made after seeing the last one applies. Two that differ, made without seeing each other, put the memory back in dispute (`disputed`) and ask in the panel, each side named by its machine; a person's choice there (or `omnimem telepathy settle`) is a change made after both. An incoming change never raises trust (to `accepted`, or out of `rejected`) unless a side it brings was made by a person: the panel, the CLI, or an agent's request a person accepted when asked. So `TRUST_ENRICHMENT=accepted` stays that machine's setting (its facts are candidates elsewhere), an agent can't raise trust anywhere, and what a machine held before it joined is no person's (joining can't say who decided it). Lowering always travels. A memory that arrives new from a phase 1 or 2 machine carries no trust and takes what a restore gives it |
+| An accepted skill | A register over the whole skill. The accepted body travels. Two different bodies accepted without seeing each other: every machine holds the one made last meanwhile and lists both in the panel's Skills page, each named by its machine, for a person to pick. A body is written on a machine only if a person accepted it (or it is the body there already): one written with nobody asked (`HUMAN_APPROVAL=agent` on its machine, or held before joining) waits for this machine's person in the same list, and a compile here proposes as it always has, behind the same gate |
 | Project state (`update_project_state`) | The latest from each machine is kept, and the briefing shows them together, labelled by machine (phase 4). The other project context fields are latest change wins |
 | Enrichment | Only the machine that wrote a memory enriches it. The facts travel as memories |
 
 A change the receiving machine can't apply (a newer format, a field it doesn't know, a failed validation) stops the pull at that change. It doesn't skip it. The panel says "update OmniMem to keep in sync", and the machine keeps pushing its own changes.
+
+Phase 3's conflicts land in the panel next to the pending skills and contradictions: resolutions with the pending resolutions and trust on the Contradictions page, skills on the Skills page. `omnimem telepathy status` lists them, each side numbered and named by its machine (the labels the relay gives the group's machines), and `omnimem telepathy settle <kind> <key> <side>` takes one side (trust and resolutions; a skill's body is chosen in the panel, which shows both). Settling is a person's act: no MCP tool reaches it, it is audited, and it travels as an ordinary later change.
 
 ## What stays on each machine
 
@@ -448,13 +462,14 @@ Before it joins, nothing is written to the outbox, so a machine that never joins
 
 ## Schema
 
-Version 8 adds `telepathy_outbox` (the keys and topics changed since they were last pushed), `telepathy_stamps`, `telepathy_tombstones` and `telepathy_batches` (the batch ids applied). The pull position is kv (`meta:telepathy:`, which backups leave out). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
+Version 8 adds `telepathy_outbox` (the keys and topics changed since they were last pushed), `telepathy_stamps`, `telepathy_tombstones`, `telepathy_batches` (the batch ids applied) and, from phase 3, `telepathy_registers` (each memory's trust register and each skill's). 7.3 is unreleased, so phase 3 added that table to version 8 rather than make a version 9; a development store already at 8 gains it when it opens. The pull position is kv (`meta:telepathy:`, which backups leave out). 7.2 refuses a version 8 store, so the 7.3 release notes say to back up first, as 7.1's did.
 
 ## Tests
 
 - **Convergence**: three in-memory stores make random changes. A fake relay delivers them late, out of order, twice, and with machines going offline. When it settles, the synced data in all three is equal (property test).
 - **Forget wins**: a forget racing an edit, a tag and a trust change leaves the memory gone everywhere, its audit text scrubbed everywhere, and its changes gone from the relay after the next snapshot.
-- **Conflicts**: concurrent trust, resolution and skill changes become exactly one pending proposal on every machine. A change made after seeing the other applies with no proposal.
+- **Conflicts** (phase 3, `cloud_telepathy/tests.rs`): concurrent trust, resolution and skill changes become exactly one question on every machine, each side named by its machine; a change made after seeing the other applies with no question; a person's answer on any machine settles it everywhere, audited. Trust is never raised from another machine except by a person (not by `TRUST_ENRICHMENT=accepted` elsewhere, nor an agent's change out of `rejected`). Links stay a union over random interleavings (24 seeds). A skill nobody accepted is written nowhere else until a person there accepts it, and a compile there writes nothing. Two dead ends logged at once on two machines are both kept, in one order. A version 1 batch from a phase 2 machine still applies. The randomised convergence test and the compaction one also change trust, add links, resolve them (as `put_resolution` does), log dead ends and write skills; they were run over 119 and 59 seeds before settling on the usual five.
+- **No MCP path to trust** (`omnimem-mcp/tests/person_only.rs`): nothing in the crate that serves agents names `set_trust`, `confirm_from_source` or the conflict settling.
 - **No echo**: applying a change adds nothing to the outbox.
 - **Never plaintext**: every byte the fake relay stores is searched for each memory's content, key, tags and project name, and none is found.
 - **Tampering**: a batch with a flipped bit, a batch replayed under another machine's id, and a batch moved to another `seq` are all refused.
@@ -490,7 +505,12 @@ Version 8 adds `telepathy_outbox` (the keys and topics changed since they were l
    - padding;
    - five machines to a group;
    - the real run, on one host (the run across operating systems is still to do).
-3. **Fields and conflicts**: trust, contradiction links, resolutions and skills in the record, with their panel questions.
+3. **Fields and conflicts**, done (2026-12-08):
+   - record format 2, with registers for trust and skills, and `NOT_SYNCED` down to what belongs to one machine;
+   - links and abandoned approaches as unions, resolutions merged by their history, supersession as ordinary fields;
+   - trust and skills only raised or written elsewhere by a person;
+   - the conflicts in the panel (Contradictions and Skills pages) and in `omnimem telepathy status`, settled with `omnimem telepathy settle` or in the panel;
+   - the same text on two machines left to the maintenance pass, with its tie broken by key.
 4. **Project state, feeds, and the hosted instance**:
    - per-machine project state in the briefing;
    - the reading list;

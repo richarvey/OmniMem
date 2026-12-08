@@ -53,17 +53,30 @@ Nothing about telepathy runs on a machine that hasn't joined. Nothing is recorde
 
 ## What travels, and what doesn't
 
-In this first version:
-
-- **Memories** in the episodic, knowledge, preference and project namespaces: what they say, their tags, project, licence and provenance, when they're valid from and to, whether they're active, archived or deprioritised, and their experience, dead ends and lessons included. Extracted facts travel as memories, so only the machine that wrote a memory sends it off to Claude for facts.
+- **Memories** in every namespace: what they say, their tags, project, licence and provenance, when they're valid from and to, whether they're active, archived or deprioritised, and their experience, dead ends and lessons included. Extracted facts travel as memories, so only the machine that wrote a memory sends it off to Claude for facts.
+- **Trust**: whether OmniMem believes a memory, and what you confirmed or rejected.
+- **Contradictions**: the links between memories that disagree, and how you settled each pair.
+- **Skills** you accepted, body and all.
 - **Forgets.** Forgetting a memory forgets it everywhere, and each machine scrubs its own audit log as a forget always has. A forget wins: an edit made somewhere else at the same time is dropped.
 - **Suppressed topics.** Suppress one on any machine and it's suppressed on all of them.
 
-Not yet: trust, contradiction links and how they were settled, and compiled skills. Those need a person's say when two machines disagree, and they come in a later version. Until then each machine keeps its own. A memory that arrives new takes the trust a restore would give it, so a fact extracted on one machine, or something daydream suggested, is still a candidate on the next one until you confirm it there.
+Settings never travel. Each machine keeps its own `omnimem.env` and secrets. Nor do the counts of how often a memory was recalled, or a skill draft you haven't accepted yet.
 
-Settings never travel. Each machine keeps its own `omnimem.env` and secrets.
+When two machines change the same memory, each field goes to whichever changed it last, by a clock that copes with a machine whose own clock is a bit out. Two machines that edit different fields of one memory both keep their change. Some things are only ever added to, and those simply join up: a dead end logged against the same memory on two machines at once is kept twice over, once each, and so is a contradiction link.
 
-When two machines change the same memory, each field goes to whichever changed it last, by a clock that copes with a machine whose own clock is a bit out. Two machines that edit different fields of one memory both keep their change.
+## When two machines disagree
+
+Some changes are your call, and latest-wins would quietly make it for you. So when two machines change one of these without either having seen the other's change, OmniMem keeps both and asks you:
+
+- **Trust.** Say you rejected a memory on the laptop while the desktop, not having heard, marked it superseded. Both machines put it back in dispute, and the settings panel's Contradictions page lists it with each side and the machine that said it.
+- **How a contradiction was settled.** Settle the same pair two different ways on two machines and the pair stays settled (it won't start warning again), but both resolutions sit side by side with the others waiting for you on the Contradictions page.
+- **A skill.** Accept two different versions of one skill on two machines and the Skills page shows both bodies.
+
+A change made after seeing the other one isn't a disagreement: it just applies. And nothing here is ever chosen for you. Pick a side in the panel, or from a terminal with `omnimem telepathy status` (which lists what's waiting, numbered) and `omnimem telepathy settle`, and your choice goes to every machine like any other change.
+
+Two more rules keep your own say yours. Another machine can lower trust but never raise it unless a person did it there: a fact you confirmed on the laptop is confirmed on the desktop, but a fact one machine accepts on its own because its `TRUST_ENRICHMENT` says so is still a candidate elsewhere, and an agent can't raise trust anywhere. And a skill body nobody accepted (written by an agent with `HUMAN_APPROVAL=agent` on its machine) isn't written on the others: it waits on their Skills page until you accept it there. What a machine held before it joined counts as nobody's call, so a fact you confirmed or a skill you accepted before joining shows up on the others to confirm or accept again.
+
+The same memory remembered on two machines (the same words, typed twice) is tidied up the way a duplicate on one machine is: the maintenance pass keeps the newest copy and archives the rest, and every machine picks the same one.
 
 ## Snapshots
 
@@ -89,6 +102,6 @@ A batch is sealed with ChaCha20-Poly1305 over the group, the machine that sent i
 
 ## When it stops
 
-A machine stops reading at a batch it can't apply, rather than skip it, and keeps sending its own changes. That happens when another machine runs a newer OmniMem that sends something this one doesn't understand (update OmniMem to carry on), or embeds with a different model (set the same `EMBEDDING_MODEL` on both). `omnimem telepathy status` says which.
+A machine stops reading at a batch it can't apply, rather than skip it, and keeps sending its own changes. That happens when another machine runs a newer OmniMem that sends something this one doesn't understand (update OmniMem to carry on), or embeds with a different model (set the same `EMBEDDING_MODEL` on both). `omnimem telepathy status` says which. Trust, contradictions and skills came in a newer format than the first 7.3 development builds read, so update every machine together.
 
 The store moves to schema version 8 for this, which OmniMem 7.2 can't open, so back up before you upgrade.
