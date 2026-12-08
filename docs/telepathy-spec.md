@@ -1,6 +1,6 @@
 # OmniMem spec: telepathy
 
-Dec 8, 2026 · @Ric Harvey · Decisions recorded 2026-12-08 · Branch v7.2.x, after 7.2.0-rc2 (66042ef)
+Dec 8, 2026 · @Ric Harvey · Decisions recorded 2026-12-08 · Branch v7.3.x, branched from 7.2.0-rc2 (7a5dc8f)
 
 ## Summary and scope
 

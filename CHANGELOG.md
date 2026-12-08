@@ -2,6 +2,10 @@
 All notable changes to omnimem are documented here.
 Format: [version] - date - description
 
+## [7.3.0] - unreleased
+
+The next feature line, branched from 7.2.0-rc2. Its plan is telepathy, syncing each person's OmniMems through OmniMem Cloud: `docs/telepathy-spec.md`.
+
 ## [7.2.0] - unreleased
 
 Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. This section grows as the line does; the plan is `docs/daydream-spec.md`.
