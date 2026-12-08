@@ -229,6 +229,7 @@ The tools, the vectors and your compiled skills behave as they did, so nothing n
 | [MCP tool reference](docs/mcp-tools.md) | All 50 tools |
 | [RSS and knowledge](docs/rss-knowledge.md) | Passive knowledge ingestion and promotion |
 | [Multiple machines](docs/remote-access.md) | Reverse proxies, OAuth 2.1 for claude.ai, troubleshooting |
+| [Telepathy](guides/telepathy.md) | Your machines' memories kept in step through OmniMem Cloud, sealed so it can't read them |
 | [Settings panel](docs/settings-panel.md) | The panel at `/admin`, page by page |
 | [Upgrading](docs/upgrading.md) | What changes between 7 releases, and when to back up first |
 | [Architecture](docs/architecture.md) | The process, the recall pipeline, design decisions |

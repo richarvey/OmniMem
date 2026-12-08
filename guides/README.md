@@ -48,3 +48,7 @@ On your own computer, the desktop app is the least work: macOS or Windows below.
 | [Docker](docker.md) | The single headless image |
 
 For everything else, start with the [quick start](../docs/quick-start.md).
+
+## More than one machine
+
+Run OmniMem on several machines and want them to share one memory? [Telepathy](telepathy.md) keeps them in step through OmniMem Cloud, sealed so the relay can't read it, with a hosted instance for claude.ai and Mistral if you want one.

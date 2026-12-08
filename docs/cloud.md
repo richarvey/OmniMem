@@ -180,7 +180,16 @@ A backup is built in memory before it is sent, so the instance needs free memory
 
 ## Telepathy
 
-Telepathy keeps your machines' memories in step through OmniMem Cloud's relay ([telepathy.md](telepathy.md)). The promise above still holds: what the relay carries is sealed on your machines with a key it never sees. What it does see is your account and group, which of your machines sent each batch, when, how big it is sealed, and the address it came from. Nothing else.
+Telepathy keeps your machines' memories in step through OmniMem Cloud's relay. [The guide](../guides/telepathy.md) sets it up across your machines, a hosted instance included, and [telepathy.md](telepathy.md) is the reference. The promise above still holds: what the relay carries is sealed on your machines with a key it never sees. What it does see is:
+
+- your account and the group;
+- which of your machines sent each batch of changes, and when;
+- how big it is sealed, to within a power of two, since everything is padded first;
+- the address it came from;
+- when a snapshot was taken, by which machine, and how big it is;
+- that two of your machines paired, and when.
+
+Nothing else: not what a memory says, its tags, its project, its key or its namespace, nor your reading list, your recovery code, a pairing code or any key made from them. A hosted OmniMem is the one exception, since it's a machine of yours that runs on ours and so holds the sync key; join it with only that key and it opens none of your backups.
 
 ## Running a control plane of your own
 

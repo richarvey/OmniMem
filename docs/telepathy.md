@@ -47,6 +47,8 @@ Joining queues every memory already on the machine, so what each one knew before
 
 `omnimem telepathy status` says whether this machine has joined, its group, whether telepathy is on there, the other machines and when each last sent and read, how far this one has read, and how much is waiting to go. If something has stopped it, it says why in words. The most likely one is that a machine was joined with a different recovery code: the group belongs to the first key that sent anything into it, and a machine with another key is turned away.
 
+Everything here can be done from the settings panel too, on the **Telepathy** page in its Cloud section: joining with the recovery code or by pairing, showing a pairing code for another machine, where it stands, and leaving. That's how you'd set up an instance you have no shell on, such as a hosted one. [The guide](../guides/telepathy.md) walks through it.
+
 `omnimem telepathy leave` stops it. Nothing more is recorded or sent, and every memory on the machine stays exactly as it is, including the ones that arrived from elsewhere. They're yours.
 
 Nothing about telepathy runs on a machine that hasn't joined. Nothing is recorded for it and nothing is sent: it costs a look for one file a minute.
@@ -59,10 +61,22 @@ Nothing about telepathy runs on a machine that hasn't joined. Nothing is recorde
 - **Skills** you accepted, body and all.
 - **Forgets.** Forgetting a memory forgets it everywhere, and each machine scrubs its own audit log as a forget always has. A forget wins: an edit made somewhere else at the same time is dropped.
 - **Suppressed topics.** Suppress one on any machine and it's suppressed on all of them.
+- **Your reading list** (`feeds.yml`): a feed added, changed or taken off on any machine is added, changed or taken off on all of them. See [Feeds](#feeds).
+- **Each machine's project state.** `update_project_state` on two machines keeps both: see [Project state](#project-state).
 
 Settings never travel. Each machine keeps its own `omnimem.env` and secrets. Nor do the counts of how often a memory was recalled, or a skill draft you haven't accepted yet.
 
 When two machines change the same memory, each field goes to whichever changed it last, by a clock that copes with a machine whose own clock is a bit out. Two machines that edit different fields of one memory both keep their change. Some things are only ever added to, and those simply join up: a dead end logged against the same memory on two machines at once is kept twice over, once each, and so is a contradiction link.
+
+## Feeds
+
+The reading list is the group's. Each feed is matched by its URL, its settings go to whichever machine changed them last, and one taken off stays taken off, rather than come back from a machine that hadn't heard. `feeds.yml` is still the file each machine reads and the panel's RSS feeds page edits: OmniMem notices what changed in it before it sends, and writes it when the group's list changes, keeping its order. A feed this version wouldn't send (one that fails the checks an uploaded list gets) stays in that machine's file and goes nowhere.
+
+One machine fetches for everyone: the one with `TELEPATHY_FEEDS=true`. Its articles reach the others as ordinary knowledge memories, so a summary is paid for once. The others don't fetch while they're in a group with telepathy on; a machine that hasn't joined, or whose group is off, fetches as it always has. Settings never travel, so set it on one machine that is usually running. If none in the group has it, `omnimem telepathy status` and the Telepathy page say "No machine in this group fetches feeds", so it can't stop without anyone noticing. Two with it both fetch, which works and pays twice.
+
+## Project state
+
+`update_project_state` on two machines that hadn't heard from each other would lose one of them if it were an ordinary field. So each machine's latest is kept beside the others', and when more than one machine has given one, `get_project_context` and the briefing's `project_context` add `machine_states`: each machine's state, notes and time, newest first, labelled with the machine's name in OmniMem Cloud (`this_machine` marks this one). `current_state` is still the latest of them. A store that hasn't joined never has `machine_states`, so its results are what 6.x's were.
 
 ## When two machines disagree
 
@@ -96,12 +110,12 @@ It can see:
 - when a snapshot was taken, by which machine and how big it is;
 - that two of your machines paired, and when.
 
-It can't see what any memory says, its tags, its project, its key, which namespace it's in, or anything else inside a batch. It never has your recovery code or any key made from it. The key that seals batches is derived from your backup key, and it's a different key: one can't open what the other sealed.
+It can't see what any memory says, its tags, its project, its key, which namespace it's in, your reading list, or anything else inside a batch. It never has your recovery code or any key made from it. The key that seals batches is derived from your backup key, and it's a different key: one can't open what the other sealed.
 
 A batch is sealed with ChaCha20-Poly1305 over the group, the machine that sent it and the batch's own id, so the relay can't move a batch to another group, pass it off as another machine's, or replay it as a new one. A machine applies each batch once and refuses one that doesn't open.
 
 ## When it stops
 
-A machine stops reading at a batch it can't apply, rather than skip it, and keeps sending its own changes. That happens when another machine runs a newer OmniMem that sends something this one doesn't understand (update OmniMem to carry on), or embeds with a different model (set the same `EMBEDDING_MODEL` on both). `omnimem telepathy status` says which. Trust, contradictions and skills came in a newer format than the first 7.3 development builds read, so update every machine together.
+A machine stops reading at a batch it can't apply, rather than skip it, and keeps sending its own changes. That happens when another machine runs a newer OmniMem that sends something this one doesn't understand (update OmniMem to carry on), or embeds with a different model (set the same `EMBEDDING_MODEL` on both). `omnimem telepathy status` says which. Trust, contradictions and skills came in a newer format than the first 7.3 development builds read, and the reading list and project states in a newer one again (format 3), so update every machine together.
 
 The store moves to schema version 8 for this, which OmniMem 7.2 can't open, so back up before you upgrade.

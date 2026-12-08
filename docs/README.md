@@ -13,6 +13,8 @@ These pages describe OmniMem 7, the single Rust binary, first released as 7.0.3.
 | [Using it from multiple machines](remote-access.md) | Reverse proxies, the security checklist, OAuth 2.1 for claude.ai, and fixing 421 and 403 errors |
 | [OmniMem over stdio](stdio.md) | `omnimem stdio`, for a client that starts its MCP servers itself, and what it runs and doesn't |
 | [OmniMem Cloud](cloud.md) | Enrolling an instance that runs in your own account, and exactly what it reports |
+| [Telepathy, the guide](../guides/telepathy.md) | Keeping your machines' memories in step: setting it up, a hosted instance, feeds, conflicts, and leaving |
+| [Telepathy, the reference](telepathy.md) | What travels, how it merges, and what OmniMem Cloud can and can't see |
 | [Reverse proxy examples](reverse-proxy.md) | Traefik and Caddy configs |
 
 ## Using OmniMem
