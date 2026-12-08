@@ -178,6 +178,10 @@ omnimem cloud backup restore --file omnimem-backup-20261130-0230.ombak --setting
 
 A backup is built in memory before it is sent, so the instance needs free memory of a few times the backup's size for a moment each day. That is small: a store of 8,500 memories is under 10 MB before it is compressed. A backup larger than 100 MB sealed is refused, and one that is more than 100 MB as plain JSON can't be restored by a running OmniMem yet: `omnimem import` on the opened file is the way for a store that size.
 
+## Telepathy
+
+Telepathy keeps your machines' memories in step through OmniMem Cloud's relay ([telepathy.md](telepathy.md)). The promise above still holds: what the relay carries is sealed on your machines with a key it never sees. What it does see is your account and group, which of your machines sent each batch, when, how big it is sealed, and the address it came from. Nothing else.
+
 ## Running a control plane of your own
 
 The control plane is a small Cloudflare Worker. `CLOUD_URL` points an instance at another one, and has to be an `https://` address.

@@ -6,6 +6,11 @@ Format: [version] - date - description
 
 The next feature line, branched from 7.2.0-rc2. Its plan is telepathy, syncing each person's OmniMems through OmniMem Cloud: `docs/telepathy-spec.md`.
 
+The store moves to schema version 8 (telepathy's four tables), which 7.2 refuses, so back up before upgrading.
+
+### Added
+- **Telepathy: your OmniMems kept in step with each other, through a relay that can't read them.** Each machine keeps its own store, so hooks still read a local file, and sends the others what changed through OmniMem Cloud. `omnimem telepathy join` (with `--code-stdin` on every machine after the first, to give it the same recovery code) joins a machine and queues every memory it already has; `omnimem telepathy status` says where it stands, the other machines in its group and why it stopped if it did; `omnimem telepathy leave` stops it and keeps every memory. Memories in the episodic, knowledge, preference and project namespaces travel with their content, tags, project, licence, provenance, validity, state and experience, and so do forgets (which win over a racing edit, and scrub each machine's audit log) and suppressed topics. Trust, contradiction links and resolutions, skills and settings stay on each machine for now, and a memory that arrives new takes the trust a restore would give it. Each change is merged field by field on the machines by a hybrid logical clock, and what is applied from elsewhere is audited as `telepathy`, naming the machine, and never sent back. Batches are sealed with ChaCha20-Poly1305 under a key derived from the backup key (a different one, so neither opens the other's data) over the group, the sending machine and the batch's id. A batch from another embedding model or a newer format stops the pull there rather than being skipped. Off unless the machine is enrolled, has joined and its group has telepathy on: before joining nothing is recorded for it at all. See `docs/telepathy.md`
+
 ## [7.2.0] - unreleased
 
 Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. This section grows as the line does; the plan is `docs/daydream-spec.md`.
