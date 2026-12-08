@@ -88,8 +88,22 @@ enum TelepathyAction {
     Join {
         /// Read the recovery code from standard input, so it stays out of
         /// the shell's history and the process list.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "pair")]
         code_stdin: bool,
+        /// Take the key from another machine of the group instead, with the
+        /// code `omnimem telepathy pair` shows there.
+        #[arg(long, value_name = "CODE")]
+        pair: Option<String>,
+    },
+    /// Show a short code that lets another machine in this group join
+    /// without the recovery code (`omnimem telepathy join --pair <code>`
+    /// there). Good for ten minutes and one machine. It gives the backup key,
+    /// so the other machine is set up exactly as with the recovery code.
+    Pair {
+        /// Give only the key telepathy uses, not the backup key: the other
+        /// machine syncs and can open no backup.
+        #[arg(long)]
+        sync_key_only: bool,
     },
     /// Whether this machine has joined, its group, whether telepathy is on
     /// there, the machines, how far it has got and what is waiting to go.
@@ -995,7 +1009,7 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
     let store =
         omnimem_store::Store::open_lazy(db).with_context(|| format!("opening {}", db.display()))?;
     match action {
-        TelepathyAction::Join { code_stdin } => {
+        TelepathyAction::Join { code_stdin, pair } => {
             if let Some(already) = telepathy::joined(&data)? {
                 bail!(
                     "this machine joined telepathy on {}: `omnimem telepathy status` says how it stands",
@@ -1003,8 +1017,22 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                 );
             }
             let code = recovery_code(None, code_stdin)?;
-            let had_key = omnimem_app::cloud_backup::key(&data)?.is_some();
-            let (joined, seeded) = telepathy::join(&data, &store, code.as_deref())?;
+            if let Some(pair) = pair {
+                let given = pair_as_joiner(&data, &pair)?;
+                println!(
+                    "{}",
+                    match given {
+                        telepathy::Gift::BackupKey(_) =>
+                            "The other machine sent its backup key: this one's backups open with the same recovery code.",
+                        telepathy::Gift::SyncKey(_) =>
+                            "The other machine sent the sync key only: this machine syncs, and opens no backup.",
+                    }
+                );
+            }
+            let had_key = telepathy::sync_key(&data)?.is_some();
+            let (joined, seeded) = telepathy::join(&data, &store, code.as_deref(), |key| {
+                check_group_model(&data, key)
+            })?;
             println!("Joined telepathy as {}.", joined.instance_id);
             if !had_key && code.is_none() {
                 print_code(&omnimem_app::cloud_backup::key(&data)?.expect("join made one"));
@@ -1052,6 +1080,12 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                     position.after,
                     utc(status.at)
                 );
+                match status.snapshot {
+                    Some(seq) => println!(
+                        "The latest snapshot covers the log to {seq}, and the relay keeps what comes after it."
+                    ),
+                    None => println!("No snapshot has been taken yet."),
+                }
                 for machine in &status.machines {
                     let when = |t: Option<u64>| t.map_or_else(|| "never".to_owned(), utc);
                     println!(
@@ -1075,6 +1109,7 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                 );
             }
         }
+        TelepathyAction::Pair { sync_key_only } => pair_as_holder(&data, sync_key_only)?,
         TelepathyAction::Leave => {
             if telepathy::leave(&data, &store)? {
                 println!(
@@ -1089,6 +1124,129 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
 }
 
 /// A time as a person reads it, in UTC, which is what the dashboard sets.
+/// What `omnimem telepathy join` checks before it writes anything: that the
+/// group's latest snapshot was taken with this machine's embedding model. A
+/// machine that can't reach OmniMem Cloud joins anyway: the running OmniMem
+/// checks again before it sends anything.
+fn check_group_model(data: &Path, key: &omnimem_app::cloud_telepathy::SyncKey) -> Result<()> {
+    use omnimem_app::cloud_telepathy as telepathy;
+    let Some(enrolment) = omnimem_app::cloud::enrolment(data)? else {
+        return Ok(());
+    };
+    let relay = telepathy::CloudRelay { enrolment };
+    let ours = telepathy::model_name();
+    match telepathy::group_model(&relay, key) {
+        Ok(Some(theirs)) if theirs != ours => bail!(
+            "this group embeds with {theirs:?} and this machine with {ours:?}: set EMBEDDING_MODEL={theirs} here first, since vectors never travel and every machine has to agree"
+        ),
+        Ok(_) => Ok(()),
+        Err(problem) if problem.to_string() == telepathy::ANOTHER_KEY => Err(problem),
+        Err(problem) => {
+            eprintln!(
+                "Couldn't check the group's embedding model ({problem:#}); the running OmniMem checks before it sends anything."
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The group this machine is in, as OmniMem Cloud says, for pairing.
+fn group_for_pairing(relay: &omnimem_app::cloud_telepathy::CloudRelay) -> Result<String> {
+    use omnimem_app::cloud_telepathy::Relay as _;
+    relay.ask(None, false)?.group_id.ok_or_else(|| {
+        anyhow::anyhow!(
+            "this machine is in no group: put it in one in the OmniMem Cloud dashboard, beside the machine you are pairing with"
+        )
+    })
+}
+
+fn enrolled_relay(data: &Path) -> Result<omnimem_app::cloud_telepathy::CloudRelay> {
+    let enrolment = omnimem_app::cloud::enrolment(data)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "this instance isn't enrolled with OmniMem Cloud: `omnimem cloud enrol` first"
+        )
+    })?;
+    Ok(omnimem_app::cloud_telepathy::CloudRelay { enrolment })
+}
+
+/// How often each side of a pairing looks at the mailbox.
+const PAIR_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `omnimem telepathy pair`: open a pairing, show its code, and hand the key
+/// to the machine that answers with it.
+fn pair_as_holder(data: &Path, sync_only: bool) -> Result<()> {
+    use omnimem_app::cloud_telepathy as telepathy;
+    let relay = enrolled_relay(data)?;
+    let gift = telepathy::gift(data, sync_only)?;
+    let group = group_for_pairing(&relay)?;
+    let mut holder = telepathy::Holder::open(&relay, &group, &relay.enrolment.instance_id, gift)?;
+    println!("On the other machine, run:");
+    println!();
+    println!("  omnimem telepathy join --pair {}", holder.code);
+    println!();
+    println!(
+        "The code works once, for ten minutes (until {}). Waiting for the other machine…",
+        utc(holder.expires_at)
+    );
+    loop {
+        if omnimem_app::cloud::now() >= holder.expires_at {
+            bail!(
+                "ten minutes went by without the other machine: run `omnimem telepathy pair` again"
+            );
+        }
+        std::thread::sleep(PAIR_LOOK);
+        match holder.step(&relay)? {
+            telepathy::Held::Waiting => {}
+            telepathy::Held::Wrong { joiner } => {
+                eprintln!("{joiner} tried a wrong code. The pairing stays open for another try.");
+            }
+            telepathy::Held::Closed => {
+                bail!(
+                    "three wrong codes were tried, so the pairing is closed: run `omnimem telepathy pair` again"
+                );
+            }
+            telepathy::Held::Sent { joiner } => {
+                println!("Sent the key to {joiner}, sealed. It joins as soon as it has opened it.");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// `omnimem telepathy join --pair <code>`: answer the pairing the code names
+/// and keep the key the other machine sends.
+fn pair_as_joiner(data: &Path, code: &str) -> Result<omnimem_app::cloud_telepathy::Gift> {
+    use omnimem_app::cloud_telepathy as telepathy;
+    let code = telepathy::Code::parse(code)?;
+    let relay = enrolled_relay(data)?;
+    let group = group_for_pairing(&relay)?;
+    let joiner = telepathy::Joiner::answer(&relay, &group, &relay.enrolment.instance_id, &code)?;
+    println!(
+        "Answered pairing {}. Waiting for the other machine to send the key…",
+        code.slot
+    );
+    let until = omnimem_app::cloud::now() + 10 * 60;
+    loop {
+        if omnimem_app::cloud::now() >= until {
+            bail!("the other machine didn't send the key within ten minutes: pair again");
+        }
+        std::thread::sleep(PAIR_LOOK);
+        match joiner.step(&relay)? {
+            telepathy::Paired::Waiting => {}
+            telepathy::Paired::Refused { tries_left } => bail!(
+                "the other machine says that code is wrong ({tries_left} tries left on it): check it and run this again"
+            ),
+            telepathy::Paired::Closed => bail!(
+                "that pairing had three wrong codes and is closed: run `omnimem telepathy pair` on the other machine again"
+            ),
+            telepathy::Paired::Got(gift) => {
+                telepathy::keep_gift(data, &gift)?;
+                return Ok(gift);
+            }
+        }
+    }
+}
+
 fn utc(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()
