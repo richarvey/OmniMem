@@ -810,6 +810,62 @@ fn the_scheduler_runs_at_start_and_when_feeds_yml_changes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// In a telepathy group only the machine set to fetch for it does: while
+/// the scheduler's gate says no it fetches nothing, at start or when
+/// `feeds.yml` changes, and once it says yes the next cycle fetches.
+#[test]
+fn a_shut_gate_keeps_the_scheduler_from_fetching() {
+    let (base, routes, _) = server();
+    route(&routes, "/a.xml", &rss(&base, &[("/a", "First", "text a")]));
+    let dir = temp_dir("gate");
+    let path = dir.join("feeds.yml");
+    write_feeds(
+        &path,
+        &format!("feeds:\n  - url: {base}/a.xml\n    name: A\n"),
+    );
+    let (scheduler, store) = ingester(None, config(path.clone()));
+    let open = Arc::new(AtomicBool::new(false));
+    let scheduler = Arc::new(scheduler.with_gate({
+        let open = open.clone();
+        Arc::new(move || open.load(Ordering::Relaxed))
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = {
+        let (scheduler, stop) = (scheduler, stop.clone());
+        std::thread::spawn(move || scheduler.run(&stop))
+    };
+    let key = format!("mem:knowledge:{}", url_hash(&format!("{base}/a")));
+    let touch = |ahead: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(ahead))
+            .unwrap();
+    };
+    std::thread::sleep(Duration::from_millis(300));
+    touch(10);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(
+        store.get(&key).unwrap().is_none(),
+        "nothing was fetched while the gate was shut"
+    );
+
+    open.store(true, Ordering::Relaxed);
+    touch(20);
+    let fetched = (0..100).any(|_| {
+        let found = store.get(&key).unwrap().is_some();
+        if !found {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        found
+    });
+    assert!(fetched, "the gate opened and the next cycle fetched");
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn pages_are_capped_and_only_fetched_over_http() {
     let (base, routes, _) = server();

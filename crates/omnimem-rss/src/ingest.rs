@@ -271,7 +271,12 @@ pub struct Ingester {
     engine: Arc<Engine>,
     config: RssConfig,
     fetcher: Fetcher,
+    gate: Option<Gate>,
 }
+
+/// Whether the scheduler may fetch now. Telepathy gives one: in a group,
+/// only the machine set to fetch for it does.
+pub type Gate = Arc<dyn Fn() -> bool + Send + Sync>;
 
 impl Ingester {
     pub fn new(engine: Arc<Engine>, config: RssConfig) -> Result<Self, String> {
@@ -281,7 +286,40 @@ impl Ingester {
             engine,
             config,
             fetcher,
+            gate: None,
         })
+    }
+
+    /// Ask `gate` before each of the scheduler's cycles: while it says no,
+    /// a cycle reads the reading list for the skill compiler and fetches
+    /// nothing. A cycle a person asks for (`omnimem rss`, the panel) isn't
+    /// gated.
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// One of the scheduler's cycles: a full one, or, while the gate is
+    /// shut, only the reading list mirrored for the skill compiler.
+    /// `quiet` says whether that was last said, so it is logged once. The
+    /// cycle's result, or `None` when the gate kept it from fetching.
+    fn scheduled(&self, stop: &AtomicBool, quiet: &mut bool) -> Option<Value> {
+        if self.gate.as_ref().is_none_or(|may| may()) {
+            *quiet = false;
+            return Some(self.ingest_all_until(stop));
+        }
+        if !*quiet {
+            info!(
+                "not fetching feeds: another machine in this telepathy group does (TELEPATHY_FEEDS)"
+            );
+            *quiet = true;
+        }
+        if let Ok(feeds) = self.load_feeds()
+            && let Err(e) = self.engine.sync_feed_influences(&feeds)
+        {
+            warn!(error = %e, "could not mirror feed influence");
+        }
+        None
     }
 
     pub fn config(&self) -> &RssConfig {
@@ -816,7 +854,8 @@ impl Ingester {
         let path = self.config.feeds_path.clone();
         info!(path = %path.display(), "RSS scheduler started");
         let mut last_mtime = mtime(&path);
-        self.ingest_all_until(stop);
+        let mut quiet = false;
+        self.scheduled(stop, &mut quiet);
         // `None` when there is no schedule, or when adding it to the clock
         // would overflow (a schedule too far out to ever fire).
         let next_after = |now: Instant| {
@@ -830,7 +869,7 @@ impl Ingester {
             std::thread::sleep(Duration::from_millis(100));
             if next_run.is_some_and(|due| Instant::now() >= due) {
                 info!("starting scheduled RSS ingestion");
-                self.ingest_all_until(stop);
+                self.scheduled(stop, &mut quiet);
                 next_run = next_after(Instant::now());
                 continue;
             }
@@ -840,7 +879,7 @@ impl Ingester {
                 if current > last_mtime {
                     info!(path = %path.display(), "feeds.yml changed, triggering re-ingestion");
                     last_mtime = current;
-                    self.ingest_all_until(stop);
+                    self.scheduled(stop, &mut quiet);
                 }
             }
         }

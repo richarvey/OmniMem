@@ -370,6 +370,8 @@ fn me<'a>(store: &'a Store, relay: &'a FakeRelay) -> Telepath<'a> {
         key: backup_key(),
         model: MODEL.to_owned(),
         embedder: None,
+        feeds: None,
+        fetches_feeds: false,
     }
 }
 
@@ -384,7 +386,13 @@ fn fields(pairs: &[(&str, &str)]) -> Fields {
         .collect()
 }
 
-type Synced = (BTreeMap<String, Fields>, Vec<String>);
+/// The memories, the suppressed topics, and (phase 4) the reading list and
+/// which machines fetch it.
+type Synced = (
+    BTreeMap<String, Fields>,
+    Vec<String>,
+    (BTreeMap<String, serde_json::Value>, BTreeMap<String, bool>),
+);
 
 /// Where two machines' synced data differ, field by field, for a failure
 /// to say.
@@ -411,6 +419,9 @@ fn differences(a: &Synced, b: &Synced) -> String {
     if a.1 != b.1 {
         out.push(format!("topics {:?} / {:?}", a.1, b.1));
     }
+    if a.2 != b.2 {
+        out.push(format!("feeds {:?} / {:?}", a.2, b.2));
+    }
     out.join("\n")
 }
 
@@ -433,7 +444,14 @@ fn synced(store: &Store) -> Synced {
             );
         }
     }
-    (memories, store.set_members(TOPICS_KEY).unwrap())
+    (
+        memories,
+        store.set_members(TOPICS_KEY).unwrap(),
+        (
+            store.telepathy_feeds().unwrap(),
+            store.telepathy_fetchers().unwrap(),
+        ),
+    )
 }
 
 #[test]
@@ -670,7 +688,9 @@ fn a_batch_from_another_model_stops_the_pull_there() {
 #[test]
 fn a_newer_format_or_an_unknown_record_stops_the_pull_too() {
     for plaintext in [
-        serde_json::json!({"v": 3, "model": MODEL, "records": []}),
+        serde_json::json!({"v": 4, "model": MODEL, "records": []}),
+        // A feed whose fields this version doesn't keep.
+        serde_json::json!({"v": 3, "model": MODEL, "records": [{"kind": "feed", "url": "https://a.example/rss", "feed": {"url": "https://a.example/rss", "colour": "red"}, "hlc": "1796000000000-0000-inst_a"}]}),
         serde_json::json!({"v": 1, "model": MODEL, "records": [{"kind": "trust", "key": "mem:episodic:01A"}]}),
         serde_json::json!({"v": 2, "model": MODEL, "records": [{"kind": "memory", "key": "mem:episodic:01A", "stamps": {}, "fields": {}, "registers": {"links": []}}]}),
     ] {
@@ -875,7 +895,11 @@ fn three_machines_converge_however_their_changes_arrive() {
 
 /// One random change to `store`, as a person's day makes them: a new
 /// memory, an edit to one (its text, tags, state, licence and validity), a
-/// forget, or a topic suppressed or let go. Every word it writes goes in
+/// forget, or a topic suppressed or let go; from phase 3 trust, links,
+/// resolutions, dead ends and skills; from phase 4 a project's state, given
+/// on this machine, and the reading list (a feed added, renamed or taken
+/// off, as `feeds.yml` read before a push records it) and whether this
+/// machine fetches it. Every word it writes goes in
 /// `words`, to be looked for at the relay. `false` (three times in ten)
 /// when the dice say to sync instead.
 fn change(
@@ -891,7 +915,7 @@ fn change(
     // A person's changes, as the panel makes them, so trust and skills
     // travel as a person's.
     let _person = omnimem_store::enter(omnimem_store::Actor::Panel, "");
-    match dice.below(15) {
+    match dice.below(17) {
         0..=2 => {
             *made += 1;
             let key = format!("mem:episodic:01CONV{seed}X{made:04}");
@@ -1022,6 +1046,50 @@ fn change(
                     &fields(&[("body", &body), ("generated", "true"), ("domain", "rust")]),
                 )
                 .unwrap();
+        }
+        // Phase 4: a project's state from this machine, kept beside every
+        // other machine's.
+        15 => {
+            let name = format!("convproj{}", dice.below(2));
+            let state = format!("stateword{step}x{seed}");
+            words.extend([state.clone(), name.clone()]);
+            let mut entry = serde_json::Map::new();
+            entry.insert("current_state".into(), state.clone().into());
+            entry.insert("updated_at".into(), format!("{step}.0").into());
+            store
+                .telepathy_project_state(
+                    &omnimem_core::project_context_key(&name),
+                    &fields(&[
+                        ("project_name", &name),
+                        ("current_state", &state),
+                        ("updated_at", &format!("{step}.0")),
+                    ]),
+                    entry,
+                )
+                .unwrap();
+        }
+        16 => {
+            let urls: Vec<String> = store.telepathy_feeds().unwrap().into_keys().collect();
+            match dice.below(4) {
+                0 | 1 => {
+                    let url = format!("https://feed{}.example/rss", dice.below(6));
+                    let name = format!("feedword{step}x{seed}");
+                    words.extend([url.clone(), name.clone()]);
+                    let feed = serde_json::json!({"url": url, "name": name});
+                    store
+                        .telepathy_note_feeds(&BTreeMap::from([(url, feed)]), &[])
+                        .unwrap();
+                }
+                2 if !urls.is_empty() => {
+                    let url = urls[dice.below(urls.len())].clone();
+                    store
+                        .telepathy_note_feeds(&BTreeMap::new(), &[url])
+                        .unwrap();
+                }
+                _ => {
+                    store.telepathy_note_fetcher(dice.below(2) == 0).unwrap();
+                }
+            }
         }
         _ => return false,
     }
@@ -2331,4 +2399,365 @@ fn a_batch_from_a_phase_2_machine_still_applies() {
         b.get("mem:episodic:01OLD").unwrap().unwrap()["content"],
         "from an older machine"
     );
+}
+
+// -- phase 4: project state, the reading list, who fetches it ---------------
+
+/// `update_project_state` on two machines, neither having heard of the
+/// other's: both are kept, and every machine's briefing and
+/// `get_project_context` show them together, newest first, each labelled
+/// with its machine. `current_state` itself is still the latest of the two.
+#[test]
+fn project_state_from_two_machines_is_kept_and_shown_together() {
+    let (_cloud, engines, relays) = three();
+    engines[0]
+        .set_project_context("demo", "A demo", "rust", "ship it", "starting", None, None)
+        .unwrap();
+    settle_engines(&engines, &relays);
+    engines[0]
+        .update_project_state("demo", "the laptop got halfway", None)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    engines[1]
+        .update_project_state("demo", "the desktop fixed the build", Some("a note"))
+        .unwrap();
+    settle_engines(&engines, &relays);
+
+    for (i, engine) in engines.iter().enumerate() {
+        let context = engine.get_project_context("demo").unwrap();
+        assert_eq!(
+            context["current_state"], "the desktop fixed the build",
+            "{i}"
+        );
+        let states = context["machine_states"].as_array().unwrap();
+        assert_eq!(states.len(), 2, "{i}: {context}");
+        assert_eq!(states[0]["machine"], "inst_b-laptop");
+        assert_eq!(states[0]["current_state"], "the desktop fixed the build");
+        assert_eq!(states[0]["notes"], "a note");
+        assert_eq!(states[1]["machine"], "inst_a-laptop");
+        assert_eq!(states[1]["current_state"], "the laptop got halfway");
+        assert!(states[1].get("notes").is_none());
+        // Each machine knows which of them is its own.
+        let own = states
+            .iter()
+            .position(|s| s["this_machine"] == true)
+            .map(|n| states[n]["machine"].clone());
+        let expected = match i {
+            0 => Some(serde_json::json!("inst_a-laptop")),
+            1 => Some(serde_json::json!("inst_b-laptop")),
+            _ => None,
+        };
+        assert_eq!(own, expected, "{i}");
+
+        let briefing = engine.briefing(Some("demo"), false).unwrap();
+        assert_eq!(
+            briefing["project_context"]["machine_states"], context["machine_states"],
+            "{i}"
+        );
+    }
+
+    // The same machine again replaces its own, and nobody else's.
+    engines[0]
+        .update_project_state("demo", "the laptop finished", None)
+        .unwrap();
+    settle_engines(&engines, &relays);
+    let states = engines[2].get_project_context("demo").unwrap()["machine_states"].clone();
+    assert_eq!(states.as_array().unwrap().len(), 2);
+    assert_eq!(states[0]["current_state"], "the laptop finished");
+    assert_eq!(states[1]["current_state"], "the desktop fixed the build");
+}
+
+/// One machine's state alone is the 6.x result: nothing is added until a
+/// second machine has given one.
+#[test]
+fn one_machines_project_state_adds_nothing_to_the_result() {
+    let (_cloud, engines, relays) = three();
+    engines[0]
+        .set_project_context("demo", "A demo", "rust", "ship it", "starting", None, None)
+        .unwrap();
+    engines[0]
+        .update_project_state("demo", "halfway", None)
+        .unwrap();
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        let context = engine.get_project_context("demo").unwrap();
+        assert!(context.get("machine_states").is_none(), "{context}");
+        let briefing = engine.briefing(Some("demo"), false).unwrap();
+        assert!(briefing["project_context"].get("machine_states").is_none());
+    }
+}
+
+/// A store that hasn't joined keeps 6.x's results byte for byte: what
+/// `update_project_state`, `get_project_context` and the briefing return,
+/// and what the project's row holds.
+#[test]
+fn an_unjoined_store_keeps_6x_project_results_byte_for_byte() {
+    let engine = Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Flat),
+        omnimem_engine::EngineConfig::default(),
+    );
+    engine
+        .set_project_context("demo", "A demo", "rust", "ship it", "starting", None, None)
+        .unwrap();
+    let updated = engine
+        .update_project_state("demo", "halfway", Some("a note"))
+        .unwrap();
+    assert_eq!(updated.to_string(), r#"{"project_name":"demo"}"#);
+
+    let context = engine.get_project_context("demo").unwrap();
+    let at = context["updated_at"].as_str().unwrap().to_owned();
+    assert_eq!(
+        context.to_string(),
+        format!(
+            r#"{{"status":"found","project_name":"demo","description":"A demo","stack":"rust","goals":"ship it","current_state":"halfway","notes":"a note","state":"active","updated_at":"{at}"}}"#
+        )
+    );
+    let briefing = engine.briefing(Some("demo"), false).unwrap();
+    assert_eq!(
+        briefing["project_context"].to_string(),
+        format!(r#"{{"name":"demo","current_state":"A demo","updated_at":"{at}"}}"#)
+    );
+    let row = engine
+        .store()
+        .get(&omnimem_core::project_context_key("demo"))
+        .unwrap()
+        .unwrap();
+    assert!(!row.contains_key("machine_states"));
+}
+
+/// A scratch folder for a machine's `feeds.yml`.
+fn feeds_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "omnimem-telepathy-feeds-{label}-{}",
+        ulid::Ulid::generate()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_list(path: &Path, feeds: &[serde_json::Value]) {
+    let feeds: Vec<omnimem_engine::feeds_file::Feed> = feeds
+        .iter()
+        .map(|f| f.as_object().unwrap().clone())
+        .collect();
+    omnimem_engine::feeds_file::save(path, &feeds).unwrap();
+}
+
+/// The reading list in a `feeds.yml`: URL to name.
+fn list_in(path: &Path) -> BTreeMap<String, String> {
+    omnimem_engine::feeds_file::load(path)
+        .unwrap()
+        .into_iter()
+        .map(|f| {
+            (
+                f["url"].as_str().unwrap().to_owned(),
+                f.get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// A machine with a `feeds.yml`, and whether it fetches.
+fn with_feeds<'a>(
+    store: &'a Store,
+    relay: &'a FakeRelay,
+    path: &Path,
+    fetches: bool,
+) -> Telepath<'a> {
+    Telepath {
+        feeds: Some(path.to_path_buf()),
+        fetches_feeds: fetches,
+        ..me(store, relay)
+    }
+}
+
+/// Three machines' reading lists become one: a feed added on any of them
+/// reaches the others' `feeds.yml`, a feed renamed on one is renamed
+/// everywhere, and a feed taken off on one goes everywhere, and doesn't
+/// come back from a machine that hadn't heard. A fourth, joining later, is
+/// given the same list. The relay never holds a URL or a name.
+#[test]
+fn the_reading_list_converges_across_machines_a_removal_included() {
+    let cloud = Cloud::default();
+    let ids = ["inst_a", "inst_b", "inst_c"];
+    let stores: Vec<Store> = ids.iter().map(|id| machine(id)).collect();
+    let relays: Vec<FakeRelay> = ids.iter().map(|id| cloud.relay(id)).collect();
+    let dirs: Vec<PathBuf> = ids.iter().map(|id| feeds_dir(id)).collect();
+    let paths: Vec<PathBuf> = dirs.iter().map(|d| d.join("feeds.yml")).collect();
+    let settle = || {
+        for _ in 0..3 {
+            for i in 0..3 {
+                with_feeds(&stores[i], &relays[i], &paths[i], i == 0)
+                    .turn(0)
+                    .unwrap();
+            }
+        }
+    };
+    let feed = |host: &str, name: &str| serde_json::json!({"url": format!("https://{host}.example/rss"), "name": name});
+    write_list(&paths[0], &[feed("alpha", "Alpha"), feed("beta", "Beta")]);
+    write_list(&paths[1], &[feed("gamma", "Gamma")]);
+    settle();
+    let all = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(h, n)| (format!("https://{h}.example/rss"), (*n).to_owned()))
+            .collect()
+    };
+    for path in &paths {
+        assert_eq!(
+            list_in(path),
+            all(&[("alpha", "Alpha"), ("beta", "Beta"), ("gamma", "Gamma")])
+        );
+    }
+
+    // B renames alpha while C takes beta off, neither having heard.
+    write_list(
+        &paths[1],
+        &[
+            feed("alpha", "Alpha, renamed"),
+            feed("beta", "Beta"),
+            feed("gamma", "Gamma"),
+        ],
+    );
+    write_list(&paths[2], &[feed("alpha", "Alpha"), feed("gamma", "Gamma")]);
+    // A was away for both, and pushes nothing of beta's when it comes back.
+    settle();
+    let expected = all(&[("alpha", "Alpha, renamed"), ("gamma", "Gamma")]);
+    for (i, path) in paths.iter().enumerate() {
+        assert_eq!(list_in(path), expected, "machine {i}");
+    }
+    let held = synced(&stores[0]);
+    for store in &stores[1..] {
+        assert_eq!(synced(store).2, held.2);
+    }
+
+    // A feed another version couldn't send stays in its own file, as it is.
+    let mut with_local = omnimem_engine::feeds_file::load(&paths[0]).unwrap();
+    with_local.push(
+        serde_json::json!({"url": "ftp://local.example/rss", "name": "Only here"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    omnimem_engine::feeds_file::save(&paths[0], &with_local).unwrap();
+    settle();
+    assert!(list_in(&paths[0]).contains_key("ftp://local.example/rss"));
+    assert!(!list_in(&paths[1]).contains_key("ftp://local.example/rss"));
+
+    // A fourth machine, with a list of its own, takes the group's and adds
+    // its own to it.
+    let d = machine("inst_d");
+    let rd = cloud.relay("inst_d");
+    let dir_d = feeds_dir("inst_d");
+    let path_d = dir_d.join("feeds.yml");
+    write_list(&path_d, &[feed("delta", "Delta")]);
+    with_feeds(&d, &rd, &path_d, false).turn(0).unwrap();
+    with_feeds(&d, &rd, &path_d, false).turn(0).unwrap();
+    settle();
+    let with_delta = all(&[
+        ("alpha", "Alpha, renamed"),
+        ("delta", "Delta"),
+        ("gamma", "Gamma"),
+    ]);
+    assert_eq!(list_in(&path_d), with_delta);
+    assert_eq!(list_in(&paths[1]), with_delta);
+
+    let stored = cloud.stored();
+    for word in ["alpha.example", "Gamma", "Delta", "renamed"] {
+        assert!(
+            !stored.windows(word.len()).any(|w| w == word.as_bytes()),
+            "the relay holds {word:?}"
+        );
+    }
+    for dir in dirs.iter().chain([&dir_d]) {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// Whether the RSS scheduler fetches: a machine that hasn't joined always
+/// does, as before, whatever `TELEPATHY_FEEDS` says; a joined one only with
+/// `TELEPATHY_FEEDS=true`, unless the relay said its group is off or that
+/// it is in none.
+#[test]
+fn only_the_fetching_machine_fetches_while_joined() {
+    let on = Status {
+        on: true,
+        group_id: Some(GROUP.to_owned()),
+        ..Status::default()
+    };
+    let off = Status {
+        on: false,
+        ..on.clone()
+    };
+    let no_group = Status {
+        group_id: None,
+        ..on.clone()
+    };
+    for (fetches, joined, status, may) in [
+        (false, false, None, true),
+        (true, false, None, true),
+        (false, false, Some(&on), true),
+        (false, true, Some(&on), false),
+        (true, true, Some(&on), true),
+        (false, true, None, false),
+        (false, true, Some(&off), true),
+        (false, true, Some(&no_group), true),
+    ] {
+        assert_eq!(
+            feeds::may_fetch_with(fetches, joined, status),
+            may,
+            "fetches {fetches}, joined {joined}, {status:?}"
+        );
+    }
+    // A data folder with nothing in it: never joined, so it fetches.
+    let dir = feeds_dir("unjoined");
+    let store = Store::open_in_memory().unwrap();
+    assert!(feeds::may_fetch(&dir, &store));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A group with a reading list and nobody fetching it says so, on every
+/// machine, until one machine is set to fetch, which they all then name.
+#[test]
+fn a_group_where_no_machine_fetches_says_so() {
+    let cloud = Cloud::default();
+    let (a, b) = (machine("inst_a"), machine("inst_b"));
+    let (ra, rb) = (cloud.relay("inst_a"), cloud.relay("inst_b"));
+    let (dir_a, dir_b) = (feeds_dir("a"), feeds_dir("b"));
+    let (path_a, path_b) = (dir_a.join("feeds.yml"), dir_b.join("feeds.yml"));
+    write_list(
+        &path_a,
+        &[serde_json::json!({"url": "https://news.example/rss", "name": "News"})],
+    );
+    let round = |b_fetches: bool| {
+        for _ in 0..2 {
+            with_feeds(&a, &ra, &path_a, false).turn(0).unwrap();
+            with_feeds(&b, &rb, &path_b, b_fetches).turn(0).unwrap();
+        }
+    };
+    round(false);
+    for store in [&a, &b] {
+        let fetching = feeds::fetching(store);
+        assert!(fetching.nobody(), "{fetching:?}");
+        assert_eq!(fetching.words(), feeds::NOBODY);
+    }
+
+    round(true);
+    let seen_from_a = feeds::fetching(&a);
+    assert!(!seen_from_a.nobody());
+    assert_eq!(seen_from_a.others, ["inst_b-laptop"]);
+    assert_eq!(
+        seen_from_a.words(),
+        "inst_b-laptop fetches the group's feeds."
+    );
+
+    // An empty reading list needs nobody to fetch it.
+    let empty = feeds::Fetching::default();
+    assert!(!empty.nobody());
+    std::fs::remove_dir_all(&dir_a).ok();
+    std::fs::remove_dir_all(&dir_b).ok();
 }

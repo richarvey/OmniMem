@@ -36,7 +36,7 @@
 //! sealed batch = version (1 byte, 1) || batch_id (26 bytes, a ULID in ASCII)
 //!                || nonce (12 bytes) || ChaCha20-Poly1305(sync key, nonce, aad, plaintext)
 //! aad          = "omnimem-telepathy-v1\n" || group_id || "\n" || origin || "\n" || batch_id
-//! plaintext    = {"v": 2, "model": "<EMBEDDING_MODEL>", "records": [...]}, padded
+//! plaintext    = {"v": 3, "model": "<EMBEDDING_MODEL>", "records": [...]}, padded
 //!                with spaces to a power of two, 1 KiB at least
 //! key_id       = hex(SHA-256("omnimem-telepathy-key-id\n" || sync key))[..16]
 //! ```
@@ -69,6 +69,7 @@ use tracing::{info, warn};
 use crate::cloud::{Enrolment, Via, answer, enrolment, keep_private, now};
 use crate::cloud_backup::BackupKey;
 
+pub mod feeds;
 pub mod pairing;
 pub mod snapshot;
 
@@ -1015,6 +1016,7 @@ pub fn leave(data_dir: &Path, store: &Store) -> Result<bool> {
     let _ = store.kv_delete(POSITION_KEY);
     let _ = store.kv_delete(STATUS_KEY);
     let _ = store.kv_delete(LOCAL_KEY);
+    let _ = store.kv_delete(feeds::SEEN_KEY);
     Ok(had_file || had_store)
 }
 
@@ -1164,6 +1166,12 @@ pub struct Telepath<'a> {
     /// This machine's `EMBEDDING_MODEL`, as `sentence-transformers/…`.
     pub model: String,
     pub embedder: Option<&'a dyn TextEmbedder>,
+    /// `feeds.yml`, whose feeds travel (`feeds.rs`); `None` leaves the
+    /// reading list out.
+    pub feeds: Option<PathBuf>,
+    /// Whether this machine fetches the reading list for the group
+    /// (`TELEPATHY_FEEDS`), which it tells the others.
+    pub fetches_feeds: bool,
 }
 
 /// What a pull did.
@@ -1181,6 +1189,7 @@ impl Telepath<'_> {
     /// once the relay has it (and only if it didn't change again meanwhile).
     /// Returns how many records went.
     pub fn push(&self, group_id: &str) -> Result<usize> {
+        self.note_feeds();
         let mut sent = 0;
         // Bounded, so a large outbox goes over several turns with pulls
         // between.
@@ -1272,6 +1281,9 @@ impl Telepath<'_> {
             at.after = pulled.head;
             keep_position(self.store, &at)?;
         }
+        if report.applied > 0 {
+            self.write_feeds();
+        }
         if !pulled.more {
             // At the head: if nothing is waiting to go either, this machine
             // is fully in step, and that is the point a catch-up goes by.
@@ -1317,6 +1329,32 @@ impl Telepath<'_> {
             );
         }
         Ok(true)
+    }
+
+    /// Record what changed in the reading list and whether this machine
+    /// fetches it, for the others. A reading list that can't be read is
+    /// said in the log and stops nothing else.
+    fn note_feeds(&self) {
+        let Some(path) = &self.feeds else {
+            return;
+        };
+        if let Err(problem) = self.store.telepathy_note_fetcher(self.fetches_feeds) {
+            warn!("telepathy: couldn't record whether this machine fetches feeds: {problem}");
+        }
+        if let Err(problem) = feeds::note(self.store, path) {
+            warn!("telepathy: the reading list wasn't read: {problem:#}");
+        }
+    }
+
+    /// Bring `feeds.yml` up to date with the group's reading list.
+    fn write_feeds(&self) {
+        if let Some(path) = &self.feeds {
+            match feeds::write(self.store, path) {
+                Ok(true) => info!("telepathy: the reading list changed on another machine"),
+                Ok(false) => {}
+                Err(problem) => warn!("telepathy: the reading list wasn't written: {problem:#}"),
+            }
+        }
     }
 
     /// One turn, as the loop takes it: ask, then push and pull while the
@@ -1444,7 +1482,7 @@ impl Telepath<'_> {
             .records
             .iter()
             .map(|record| {
-                SyncRecord::from_value(record).map_err(|why| {
+                read_record(record).map_err(|why| {
                     anyhow::Error::from(Stopped(format!(
                         "the group's snapshot has a change this version can't apply ({why}): update OmniMem to keep in sync"
                     )))
@@ -1476,6 +1514,9 @@ impl Telepath<'_> {
             forgets = applied.forgets + applied.dropped,
             "telepathy: caught up from the group's snapshot"
         );
+        if applied.entries > 0 {
+            self.write_feeds();
+        }
         at.after = at.after.max(snapshot.seq);
         at.model = Some(contents.model);
         keep_position(self.store, &at)?;
@@ -1622,7 +1663,7 @@ fn read_plaintext(plaintext: &[u8], model: &str, label: &str) -> Result<Vec<Sync
     records
         .iter()
         .map(|record| {
-            SyncRecord::from_value(record).map_err(|why| {
+            read_record(record).map_err(|why| {
                 Stopped(format!(
                     "a batch from {label} has a change this version can't apply ({why}): update OmniMem to keep in sync"
                 ))
@@ -1630,6 +1671,19 @@ fn read_plaintext(plaintext: &[u8], model: &str, label: &str) -> Result<Vec<Sync
             })
         })
         .collect()
+}
+
+/// One record from another machine, and a feed in it checked as an
+/// uploaded one is.
+fn read_record(value: &serde_json::Value) -> std::result::Result<SyncRecord, String> {
+    let record = SyncRecord::from_value(value)?;
+    if let SyncRecord::Feed {
+        feed: Some(feed), ..
+    } = &record
+    {
+        feeds::check(feed)?;
+    }
+    Ok(record)
 }
 
 /// This machine's `EMBEDDING_MODEL`, as batches name it.
@@ -1654,6 +1708,7 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
     }
     let store = engine.store();
     let model = model_name();
+    let feeds_path = crate::services::feeds_path(db);
     let mut backoff = SOONEST;
     let mut last_said = String::new();
     loop {
@@ -1662,6 +1717,7 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
                 match once(
                     store,
                     &data_dir,
+                    &feeds_path,
                     enrolled,
                     &state,
                     &model,
@@ -1704,9 +1760,11 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
 }
 
 /// Ask, push and pull until the relay asks to be asked again.
+#[allow(clippy::too_many_arguments)]
 fn once(
     store: &Store,
     data_dir: &Path,
+    feeds_path: &Path,
     enrolled: Enrolment,
     state: &Joined,
     model: &str,
@@ -1738,6 +1796,8 @@ fn once(
         key,
         model: model.to_owned(),
         embedder: Some(embedder),
+        feeds: Some(feeds_path.to_path_buf()),
+        fetches_feeds: feeds::fetches(),
     };
     let asked = me.turn(HOLD_SECONDS)?;
     if !asked.on {

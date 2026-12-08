@@ -245,11 +245,17 @@ fn serve_until_shutdown(
     let worker = start_enrichment_worker(&engine, db, &stop)?;
     // The RSS scheduler isn't joined on shutdown: a cycle can be waiting on a
     // feed or the API, and every write it makes is its own transaction.
+    // In a telepathy group only the machine set to fetch for it does
+    // (TELEPATHY_FEEDS); one that hasn't joined fetches as it always has.
     let rss = Ingester::new(
         engine.clone(),
         RssConfig::from_env(data_dir(db).join("feeds.yml")),
     )
-    .map_err(|e| anyhow!("starting the RSS ingester: {e}"))?;
+    .map_err(|e| anyhow!("starting the RSS ingester: {e}"))?
+    .with_gate({
+        let (dir, store) = (data_dir(db), engine.store().clone());
+        Arc::new(move || crate::cloud_telepathy::feeds::may_fetch(&dir, &store))
+    });
     std::thread::Builder::new()
         .name("rss-scheduler".into())
         .spawn({
