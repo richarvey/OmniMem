@@ -149,7 +149,7 @@ Deliberately gone: Valkey, the 6.x web UI and `/metrics` over HTTP, SSE transpor
 
 ## Committing
 
-Commit after each meaningful piece of work. The repo lives on Forgejo at `code.squarecows.com` (owner `ric`), pushed over SSH on port 222; the Forgejo MCP points at it for PRs, releases and CI jobs.
+Commit after each meaningful piece of work. The repo lives on Forgejo (owner `ric`). Its web pages, API and release downloads are at `code.squarecows.com`, which sits behind Cloudflare, so SSH doesn't pass through it: git pushes and pulls go to `git.squarecows.com` over SSH on port 222 (`ssh://git@git.squarecows.com:222/ric/omnimem.git`). The Forgejo MCP uses the HTTPS API for PRs, releases and CI jobs.
 
 **Branch policy**: version lines are developed and released from their own branch (`v7.1.x` here). Cut tags and releases on the version branch. Never merge a version branch into `main` unless Ric asks.
 
