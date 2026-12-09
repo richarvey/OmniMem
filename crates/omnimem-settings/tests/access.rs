@@ -968,3 +968,54 @@ async fn cloudflares_header_alone_makes_a_loopback_request_remote() {
         "plain loopback is still this machine"
     );
 }
+
+/// A sign-in as the given visitor, either through the tunnel or with the
+/// same header sent straight to the main listener from this machine.
+fn login_as(visitor: &str, tunnel: bool, password: &str) -> Request<Body> {
+    let mut builder = request("POST", "/admin/login", LOCAL)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-forwarded-proto", "https")
+        .header("cf-connecting-ip", visitor);
+    if tunnel {
+        builder = builder.extension(omnimem_settings::ThroughTunnel);
+    }
+    builder
+        .body(Body::from(format!(
+            "username=admin&password={password}&next=%2Fmemories"
+        )))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn through_the_tunnel_each_visitor_has_a_sign_in_limit_of_their_own() {
+    let f = fixture(with_password());
+    for _ in 0..3 {
+        send(&f, login_as("203.0.113.9", true, "nope")).await;
+    }
+    let blocked = send(&f, login_as("203.0.113.9", true, "hunter2")).await;
+    assert!(
+        location(&blocked).contains("Too%20many"),
+        "{}",
+        location(&blocked)
+    );
+    // Another visitor through the same cloudflared isn't locked out with them.
+    let other = send(&f, login_as("198.51.100.4", true, "hunter2")).await;
+    assert_eq!(location(&other), "/admin/memories");
+}
+
+#[tokio::test]
+async fn on_the_main_listener_a_forged_visitor_header_changes_nothing() {
+    // Loopback with every forwarding header the proxy (trusted by default)
+    // would send: the limit is the peer's, whatever Cf-Connecting-Ip says.
+    let f = fixture(with_password());
+    for visitor in ["203.0.113.1", "203.0.113.2", "203.0.113.3"] {
+        send(&f, login_as(visitor, false, "nope")).await;
+    }
+    let blocked = send(&f, login_as("203.0.113.4", false, "hunter2")).await;
+    assert!(
+        location(&blocked).contains("Too%20many"),
+        "{}",
+        location(&blocked)
+    );
+}

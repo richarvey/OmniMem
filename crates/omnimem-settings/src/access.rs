@@ -377,7 +377,7 @@ fn proxied(headers: &HeaderMap) -> bool {
         "x-forwarded-proto",
         "forwarded",
         "x-real-ip",
-        "cf-connecting-ip",
+        omnimem_core::tunnel::VISITOR_HEADER,
     ]
     .iter()
     .any(|name| headers.contains_key(*name))
@@ -654,8 +654,26 @@ fn login_page(access: &Access, status: StatusCode, next: &str, error: Option<&st
     response
 }
 
+/// Whom a failed sign-in counts against: the peer, or through OmniMem
+/// Cloud's tunnel, where every peer is our own `cloudflared` on loopback,
+/// the visitor Cloudflare names. That header is believed there only; on any
+/// other listener anyone can send it.
 fn client_key(request: &Request) -> String {
-    peer(request).map_or_else(|| "unknown".to_owned(), |ip| ip.to_string())
+    let visitor = request
+        .extensions()
+        .get::<crate::ThroughTunnel>()
+        .and_then(|_| {
+            omnimem_core::tunnel::visitor(
+                request
+                    .headers()
+                    .get_all(omnimem_core::tunnel::VISITOR_HEADER)
+                    .iter()
+                    .map(|v| v.as_bytes()),
+            )
+        });
+    visitor
+        .or_else(|| peer(request))
+        .map_or_else(|| "unknown".to_owned(), |ip| ip.to_string())
 }
 
 async fn login(access: &Access, request: Request, secure: bool) -> Response {

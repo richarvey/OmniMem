@@ -153,12 +153,7 @@ pub enum TunnelState {
 /// OmniMem Cloud's tunnel's last report, shared with the app.
 pub type TunnelStatusCell = Arc<Mutex<Option<TunnelReport>>>;
 
-/// Marks a request that arrived through OmniMem Cloud's tunnel: the app
-/// puts it on every request its tunnel listener hands the panel. Such a
-/// request comes from `cloudflared` on this machine, so its peer is a
-/// loopback address, but it is never local: it is somebody on the internet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ThroughTunnel;
+pub use omnimem_core::tunnel::ThroughTunnel;
 
 pub(crate) struct Shared {
     engine: RwLock<Option<Arc<Engine>>>,

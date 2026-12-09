@@ -76,6 +76,9 @@ pub struct ServerConfig {
     /// `MCP_TLS_CERT` and `MCP_TLS_KEY`, or `MCP_ACME_DOMAIN`: answer HTTPS
     /// on the port, not HTTP.
     pub tls: TlsSetup,
+    /// This listener is OmniMem Cloud's tunnel's: every request on it is
+    /// marked [`omnimem_core::tunnel::ThroughTunnel`]. Never a setting.
+    pub through_tunnel: bool,
 }
 
 impl Default for ServerConfig {
@@ -89,6 +92,7 @@ impl Default for ServerConfig {
             extra_hosts: Vec::new(),
             extra_origins: Vec::new(),
             tls: TlsSetup::Off,
+            through_tunnel: false,
         }
     }
 }
@@ -143,6 +147,7 @@ impl ServerConfig {
             extra_hosts: list("MCP_ALLOWED_HOSTS"),
             extra_origins: list("MCP_ALLOWED_ORIGINS"),
             tls: TlsSetup::from_env(),
+            through_tunnel: false,
         }
     }
 
@@ -478,6 +483,11 @@ pub fn router_with(
             )))
             .merge(sign_in.layer(middleware::from_fn_with_state(allow, oauth::guard)));
     }
+    // Outermost, so every route below (the panel, OAuth's sign-in, /mcp)
+    // can tell a request that came through the tunnel.
+    if config.through_tunnel {
+        app = app.layer(axum::Extension(omnimem_core::tunnel::ThroughTunnel));
+    }
     Ok(app)
 }
 
@@ -672,6 +682,7 @@ mod tests {
             extra_hosts: vec!["extra.local".into()],
             extra_origins: vec!["https://ui.example.com".into()],
             tls: TlsSetup::Off,
+            through_tunnel: false,
         };
         let hosts = config.allowed_hosts();
         assert!(hosts.contains(&"mcp.example.com".to_owned()));

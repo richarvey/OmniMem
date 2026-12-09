@@ -609,8 +609,8 @@ async fn keep_cloud_tunnel(
 }
 
 /// Answer on the tunnel's listener until `stop`, as the main server does,
-/// with the public name allowed and every panel request marked as having
-/// come through the tunnel.
+/// with the public name allowed and every request marked as having come
+/// through the tunnel.
 async fn serve_on_tunnel(
     server: &TunnelServer,
     public_url: &str,
@@ -626,16 +626,13 @@ async fn serve_on_tunnel(
         .context("taking up the tunnel's listener")?;
     let mut config = server.config.clone();
     config.public_urls.push(public_url.to_owned());
-    let admin = server
-        .admin
-        .clone()
-        .map(|admin| admin.layer(axum::Extension(omnimem_settings::ThroughTunnel)));
+    config.through_tunnel = true;
     omnimem_mcp::serve_also(
         server.engine.clone(),
         &config,
         listener,
         stop.clone(),
-        admin,
+        server.admin.clone(),
     )
     .await
     .map_err(anyhow::Error::from)?;
