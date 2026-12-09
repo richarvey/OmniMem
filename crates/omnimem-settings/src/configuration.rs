@@ -797,7 +797,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "cloudflared program",
                 Kind::Text,
                 "",
-                "The cloudflared that runs OmniMem Cloud's tunnel. Empty looks for one on this machine, and failing that downloads the release OmniMem pins into its data folder, checked against its SHA-256.",
+                "The cloudflared that runs OmniMem Cloud's tunnel. Empty looks for one on this machine, and failing that downloads the release OmniMem pins into its data folder, checked against its SHA-256. Leave it empty in the Flatpak, whose sandbox can't see programs installed on the machine.",
             ),
             setting(
                 "CLOUD_BACKUP",

@@ -184,6 +184,14 @@ pub fn downloaded_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cloudflared").join(VERSION).join(exe_name())
 }
 
+/// Whether this runs inside the Flatpak, whose sandbox has its own `/usr`
+/// and none of the machine's programs. Flatpak sets `FLATPAK_ID`; it isn't a
+/// setting, so it is read from the process, as `daydream::refuse_in_flatpak`
+/// reads it.
+fn in_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
+}
+
 /// The `cloudflared` to run: `CLOUDFLARED_PATH`, else one on this machine,
 /// else the pinned release, downloaded and checked the first time it is
 /// wanted. Blocking: it may download.
@@ -194,6 +202,11 @@ pub fn find(data_dir: &Path) -> Result<Found> {
     {
         let program = PathBuf::from(&set);
         if !program.is_file() {
+            if in_flatpak() {
+                bail!(
+                    "CLOUDFLARED_PATH is {set}, which the Flatpak's sandbox can't see: leave CLOUDFLARED_PATH empty and OmniMem downloads cloudflared itself"
+                );
+            }
             bail!("CLOUDFLARED_PATH is {set}, which isn't a file");
         }
         return Ok(Found {
