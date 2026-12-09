@@ -172,7 +172,7 @@ FastMCP's `FASTMCP_HTTP_ALLOWED_HOSTS` and `FASTMCP_HTTP_ALLOWED_ORIGINS` JSON-a
 
 Each of these has OmniMem's machine call out, so it needs no inbound port and no public address, and can sit behind a NAT:
 
-- **[OmniMem Cloud's tunnel](cloud.md#a-tunnel-from-the-dashboard)**: enrol the instance and switch a tunnel on in the dashboard. OmniMem runs Cloudflare's `cloudflared` itself and answers at a name under `tunnel.omnimem.cloud`, with nothing to set up on the machine
+- **[OmniMem Cloud's tunnel](cloud.md#a-tunnel-from-the-dashboard)**: enrol the instance and switch a tunnel on in the dashboard. OmniMem runs Cloudflare's `cloudflared` itself and answers at a name ending in `-t.omnimem.cloud`, with nothing to set up on the machine
 - **[A Cloudflare Tunnel of your own](../guides/omnimem-setup-linux-cloudflare.md)**: your own domain on Cloudflare, and `cloudflared` run as a service beside OmniMem
 - **[Tailscale](../guides/omnimem-setup-linux-tailscale.md)**: your own tailnet, with Funnel for clients outside it such as claude.ai
 

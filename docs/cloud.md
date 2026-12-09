@@ -80,7 +80,7 @@ Two things to know:
 
 ## A tunnel from the dashboard
 
-An enrolled instance can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance is running a Cloudflare Tunnel and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the tunnel stops. It works wherever OmniMem runs: a server, the Docker image, or the desktop app on a Mac, Windows or Linux.
+An enrolled instance can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance is running a Cloudflare Tunnel and answers at the name the dashboard shows, such as `https://brave-otter-t.omnimem.cloud/mcp`. Switch it off and the tunnel stops. It works wherever OmniMem runs: a server, the Docker image, or the desktop app on a Mac, Windows or Linux.
 
 It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
 
