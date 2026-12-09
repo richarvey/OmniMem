@@ -374,12 +374,23 @@ async fn an_offered_tunnel_runs_cloudflared_answers_by_its_name_and_goes_with_it
             .is_some_and(|r| r.state == TunnelState::Connected)
     })
     .await;
-    let second: u32 = std::fs::read_to_string(data.join("fake.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_ne!(first, second);
+    // The report can say Connected a moment before the new process has
+    // written its pid, so wait for the file to name another one.
+    let pid = || {
+        std::fs::read_to_string(data.join("fake.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+    };
+    let mut second = pid();
+    for _ in 0..500 {
+        if second.is_some_and(|now| now != first) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        second = pid();
+    }
+    let second = second.expect("the new cloudflared wrote its pid");
+    assert_ne!(first, second, "cloudflared wasn't started again");
 
     std::fs::remove_file(data.join("cloud/cloudflared.token")).unwrap();
     reported(&report, Option::is_none).await;
