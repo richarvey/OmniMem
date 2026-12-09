@@ -99,7 +99,7 @@ A hosted instance holds your sync key, because it has to read your memories to s
 
 You don't need a shell on it for any of this. You can also join with the recovery code and **Keep only the sync key** ticked: the instance works out the sync key from the code and forgets the code.
 
-If you'd rather nobody but you held a key at all, run your own reachable OmniMem instead: the [WireGuard](omnimem-setup-linux-wireguard.md), [Tailscale](omnimem-setup-linux-tailscale.md) and [Cloudflare](omnimem-setup-linux-cloudflare.md) guides all get you there.
+If you'd rather nobody but you held a key at all, run your own reachable OmniMem instead: the [Tailscale](omnimem-setup-linux-tailscale.md) and [Cloudflare](omnimem-setup-linux-cloudflare.md) guides both get you there.
 
 ## Feeds
 

@@ -496,12 +496,29 @@ fn authorization(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The connecting address, which behind a reverse proxy is the proxy's, as
-/// it was in 6.x.
-fn client_ip(request: &Request) -> String {
-    request
+/// it was in 6.x. Through OmniMem Cloud's tunnel every peer is our own
+/// `cloudflared` on loopback, so there it is the visitor Cloudflare names
+/// in `Cf-Connecting-Ip`, a header believed on that listener alone.
+pub(super) fn client_ip(request: &Request) -> String {
+    let visitor = request
         .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or_else(|| "unknown".to_owned(), |info| info.0.ip().to_string())
+        .get::<omnimem_core::tunnel::ThroughTunnel>()
+        .and_then(|_| {
+            omnimem_core::tunnel::visitor(
+                request
+                    .headers()
+                    .get_all(omnimem_core::tunnel::VISITOR_HEADER)
+                    .iter()
+                    .map(|v| v.as_bytes()),
+            )
+        });
+    match visitor {
+        Some(ip) => ip.to_string(),
+        None => request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map_or_else(|| "unknown".to_owned(), |info| info.0.ip().to_string()),
+    }
 }
 
 /// The `Host` a request was made to, which picks the `OAUTH_BASE_URL` entry

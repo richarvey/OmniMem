@@ -25,8 +25,8 @@
 {% set waiting = attention.unconfirmed + attention.contradictions + attention.wording + attention.proposals + attention.suggestions + duplicates_found + daydream.held %}
 {% if tunnel %}
 <p class="note-bar">
-  WireGuard tunnel <span class="mono">{{ tunnel.interface }}</span>:
-  {% if tunnel.error %}down, and being tried again{% elif tunnel.connected %}connected, answering on <span class="mono">{{ tunnel.listening }}</span>{% elif tunnel.listening %}up, waiting for the server to shake hands{% else %}saved, and starts with OmniMem{% endif %}.
+  OmniMem Cloud's tunnel, <span class="mono">{{ tunnel.public_url }}</span>:
+  {% if tunnel.state == "error" %}down, and being tried again{% elif tunnel.state == "connected" %}connected{% else %}starting{% endif %}.
   <a href="{{ admin }}/tunnel">Details</a>
 </p>
 {% endif %}

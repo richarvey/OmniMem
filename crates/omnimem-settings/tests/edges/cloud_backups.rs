@@ -430,7 +430,7 @@ async fn it_backs_up_downloads_and_deletes_and_says_when_the_cloud_cannot_be_rea
 }
 
 /// The tunnel page says what OmniMem Cloud offers an enrolled instance,
-/// beside a config of the person's own, and nothing of it to anyone else.
+/// and nothing of it to anyone else.
 #[tokio::test]
 async fn the_tunnel_page_says_what_omnimem_cloud_offers_an_enrolled_instance() {
     let offered = |asks, public_url: Option<&str>, withdrawn| Cloud {
@@ -442,14 +442,17 @@ async fn the_tunnel_page_says_what_omnimem_cloud_offers_an_enrolled_instance() {
         }),
         ..Cloud::default()
     };
-    // Not enrolled, the page is the person's own WireGuard server and no more.
+    // Not enrolled, the page says so and nothing of an offer.
     let (panel, _) = with(Cloud {
         tunnel: offered(true, Some("https://harbour.tunnel.omnimem.cloud"), false).tunnel,
         ..Cloud::default()
     });
     let page = text(&get(&panel, "/tunnel").await);
-    assert!(!page.contains("OmniMem Cloud"), "{page}");
-    assert!(page.contains("Your WireGuard server"), "{page}");
+    assert!(!page.contains("harbour.tunnel"), "{page}");
+    assert!(
+        page.contains("isn&#x27;t enrolled") || page.contains("isn't enrolled"),
+        "{page}"
+    );
 
     // Enrolled and asking, with nothing offered yet.
     let (panel, _) = with(offered(true, None, false));
@@ -458,7 +461,6 @@ async fn the_tunnel_page_says_what_omnimem_cloud_offers_an_enrolled_instance() {
         page.contains("asks OmniMem Cloud about once a minute"),
         "{page}"
     );
-    assert!(page.contains("Your own WireGuard server"), "{page}");
     assert!(page.contains("No tunnel is running."), "{page}");
 
     // Offered: the name it will be reached by, before the tunnel is up.

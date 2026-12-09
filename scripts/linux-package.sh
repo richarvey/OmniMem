@@ -60,7 +60,6 @@ Architecture: $arch
 Maintainer: Ric Harvey <ric@squarecows.com>
 Pre-Depends: passwd, util-linux, coreutils
 Depends: libc6 (>= 2.38), libgcc-s1, ca-certificates
-Recommends: wireguard-tools
 Section: net
 Priority: optional
 Homepage: https://omnimem.org
@@ -87,7 +86,6 @@ AutoReqProv: no
 Requires: glibc >= 2.38
 # TLS (the model download, Claude, feeds) checks against the system's CAs.
 Requires: ca-certificates
-Recommends: wireguard-tools
 # su/runuser for installation and the cloud helpers; useradd in preinstall.
 Requires(pre): util-linux, shadow-utils, coreutils
 Requires: util-linux
@@ -102,7 +100,6 @@ cp -a $pack/server/. %{buildroot}/
 
 %files
 /usr/bin/omnimem
-/usr/bin/omnimem-tunnel
 /usr/lib/systemd/system/omnimem.service
 /usr/lib/omnimem
 /usr/share/omnimem
@@ -217,8 +214,6 @@ install -m 0644 "$repo/packaging/linux/omnimem.service" "$server/usr/lib/systemd
 install -m 0644 "$repo/packaging/linux/omnimem.env" "$server/usr/share/omnimem/"
 install -m 0644 "$repo/packaging/linux/setup-settings.sh" "$server/usr/lib/omnimem/setup-settings"
 cp -R "$repo/packaging/cloud/." "$server/usr/lib/omnimem/cloud/"
-# The tunnel helper is for any server install, not only the cloud image.
-ln -s /usr/lib/omnimem/cloud/omnimem-tunnel "$server/usr/bin/omnimem-tunnel"
 install -m 0644 "$repo/LICENSE" "$server/usr/share/doc/omnimem/copyright"
 rm -f "$dist"/omnimem_*.deb "$dist"/omnimem-*.rpm
 extra=()
@@ -260,16 +255,12 @@ docker run --rm --volume "$dist/$deb:/tmp/omnimem.deb:ro" --volume "$repo:/work:
     grep -qx "ReadWritePaths=/var/lib/omnimem" /usr/lib/systemd/system/omnimem.service
     test "$(stat -c %U /var/lib/omnimem)" = omnimem
     su -s /bin/sh omnimem -c "omnimem --help" >/dev/null
-    # The tunnel helper is on the PATH of every server install.
-    test "$(readlink /usr/bin/omnimem-tunnel)" = /usr/lib/omnimem/cloud/omnimem-tunnel
-    test -x /usr/bin/omnimem-tunnel
     su -s /bin/sh omnimem -c "bash /work/scripts/cloud-package-check.sh"
     # Commands read the settings file and find the service'"'"'s database
     # through it, refusing to start an empty one anywhere else.
     su -s /bin/sh omnimem -c "omnimem stats" 2>&1 | grep -q "/var/lib/omnimem/omnimem.db (from OMNIMEM_DB in /etc/omnimem/omnimem.env)"
     dpkg -r omnimem >/dev/null
     test ! -e /usr/bin/omnimem
-    test ! -e /usr/bin/omnimem-tunnel
     test -d /var/lib/omnimem
 '
 echo "The .deb installs, runs as the omnimem user and removes cleanly on Debian 13"
@@ -303,7 +294,7 @@ cp "$repo/LICENSE" "$repo/packaging/linux/omnimem.service" "$repo/packaging/linu
     "$repo/packaging/linux/preinst.sh" "$repo/packaging/linux/setup-settings.sh" \
     "$work/$bundle/"
 install -m 0755 "$repo/packaging/linux/install.sh" "$work/$bundle/install.sh"
-# The helpers, omnimem-tunnel among them, as the packages carry them.
+# The cloud image's helpers, as the packages carry them.
 cp -R "$repo/packaging/cloud" "$work/$bundle/cloud"
 # Run on a Mac, tar would add ._ files and extended attributes otherwise.
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$dist/$bundle.tar.gz" -C "$work" "$bundle"
@@ -318,10 +309,6 @@ docker run --rm --volume "$dist/$bundle.tar.gz:/bundle.tar.gz:ro" debian:13-slim
     test "$(readlink /etc/omnimem/omnimem.env)" = "$file"
     test "$(stat -c %a:%U:%G "$file")" = 600:omnimem:omnimem
     su -s /bin/sh omnimem -c "test ! -w /etc/omnimem"
-    # The tunnel helper is on the PATH here too, and runs.
-    test "$(readlink /usr/local/bin/omnimem-tunnel)" = /usr/lib/omnimem/cloud/omnimem-tunnel
-    test -x /usr/lib/omnimem/cloud/omnimem-tunnel
-    omnimem-tunnel 2>&1 | grep -q "sudo omnimem-tunnel peer.conf"
 '
 
 # The tray app: the binary and the licence, as the macOS tarball has them.

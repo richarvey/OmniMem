@@ -901,3 +901,158 @@ async fn origin_null_is_refused_and_a_matching_origin_in_any_case_is_accepted() 
         "case and a trailing slash don't matter"
     );
 }
+
+/// A request as OmniMem Cloud's tunnel hands it over: from `cloudflared` on
+/// loopback, marked by the tunnel's listener, with Cloudflare's headers.
+fn through_tunnel(method: &str, uri: &str) -> axum::http::request::Builder {
+    request(method, uri, LOCAL)
+        .header("cf-connecting-ip", "203.0.113.9")
+        .header("x-forwarded-for", "203.0.113.9")
+        .extension(omnimem_settings::ThroughTunnel)
+}
+
+#[tokio::test]
+async fn the_tunnel_is_never_local_though_cloudflared_is_on_loopback() {
+    let f = fixture(with_password());
+    // HTTPS at Cloudflare's edge: it opens, and the cookie is Secure.
+    let page = send(
+        &f,
+        through_tunnel("GET", "/admin/login")
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let signed_in = send(
+        &f,
+        through_tunnel("POST", "/admin/login")
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::from("username=admin&password=hunter2&next=%2F"))
+            .unwrap(),
+    )
+    .await;
+    let set = signed_in.headers()["set-cookie"].to_str().unwrap();
+    assert!(set.contains("; Secure"), "{set}");
+
+    // Plain HTTP at the edge, or nothing said at all (a process on this
+    // machine knocking on the tunnel's port): refused, loopback or not.
+    for proto in [Some("http"), None] {
+        let mut builder = through_tunnel("GET", "/admin/login");
+        if let Some(proto) = proto {
+            builder = builder.header("x-forwarded-proto", proto);
+        }
+        let refused = send(&f, builder.body(Body::empty()).unwrap()).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{proto:?}");
+    }
+    let bare = send(
+        &f,
+        request("GET", "/admin/login", LOCAL)
+            .extension(omnimem_settings::ThroughTunnel)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bare.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_tunnels_https_counts_whatever_the_trusted_proxies_are() {
+    let f = fixture(AccessConfig {
+        trusted_proxies: vec!["10.0.0.5".parse().unwrap()],
+        ..with_password()
+    });
+    let page = send(
+        &f,
+        through_tunnel("GET", "/admin/login")
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(page.status(), StatusCode::OK);
+    // The same headers on the main listener, from loopback, are a proxy
+    // that isn't trusted: refused.
+    let main = send(
+        &f,
+        request("GET", "/admin/login", LOCAL)
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(main.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn cloudflares_header_alone_makes_a_loopback_request_remote() {
+    // Somebody's own cloudflared pointed at the main listener.
+    let f = fixture(with_password());
+    let forwarded = send(
+        &f,
+        request("GET", "/admin/login", LOCAL)
+            .header("cf-connecting-ip", "203.0.113.9")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(forwarded.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        get(&f, "/admin/login", None).await.status(),
+        StatusCode::OK,
+        "plain loopback is still this machine"
+    );
+}
+
+/// A sign-in as the given visitor, either through the tunnel or with the
+/// same header sent straight to the main listener from this machine.
+fn login_as(visitor: &str, tunnel: bool, password: &str) -> Request<Body> {
+    let mut builder = request("POST", "/admin/login", LOCAL)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-forwarded-proto", "https")
+        .header("cf-connecting-ip", visitor);
+    if tunnel {
+        builder = builder.extension(omnimem_settings::ThroughTunnel);
+    }
+    builder
+        .body(Body::from(format!(
+            "username=admin&password={password}&next=%2Fmemories"
+        )))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn through_the_tunnel_each_visitor_has_a_sign_in_limit_of_their_own() {
+    let f = fixture(with_password());
+    for _ in 0..3 {
+        send(&f, login_as("203.0.113.9", true, "nope")).await;
+    }
+    let blocked = send(&f, login_as("203.0.113.9", true, "hunter2")).await;
+    assert!(
+        location(&blocked).contains("Too%20many"),
+        "{}",
+        location(&blocked)
+    );
+    // Another visitor through the same cloudflared isn't locked out with them.
+    let other = send(&f, login_as("198.51.100.4", true, "hunter2")).await;
+    assert_eq!(location(&other), "/admin/memories");
+}
+
+#[tokio::test]
+async fn on_the_main_listener_a_forged_visitor_header_changes_nothing() {
+    // Loopback with every forwarding header the proxy (trusted by default)
+    // would send: the limit is the peer's, whatever Cf-Connecting-Ip says.
+    let f = fixture(with_password());
+    for visitor in ["203.0.113.1", "203.0.113.2", "203.0.113.3"] {
+        send(&f, login_as(visitor, false, "nope")).await;
+    }
+    let blocked = send(&f, login_as("203.0.113.4", false, "hunter2")).await;
+    assert!(
+        location(&blocked).contains("Too%20many"),
+        "{}",
+        location(&blocked)
+    );
+}

@@ -12,6 +12,7 @@ pub mod hash;
 pub mod key;
 pub mod llm;
 pub mod pyjson;
+pub mod tunnel;
 
 pub use embedding::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 pub use hash::{content_hash, normalise_content};

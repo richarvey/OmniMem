@@ -7,13 +7,12 @@ install -d /etc/systemd/system/omnimem.service.d
 ln -sfT "$here/instance-setup" /usr/lib/omnimem/instance-setup
 ln -sfT "$here/omnimem-info" /usr/bin/omnimem-info
 ln -sfT "$here/omnimem-https" /usr/bin/omnimem-https
-ln -sfT "$here/omnimem-tunnel" /usr/bin/omnimem-tunnel
 install -m 0755 "$here/motd" /etc/update-motd.d/60-omnimem
 install -m 0644 "$here/omnimem-instance.service" /etc/systemd/system/omnimem-instance.service
 install -m 0644 "$here/omnimem.service.d-cloud.conf" /etc/systemd/system/omnimem.service.d/cloud.conf
-# Every cloud image may make a WireGuard tunnel, so one can be switched on
-# without signing in to the instance: the capability, and the kernel module
-# there before OmniMem asks for it. `omnimem-tunnel --forbid` takes it away.
-install -m 0644 "$here/omnimem.service.d-wireguard.conf" /etc/systemd/system/omnimem.service.d/wireguard.conf
-install -d /etc/modules-load.d
-echo wireguard >/etc/modules-load.d/omnimem-wireguard.conf
+# Images from 7.2.0's release candidates could make a WireGuard tunnel.
+# OmniMem Cloud's tunnel is cloudflared now, which needs neither the
+# capability nor the kernel module, so what granted them goes.
+rm -f /etc/systemd/system/omnimem.service.d/wireguard.conf \
+    /etc/modules-load.d/omnimem-wireguard.conf
+if [ -L /usr/bin/omnimem-tunnel ]; then rm -f /usr/bin/omnimem-tunnel; fi

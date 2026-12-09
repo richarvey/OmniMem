@@ -3242,6 +3242,7 @@ dependencies = [
  "bytes",
  "directories",
  "flate2",
+ "libc",
  "omnimem-core",
  "omnimem-embed",
  "omnimem-engine",
@@ -3251,7 +3252,6 @@ dependencies = [
  "omnimem-settings",
  "omnimem-store",
  "omnimem-transcripts",
- "omnimem-wireguard",
  "reqwest",
  "serde",
  "serde_json",
@@ -3263,6 +3263,7 @@ dependencies = [
  "toml_edit 0.25.19+spec-1.1.0",
  "tracing",
  "ulid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3446,7 +3447,6 @@ dependencies = [
  "omnimem-scrub",
  "omnimem-store",
  "omnimem-transcripts",
- "omnimem-wireguard",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -3489,13 +3489,6 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.1+spec-1.1.0",
  "zstd",
-]
-
-[[package]]
-name = "omnimem-wireguard"
-version = "7.3.0-dev"
-dependencies = [
- "omnimem-core",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
 <header class="page-header">
   <div>
     <h1>Tunnel</h1>
-    <p class="page-intro">A WireGuard tunnel that OmniMem calls out along, so it can be reached by a public name without opening anything on this machine's own address. A proxy at the far end forwards the name down the tunnel.</p>
+    <p class="page-intro">OmniMem Cloud's tunnel gives this OmniMem a public name without opening anything on this machine. Switch it on in the OmniMem Cloud dashboard and it comes up here by itself: OmniMem runs Cloudflare's <span class="mono">cloudflared</span>, which calls out to Cloudflare and brings requests for the name back to OmniMem.</p>
   </div>
 </header>
 
@@ -22,113 +22,45 @@
 </div>
 {% endif %}
 
-{# Which tunnel this is: the person's own config wins over OmniMem Cloud's offer. #}
-{% set own = saved or (report and not (cloud and cloud.public_url)) %}
-
 <section class="panel tunnel-now" aria-labelledby="tunnel-now-h">
   <div class="panel-head">
     <h2 id="tunnel-now-h" class="section-heading">Now</h2>
-    {% if report %}<span class="panel-meta">{{ 'your own WireGuard server' if own else "OmniMem Cloud's tunnel" }}</span>{% endif %}
   </div>
-  {% if report and report.error %}
-  <p class="status-line"><span class="indicator err">Down</span> <span class="mono">{{ report.interface }}</span> isn't up, and OmniMem keeps trying.</p>
-  <p class="callout callout-danger">{{ report.error }}</p>
+  {% if report and report.state == "error" %}
+  <p class="status-line"><span class="indicator err">Error</span> The tunnel for <span class="mono">{{ report.public_url }}</span> isn't up, and OmniMem keeps trying.</p>
+  {% if report.reason %}<p class="callout callout-danger">{{ report.reason }}</p>{% endif %}
+  {% elif report and report.state == "connected" %}
+  <p class="status-line"><span class="indicator ok">Connected</span> Reached at <a class="mono" id="tunnel-url" href="{{ report.public_url }}" target="_blank" rel="noopener">{{ report.public_url }}</a> <button type="button" class="btn btn-ghost btn-sm" data-copy-target="tunnel-url">Copy</button></p>
   {% elif report %}
-  <p class="status-line">
-    {% if report.connected %}<span class="indicator ok">Connected</span>{% else %}<span class="indicator warn">Waiting</span>{% endif %}
-    <span class="mono">{{ report.interface }}</span> is up and OmniMem answers on <span class="mono">http://{{ report.listening }}</span>{% if not report.connected %}, but the server hasn't shaken hands yet{% endif %}.
-  </p>
-  {% if not report.connected and own %}
-  <p class="callout callout-warn">Check the server's peer entry has this config's public key, and that its UDP port is open.</p>
-  {% endif %}
-  {% if cloud and cloud.public_url and not own %}
-  <p class="status-line">Reached at <a class="mono" id="tunnel-url" href="{{ cloud.public_url }}" target="_blank" rel="noopener">{{ cloud.public_url }}</a> <button type="button" class="btn btn-ghost btn-sm" data-copy-target="tunnel-url">Copy</button></p>
-  {% endif %}
-  {% if report.peers %}
-  <div class="table-scroll" tabindex="0" role="region" aria-label="Peers, scrolls sideways">
-  <table class="data-table compact-table">
-    <caption class="visually-hidden">The servers this tunnel joins</caption>
-    <thead><tr><th scope="col">Server</th><th scope="col">Networks</th><th scope="col">Last handshake</th><th scope="col" class="num-col">Received</th><th scope="col" class="num-col">Sent</th></tr></thead>
-    <tbody>
-      {% for p in report.peers %}
-      <tr>
-        <th scope="row" class="mono">{{ p.endpoint }}</th>
-        <td class="mono">{{ p.allowed_ips }}</td>
-        <td><span class="dot dot-{{ 'bad' if p.handshake is none else ('warn' if p.stale else 'good') }}" aria-hidden="true"></span>{{ p.handshake or 'never' }}</td>
-        <td class="num-col">{{ p.rx }}</td>
-        <td class="num-col">{{ p.tx }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  </div>
-  {% endif %}
+  <p class="status-line"><span class="indicator warn">Starting</span> OmniMem Cloud has offered a tunnel at <span class="mono">{{ report.public_url }}</span>, and <span class="mono">cloudflared</span> isn't connected yet.</p>
   {% elif cloud and cloud.withdrawn %}
-  <p class="status-line"><span class="indicator warn">Withdrawn</span> OmniMem Cloud has taken its tunnel back, so none is running. Switch it on again in the OmniMem Cloud dashboard.</p>
-  {% elif cloud and cloud.public_url %}
+  <p class="status-line"><span class="indicator">Off</span> OmniMem Cloud has taken its tunnel back, so none is running. Switch it on again in the OmniMem Cloud dashboard.</p>
+  {% elif cloud and cloud.asks and cloud.public_url %}
   <p class="status-line"><span class="indicator warn">Starting</span> OmniMem Cloud has offered a tunnel at <span class="mono">{{ cloud.public_url }}</span>, and it isn't up yet.</p>
   {% else %}
-  <p class="status-line"><span class="indicator">None</span> No tunnel is running.</p>
+  <p class="status-line"><span class="indicator">Off</span> No tunnel is running.</p>
+  {% endif %}
+  {% if report %}
+  <dl class="props">
+    <div><dt>Public address</dt><dd class="mono">{{ report.public_url }}/mcp</dd></div>
+    <div><dt>cloudflared</dt><dd class="mono">{{ report.cloudflared or 'being found, or downloaded' }}</dd></div>
+  </dl>
   {% endif %}
 </section>
 
-{% if cloud %}
 <section class="panel" aria-labelledby="tunnel-cloud-h">
   <div class="panel-head">
     <h2 id="tunnel-cloud-h" class="section-heading">OmniMem Cloud's tunnel</h2>
-    <span class="panel-meta">{% if saved %}set aside for your own{% elif not cloud.asks %}switched off here{% elif cloud.public_url and not cloud.withdrawn %}in force{% else %}not offered{% endif %}</span>
+    {% if cloud %}<span class="panel-meta">{% if not cloud.asks %}switched off here{% elif cloud.public_url and not cloud.withdrawn %}in force{% else %}not offered{% endif %}</span>{% endif %}
   </div>
-  {% if saved %}
-  <p>A config of your own is saved below, and it takes the place of the tunnel OmniMem Cloud offers. Remove it to use theirs.</p>
-  {% elif not cloud.asks %}
+  {% if not enrolled %}
+  <p>This OmniMem isn't enrolled with OmniMem Cloud, so it has no tunnel. Enrol it with <span class="mono">omnimem cloud enrol</span> and switch a tunnel on in the dashboard.</p>
+  {% elif cloud and not cloud.asks %}
   <p>This OmniMem doesn't ask OmniMem Cloud for a tunnel: <span class="mono">CLOUD_TUNNEL</span> is off. <a href="{{ admin }}/configuration#setting-CLOUD_TUNNEL">Configuration</a></p>
-  {% elif cloud.public_url and not cloud.withdrawn %}
-  <p>Switched on in the OmniMem Cloud dashboard, and picked up here without anyone signing in. The key is made on this machine and never leaves it; every offer is signed by OmniMem Cloud and checked before it is used.</p>
+  {% elif cloud and cloud.public_url and not cloud.withdrawn %}
+  <p>Switched on in the OmniMem Cloud dashboard, and picked up here without anyone signing in. Every offer is signed by OmniMem Cloud and sealed to this instance, and checked before it is used. The tunnel's token reaches <span class="mono">cloudflared</span> in its environment, never on its command line. Your access token or OAuth still stands in front of everything that arrives.</p>
   {% else %}
-  <p>This OmniMem asks OmniMem Cloud about once a minute. When a tunnel is switched on for it in the dashboard, it comes up here by itself, with a public name to reach it by.</p>
-  {% endif %}
-</section>
-{% endif %}
-
-<section class="panel" aria-labelledby="tunnel-set-h">
-  <div class="panel-head">
-    <h2 id="tunnel-set-h" class="section-heading">{% if cloud %}Your own WireGuard server{% else %}Your WireGuard server{% endif %}</h2>
-    {% if saved %}<span class="panel-meta">saved{% if restart_needed %}, applies at the next start{% endif %}</span>{% endif %}
-  </div>
-  {% if saved %}
-  <dl class="props">
-    <div><dt>Config file</dt><dd class="mono">{{ saved }}</dd></div>
-    {% if config and not config.problem %}
-    <div><dt>Address</dt><dd class="mono">{{ config.addresses }}</dd></div>
-    <div><dt>Server</dt><dd class="mono">{{ config.endpoints }}</dd></div>
-    {% if config.routes %}<div><dt>Routing</dt><dd class="mono">{{ config.routes }}</dd></div>{% endif %}
-    {% endif %}
-  </dl>
-  {% if config.problem %}<p class="callout callout-danger">{{ config.problem }}</p>{% endif %}
-  {% for note in config.notes %}<p class="text-dim">{{ note }}</p>{% endfor %}
-  <form method="POST" action="{{ admin }}/tunnel/remove" class="stack-form" data-confirm="Remove the tunnel's config? The tunnel goes the next time OmniMem starts.">
-    <button type="submit" class="btn btn-danger btn-sm">Remove the tunnel</button>
-  </form>
-  {% elif restart_needed %}
-  <p><span class="badge badge-warn">removed, and goes at the next start</span></p>
-  {% endif %}
-
-  <h3 class="sub-heading">{% if saved %}Replace the config{% else %}Add a config{% endif %}</h3>
-  {% if cannot %}
-  <p class="callout callout-note">{{ cannot }}</p>
-  {% else %}
-  <form method="POST" action="{{ admin }}/tunnel" class="config-form">
-    <div class="form-group">
-      <label class="field-label" for="tunnel-config">The peer config from your WireGuard server</label>
-      <textarea id="tunnel-config" name="config" class="form-textarea mono" rows="11" required
-                autocomplete="off" spellcheck="false" aria-describedby="tunnel-config-help"></textarea>
-      <small id="tunnel-config-help" class="field-help">An <span class="mono">[Interface]</span> with a PrivateKey and an Address in the tunnel's network (10.66.66.2/24), and a <span class="mono">[Peer]</span> with the server's PublicKey, Endpoint and AllowedIPs. It holds a private key, so it is kept readable by OmniMem alone and never shown again. PostUp and the like are never run.</small>
-    </div>
-    <div class="save-bar">
-      <span class="text-dim">Applies the next time OmniMem starts.</span>
-      <button type="submit" class="btn btn-primary">Save tunnel config</button>
-    </div>
-  </form>
+  <p>This OmniMem asks OmniMem Cloud about once a minute. When a tunnel is switched on for it in the dashboard, it comes up here by itself, with a public name to reach it by. It needs an access token or OAuth, since a tunnel is a way in from anywhere.</p>
   {% endif %}
 </section>
 {% endblock %}

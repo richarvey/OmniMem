@@ -1782,3 +1782,40 @@ fn basic_authentication_with_an_undecodable_percent_escape_is_refused() {
     assert_eq!(error, "invalid_client");
     assert_eq!(description, "Invalid Basic authentication header");
 }
+
+#[test]
+fn sign_in_limits_count_the_tunnels_visitors_and_nobody_elses_word() {
+    use axum::extract::ConnectInfo;
+    let request = |visitor: Option<&str>, tunnel: bool| {
+        let mut builder = axum::http::Request::post("/oauth/login").extension(ConnectInfo(
+            "127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        if let Some(visitor) = visitor {
+            builder = builder.header("cf-connecting-ip", visitor);
+        }
+        if tunnel {
+            builder = builder.extension(omnimem_core::tunnel::ThroughTunnel);
+        }
+        builder.body(axum::body::Body::empty()).unwrap()
+    };
+    // Through the tunnel each visitor is their own address.
+    assert_eq!(
+        routes::client_ip(&request(Some("203.0.113.9"), true)),
+        "203.0.113.9"
+    );
+    assert_eq!(
+        routes::client_ip(&request(Some("198.51.100.4"), true)),
+        "198.51.100.4"
+    );
+    // Without one it can name, the peer, as everywhere else.
+    assert_eq!(routes::client_ip(&request(None, true)), "127.0.0.1");
+    assert_eq!(
+        routes::client_ip(&request(Some("not an ip"), true)),
+        "127.0.0.1"
+    );
+    // On the main listener the header is anybody's, and counts for nothing.
+    assert_eq!(
+        routes::client_ip(&request(Some("203.0.113.9"), false)),
+        "127.0.0.1"
+    );
+}

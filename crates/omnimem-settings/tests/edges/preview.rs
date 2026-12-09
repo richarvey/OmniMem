@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 use axum::body::Body;
 use axum::http::{Request, Uri};
 use omnimem_settings::{
-    CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored, CloudTunnel,
+    CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored, CloudTunnel, TunnelReport,
+    TunnelState,
 };
-use omnimem_wireguard::{PeerStatus, Report, Status};
 
 use crate::support::panel;
 
@@ -88,21 +88,11 @@ async fn preview() {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     panel.set_cloud_backups(Arc::new(Enrolled { now }));
-    panel.set_tunnel_status(Arc::new(Mutex::new(Some(Report {
-        interface: "omnimem".into(),
-        listening: Some("10.66.66.2:8765".into()),
-        status: Some(Status {
-            interface: "omnimem".into(),
-            peers: vec![PeerStatus {
-                public_key: "made-up".into(),
-                endpoint: "203.0.113.7:51820".into(),
-                allowed_ips: "10.66.66.0/24".into(),
-                handshake_age: Some(48),
-                rx: 18_734_112,
-                tx: 4_301_877,
-            }],
-        }),
-        error: None,
+    panel.set_tunnel_status(Arc::new(Mutex::new(Some(TunnelReport {
+        state: TunnelState::Connected,
+        public_url: "https://harbour.tunnel.omnimem.cloud".into(),
+        cloudflared: Some("/usr/bin/cloudflared (found on this machine)".into()),
+        reason: None,
     }))));
     let app = axum::Router::new().fallback(move |request: Request<Body>| {
         let panel = panel.clone();

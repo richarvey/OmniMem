@@ -216,25 +216,6 @@ const GROUPS: &[(&str, &[Setting])] = &[
         ],
     ),
     (
-        "WireGuard tunnel",
-        &[
-            setting(
-                "WIREGUARD_CONFIG_FILE",
-                "Tunnel config file",
-                Kind::Text,
-                "",
-                "A WireGuard config file, readable by OmniMem's user alone since it holds a private key. OmniMem on a Linux server joins that tunnel and also listens on its address, so a proxy at the far end can forward to it. Needs an access token or OAuth. The Tunnel page writes this for you.",
-            ),
-            setting(
-                "WIREGUARD_PORT",
-                "Tunnel port",
-                Kind::Integer,
-                "",
-                "The port OmniMem listens on at the tunnel's address, over plain HTTP. Empty means the MCP port, or 8765 when OmniMem listens on every address (0.0.0.0), whose port the tunnel can't share.",
-            ),
-        ],
-    ),
-    (
         "OAuth",
         &[
             setting(
@@ -317,7 +298,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Allow plain HTTP from other machines",
                 Kind::Flag,
                 "false",
-                "The panel only opens over HTTPS or from this machine. Turn this on for a network that is already private, such as WireGuard or Tailscale, or a container whose port is published to localhost only.",
+                "The panel only opens over HTTPS or from this machine. Turn this on for a network that is already private, such as Tailscale, or a container whose port is published to localhost only.",
             ),
             setting(
                 "ADMIN_TRUSTED_PROXIES",
@@ -809,7 +790,14 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Tunnel from the dashboard",
                 Kind::Flag,
                 "true",
-                "An enrolled instance on a Linux server joins the WireGuard tunnel OmniMem Cloud offers it when one is switched on in the dashboard, and leaves it when it is switched off. The instance makes its own key and only ever calls out. Off stops it asking. A tunnel config of your own always comes first.",
+                "An enrolled instance runs the Cloudflare Tunnel OmniMem Cloud offers it when one is switched on in the dashboard, and stops it when it is switched off. It only ever calls out, and needs an access token or OAuth. Off stops it asking.",
+            ),
+            setting(
+                "CLOUDFLARED_PATH",
+                "cloudflared program",
+                Kind::Text,
+                "",
+                "The cloudflared that runs OmniMem Cloud's tunnel. Empty looks for one on this machine, and failing that downloads the release OmniMem pins into its data folder, checked against its SHA-256.",
             ),
             setting(
                 "CLOUD_BACKUP",
@@ -889,29 +877,6 @@ pub fn set_file_setting(path: &Path, name: &str, value: &str) -> Result<bool, St
     values.insert(name.to_owned(), value.to_owned());
     write_file(path, &values)?;
     Ok(true)
-}
-
-/// One setting as a settings file has it, when it sets it to something.
-pub(crate) fn file_setting(path: &Path, name: &str) -> Option<String> {
-    read_file(path)
-        .ok()?
-        .remove(name)
-        .filter(|value| !value.trim().is_empty())
-}
-
-/// Write a file that holds a secret: made new and its owner's alone from
-/// the first byte, then moved into place whole.
-pub(crate) fn write_private_file(path: &Path, contents: &str) -> Result<(), String> {
-    let problem = |e: std::io::Error| format!("Could not write {}: {e}", path.display());
-    let partial = path.with_extension("partial");
-    let _ = std::fs::remove_file(&partial);
-    new_private_file(&partial)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, contents.as_bytes()))
-        .and_then(|()| std::fs::rename(&partial, path))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&partial);
-            problem(e)
-        })
 }
 
 fn read_file(path: &Path) -> Result<BTreeMap<String, String>, String> {

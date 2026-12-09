@@ -17,7 +17,6 @@ default-members = [
     "crates/omnimem-settings",
     "crates/omnimem-store",
     "crates/omnimem-transcripts",
-    "crates/omnimem-wireguard",
 ]
 
 [workspace.package]
@@ -57,7 +56,6 @@ omnimem-scrub = { path = "crates/omnimem-scrub", default-features = false }
 omnimem-scrub-wasm = { path = "crates/omnimem-scrub-wasm" }
 omnimem-settings = { path = "crates/omnimem-settings" }
 omnimem-transcripts = { path = "crates/omnimem-transcripts" }
-omnimem-wireguard = { path = "crates/omnimem-wireguard" }
 
 # Storage: SQLite compiled in, so the binary needs no system library.
 rusqlite = { version = "0.41", features = ["bundled"] }
@@ -94,6 +92,10 @@ tokio-rustls = { version = "0.26", default-features = false }
 # rustls already uses, named so the key can be made and signed with.
 aws-lc-rs = "1.19"
 tokio-util = "0.7"
+# Supervising cloudflared: signals on Unix, a kill-on-close job on Windows.
+# Both are already in the tree through tokio and friends.
+libc = "0.2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
 toml_edit = "0.25"
 # The scrub gate reads gitleaks-format rule files.
 toml = "1.2"
