@@ -80,20 +80,29 @@ Two things to know:
 
 ## A tunnel from the dashboard
 
-An enrolled instance on a Linux server can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance has joined OmniMem Cloud's WireGuard server and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the instance leaves.
-
-> The control plane can't offer a tunnel yet: this is the instance's half.
+An enrolled instance can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance is running a Cloudflare Tunnel and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the tunnel stops. It works wherever OmniMem runs: a server, the Docker image, or the desktop app on a Mac, Windows or Linux.
 
 It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
 
-- **The instance still only calls out**: to the control plane to ask whether there is a tunnel for it, once a minute (more often for a few minutes while you are switching one on, never more than every 15 seconds), and to the WireGuard server. Nothing is opened on its own address
-- **The WireGuard key is made on your machine** and only its public half is sent, so the control plane holds nothing that could join the tunnel as your instance
-- **An offer has to be signed by the control plane**, with a key your instance was given when it enrolled, and is sealed so only your instance can read it. An offer that fails either check is ignored and logged
-- **What comes down the tunnel still needs your token.** The tunnel is another way to the same `/mcp`, with the same `MCP_AUTH_TOKEN` or OAuth in front of it. Without either, the instance takes no tunnel at all
-- **It never reroutes your machine**: only the tunnel's own network goes down it
+- **The instance still only calls out**: to the control plane to ask whether there is a tunnel for it, once a minute (more often for a few minutes while you are switching one on, never more than every 15 seconds), and from `cloudflared` to Cloudflare. Nothing is opened on its own address
+- **An offer has to be signed by the control plane**, with a key your instance was given when it enrolled, and is sealed to a key made on your machine so only your instance can read it. An offer that fails either check is ignored and logged. The tunnel's token travels inside it and nowhere else
+- **What comes down the tunnel still needs your token.** The tunnel is another way to the same `/mcp`, with the same `MCP_AUTH_TOKEN` or OAuth in front of it. Without either, the instance asks for no tunnel at all
+- **The settings panel treats the tunnel as the internet.** `cloudflared` hands requests over on loopback, but OmniMem gives the tunnel a listener of its own, so nothing that arrives through it counts as this machine: the panel opens through it only over HTTPS, and only with a sign-in
 - **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
 
-A tunnel config of your own (`WIREGUARD_CONFIG_FILE`) always comes first, and the dashboard's is then not asked for. The panel's **Tunnel** page, in the sidebar's **Cloud** section once the instance is enrolled, shows whichever is running, the name it is reached by, and what OmniMem Cloud offers. See [WireGuard tunnel to your own server](remote-access.md#wireguard-tunnel-to-your-own-server) for what the tunnel itself does.
+### cloudflared
+
+The tunnel is run by Cloudflare's `cloudflared`, as a child of OmniMem: started when a tunnel is offered, started again (after a short wait that grows) if it stops, and stopped when the offer goes or OmniMem does. The token reaches it in its environment, never on its command line, so `ps` doesn't show it. Its log lines go into OmniMem's log, the routine ones at debug.
+
+OmniMem looks for `cloudflared` in this order:
+
+1. `CLOUDFLARED_PATH`, if you set it
+2. `cloudflared` on the `PATH`, or in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`
+3. Failing both, it downloads the release it pins (2026.12.0) from Cloudflare's GitHub releases into the data folder, the first time a tunnel is offered, and checks it against the SHA-256 written into OmniMem before keeping it. Nothing is downloaded until then
+
+The Docker image has the pinned `cloudflared` in it already. The `.deb` and `.rpm` don't depend on it, since Debian and Fedora don't carry it: install Cloudflare's own package if you'd rather keep it up to date yourself, or let OmniMem fetch its copy. There is no download for Windows on Arm or 32-bit machines; install `cloudflared` and set `CLOUDFLARED_PATH` there.
+
+The panel's **Tunnel** page, in the sidebar's **Cloud** section once the instance is enrolled, shows whether the tunnel is off, starting, connected or in trouble (and why), the name it is reached by and which `cloudflared` runs it.
 
 ## Backups
 
@@ -133,7 +142,7 @@ Three things:
 - **your reading list** of RSS feeds
 - **your settings**, as they are when the backup is made: the settings file (and, in the desktop app, the keychain) read again, so a change you saved on the Configuration page since OmniMem started is in, with anything OmniMem's environment sets on top (Docker's `-e`, systemd's `Environment=`). Secrets are included: your MCP token, your Anthropic key, the panel's password. That is safe to send only because it is sealed before it leaves
 
-Left out are the settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the addresses it listens on and is reached at (`MCP_HOST`, `MCP_PORT`, `WIREGUARD_PORT`, `ADMIN_TRUSTED_PROXIES`, `MCP_ACME_DOMAIN`), files and folders on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `MCP_ACME_ROOT`, `WIREGUARD_CONFIG_FILE`, `SCRUB_RULES_FILE`, `BACKUP_DIR`, `SKILL_EXPORT_DIR`, `FEEDS_CONFIG_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `DAYDREAM_CORRECTION_LEXICON`, and `EMBEDDING_MODEL` when it names a folder rather than a model on Hugging Face), and where your AI clients keep their files (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`, `VIBE_SESSION_LOGGING__SAVE_DIR`, `HERMES_HOME`, `OPENCODE_DB`, `VSCODE_APPDATA`, `VSCODE_PORTABLE`, `OD_DATA_DIR`). The audit log is not in a backup either.
+Left out are the settings that describe the machine and not the service, since they would be wrong anywhere else: where the database is (`OMNIMEM_DB`), the addresses it listens on and is reached at (`MCP_HOST`, `MCP_PORT`, `ADMIN_TRUSTED_PROXIES`, `MCP_ACME_DOMAIN`), files and folders on its disk (`MCP_TLS_CERT`, `MCP_TLS_KEY`, `MCP_ACME_ROOT`, `CLOUDFLARED_PATH`, `SCRUB_RULES_FILE`, `BACKUP_DIR`, `SKILL_EXPORT_DIR`, `FEEDS_CONFIG_PATH`, `HF_HOME`, `HF_HUB_CACHE`, `DAYDREAM_CORRECTION_LEXICON`, and `EMBEDDING_MODEL` when it names a folder rather than a model on Hugging Face), and where your AI clients keep their files (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `VIBE_HOME`, `VIBE_SESSION_LOGGING__SAVE_DIR`, `HERMES_HOME`, `OPENCODE_DB`, `VSCODE_APPDATA`, `VSCODE_PORTABLE`, `OD_DATA_DIR`). The audit log is not in a backup either.
 
 ### Restoring
 
