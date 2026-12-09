@@ -2240,6 +2240,8 @@ a.review-source:hover { color: var(--accent-text); }
 .config-form { max-width: 52rem; }
 .config-group { margin-bottom: 1rem; scroll-margin-top: 1rem; }
 .config-group-h { margin-bottom: 0.85rem; }
+.cli-panel { margin-bottom: 1rem; }
+.cli-panel .section-note { margin-bottom: 0.6rem; }
 .setting-name { font-size: 12px; color: var(--text-muted); text-transform: none; letter-spacing: 0; margin-left: 0.35rem; }
 .setting-help { display: block; margin: 0.3rem 0 0; }
 .field-narrow, .form-input[data-narrow] { max-width: 16rem; }

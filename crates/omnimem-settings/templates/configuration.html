@@ -10,6 +10,18 @@
   </div>
 </header>
 
+{% if flatpak_command %}
+<section class="panel cli-panel" aria-labelledby="terminal-h">
+  <h2 id="terminal-h" class="section-heading config-group-h">Use omnimem in a terminal</h2>
+  <p class="section-note">The Flatpak can't put an <span class="mono">omnimem</span> command on your PATH by itself. Paste this line into a terminal once and it writes a small script to <span class="mono">~/.local/bin/omnimem</span> that runs the app's own:</p>
+  <p class="mono snippet" id="flatpak-command">{{ flatpak_command }}</p>
+  <div class="fold-actions">
+    <button type="button" class="btn btn-secondary btn-sm" data-copy-target="flatpak-command">Copy</button>
+  </div>
+  <p class="panel-foot">Most distributions already have <span class="mono">~/.local/bin</span> on the PATH; if <span class="mono">omnimem</span> isn't found afterwards, add it. Without the script, <span class="mono">flatpak run com.squarecows.OmniMem &lt;command&gt;</span> does the same.</p>
+</section>
+{% endif %}
+
 {% if not available %}
 <p class="empty-state">
   There's no settings file to edit: this OmniMem is configured with

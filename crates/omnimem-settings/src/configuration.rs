@@ -1013,11 +1013,29 @@ fn validate(setting: &Setting, value: &str) -> Result<(), String> {
     }
 }
 
+/// The line that gives a Flatpak install a plain `omnimem` command: a
+/// wrapper in `~/.local/bin` that runs the app's own binary, since the
+/// sandbox has no way to put one on the machine's PATH itself.
+const FLATPAK_COMMAND_LINE: &str = r#"mkdir -p ~/.local/bin && printf '#!/bin/sh\nexec flatpak run --command=omnimem com.squarecows.OmniMem "$@"\n' > ~/.local/bin/omnimem && chmod +x ~/.local/bin/omnimem"#;
+
+/// The wrapper line, inside the Flatpak only. `FLATPAK_ID` is set by
+/// Flatpak, not a setting, so it is read from the process environment as
+/// `omnimem_app::daydream::refuse_in_flatpak` reads it.
+fn flatpak_command_line() -> Option<&'static str> {
+    std::env::var_os("FLATPAK_ID")
+        .is_some_and(|id| !id.is_empty())
+        .then_some(FLATPAK_COMMAND_LINE)
+}
+
 fn unavailable(state: &PanelState) -> Response {
     page(
         state.templates(),
         "configuration.html",
-        context! { current_page => "configuration", available => false },
+        context! {
+            current_page => "configuration",
+            available => false,
+            flatpak_command => flatpak_command_line(),
+        },
     )
 }
 
@@ -1097,6 +1115,7 @@ pub(crate) async fn form(
             secret_place => store.as_ref().map_or("the system keychain", |s| s.place()),
             message => query.get("message"),
             error => file_error.or_else(|| query.get("error").cloned()),
+            flatpak_command => flatpak_command_line(),
         },
     )
 }
@@ -1203,6 +1222,33 @@ fn save_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Flatpak's terminal line, run by a real `sh` with a scratch home,
+    /// writes the wrapper exactly, quotes and all, and leaves it executable.
+    #[cfg(unix)]
+    #[test]
+    fn the_flatpak_line_writes_a_working_wrapper() {
+        use std::os::unix::fs::PermissionsExt;
+        let home =
+            std::env::temp_dir().join(format!("omnimem-flatpak-line-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(FLATPAK_COMMAND_LINE)
+            .env("HOME", &home)
+            .status()
+            .unwrap();
+        let wrapper = home.join(".local/bin/omnimem");
+        let written = std::fs::read_to_string(&wrapper);
+        let mode = std::fs::metadata(&wrapper).map(|m| m.permissions().mode());
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(status.success());
+        assert_eq!(
+            written.unwrap(),
+            "#!/bin/sh\nexec flatpak run --command=omnimem com.squarecows.OmniMem \"$@\"\n"
+        );
+        assert_ne!(mode.unwrap() & 0o100, 0, "its owner may run it");
+    }
 
     #[test]
     fn the_catalogue_is_consistent() {

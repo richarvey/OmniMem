@@ -97,6 +97,48 @@ async fn without_a_settings_file_there_is_nothing_to_configure() {
     assert!(page.contains("aria-current=\"page\"><span class=\"nav-label\">Configuration"));
 }
 
+/// Inside the Flatpak the page offers the line that puts an `omnimem`
+/// command on the PATH; anywhere else there's a real binary, and no line.
+#[tokio::test]
+async fn the_terminal_line_is_offered_inside_the_flatpak_only() {
+    let dir = scratch();
+    let file = dir.0.join("omnimem.env");
+    std::fs::write(&file, "").unwrap();
+    let panel = Panel::new();
+    panel.set_settings_path(file);
+    let wrapper = "exec flatpak run --command=omnimem com.squarecows.OmniMem";
+
+    // SAFETY: no other test in this binary sets FLATPAK_ID or depends on it.
+    unsafe { std::env::remove_var("FLATPAK_ID") };
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains("Use omnimem in a terminal"), "{page}");
+    assert!(!page.contains(wrapper));
+
+    // SAFETY: as above. An empty FLATPAK_ID is no sandbox.
+    unsafe { std::env::set_var("FLATPAK_ID", "") };
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains("Use omnimem in a terminal"), "{page}");
+
+    // SAFETY: as above.
+    unsafe { std::env::set_var("FLATPAK_ID", "com.squarecows.OmniMem") };
+    let inside = text(&get(&panel, "/configuration").await);
+    let unsettled = text(&get(&Panel::new(), "/configuration").await);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("FLATPAK_ID") };
+    for page in [&inside, &unsettled] {
+        assert!(page.contains("Use omnimem in a terminal"), "{page}");
+        assert!(page.contains(wrapper), "{page}");
+        assert!(
+            page.contains(r#"data-copy-target="flatpak-command""#),
+            "{page}"
+        );
+    }
+    assert!(
+        inside.contains("~/.local/bin/omnimem"),
+        "says where the script goes"
+    );
+}
+
 #[tokio::test]
 async fn settings_go_to_the_file_and_secrets_to_the_keychain() {
     let dir = scratch();

@@ -61,6 +61,22 @@ Everything is in one data folder:
 
 The database (`omnimem.db`), `feeds.yml`, `backups/` and `omnimem.env` (your saved settings) all sit in there.
 
+### The omnimem command, from the Flatpak
+
+The Flatpak carries the same `omnimem` binary as every other install, but a sandbox can't put a command on your PATH. You can reach it through Flatpak itself, with any of [the other commands](#the-other-commands) after the app's name:
+
+```bash
+flatpak run com.squarecows.OmniMem stats
+```
+
+If you'd rather type plain `omnimem`, this line writes a two-line script to `~/.local/bin/omnimem` that does the same:
+
+```bash
+mkdir -p ~/.local/bin && printf '#!/bin/sh\nexec flatpak run --command=omnimem com.squarecows.OmniMem "$@"\n' > ~/.local/bin/omnimem && chmod +x ~/.local/bin/omnimem
+```
+
+Most distributions already have `~/.local/bin` on the PATH; if `omnimem` isn't found afterwards, add it in your shell's profile. When OmniMem is running as the Flatpak, the settings panel's Configuration page shows the same line with a Copy button. The commands still run inside the sandbox, so they use the app's data folder and see only what the app can.
+
 ## Install on a server
 
 ### Debian, Ubuntu, Fedora and friends
