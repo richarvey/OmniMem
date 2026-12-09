@@ -125,14 +125,82 @@ fn enabled_without_a_base_url_is_invalid() {
         ("OAUTH_ADMIN_USER", "admin"),
         ("OAUTH_ADMIN_PASSWORD", "secret"),
     ]);
+    let setup = OAuthSetup::from_env();
+    let OAuthSetup::NoBaseUrl(config) = &setup else {
+        panic!("expected OAuth without an address: {setup:?}");
+    };
+    assert_eq!(config.base_url, "");
+    assert_eq!(config.admin_user, "admin");
     assert_eq!(
-        OAuthSetup::from_env(),
-        OAuthSetup::Invalid(
+        setup.problem().as_deref(),
+        Some(
             "OAUTH_ENABLED is on but OAUTH_BASE_URL is missing: set it to the address clients \
              reach OmniMem at, such as https://mcp.example.com"
-                .into(),
         )
     );
+}
+
+/// What the app does with OmniMem Cloud's tunnel's address when
+/// `OAUTH_BASE_URL` is empty: OAuth comes on there, if it can be served.
+#[test]
+fn an_address_given_to_oauth_without_one_turns_it_on() {
+    let missing = OAuthSetup::NoBaseUrl(OAuthConfig::new("", "admin", "secret"));
+    assert_eq!(
+        missing
+            .clone()
+            .reached_at("https://keen-beaver-t.omnimem.cloud"),
+        OAuthSetup::On(OAuthConfig::new(
+            "https://keen-beaver-t.omnimem.cloud",
+            "admin",
+            "secret"
+        ))
+    );
+    assert_eq!(
+        missing.reached_at("http://keen-beaver-t.omnimem.cloud"),
+        OAuthSetup::Invalid(
+            "OAUTH_BASE_URL=http://keen-beaver-t.omnimem.cloud must use https (plain http only \
+             for localhost)"
+                .into()
+        )
+    );
+    // A setup with an address, or none at all, is left as it is.
+    let on = OAuthSetup::On(OAuthConfig::new(
+        "https://mcp.example.com",
+        "admin",
+        "secret",
+    ));
+    assert_eq!(
+        on.clone().reached_at("https://keen-beaver-t.omnimem.cloud"),
+        on
+    );
+    assert_eq!(
+        OAuthSetup::Off.reached_at("https://keen-beaver-t.omnimem.cloud"),
+        OAuthSetup::Off
+    );
+    assert_eq!(on.problem(), None);
+}
+
+#[test]
+fn one_more_address_is_listed_once_and_after_the_others() {
+    let mut config = OAuthConfig::new("https://mcp.example.com", "admin", "secret");
+    config.also_at("https://keen-beaver-t.omnimem.cloud");
+    assert_eq!(
+        config.base_url,
+        "https://mcp.example.com, https://keen-beaver-t.omnimem.cloud"
+    );
+    for again in [
+        "https://keen-beaver-t.omnimem.cloud",
+        "https://KEEN-beaver-t.omnimem.cloud/",
+    ] {
+        config.also_at(again);
+        assert_eq!(
+            config.base_url, "https://mcp.example.com, https://keen-beaver-t.omnimem.cloud",
+            "{again}"
+        );
+    }
+    let mut any = OAuthConfig::new("*", "admin", "secret");
+    any.also_at("https://keen-beaver-t.omnimem.cloud");
+    assert_eq!(any.base_url, "*, https://keen-beaver-t.omnimem.cloud");
 }
 
 #[test]

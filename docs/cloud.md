@@ -90,6 +90,10 @@ It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This i
 - **The settings panel treats the tunnel as the internet.** `cloudflared` hands requests over on loopback, but OmniMem gives the tunnel a listener of its own, so nothing that arrives through it counts as this machine: the panel opens through it only over HTTPS, and only with a sign-in
 - **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
 
+While a tunnel is on, its address counts as one of yours without being typed anywhere. It is let in as if `MCP_PUBLIC_URL` listed it, and with OAuth on it is one more `OAUTH_BASE_URL` entry, so claude.ai signing in through the tunnel is shown documents naming the tunnel's address and gets a token that works there. The Configuration page shows the address beside both settings while the tunnel is on.
+
+OAuth can even go without `OAUTH_BASE_URL`: switched on with it empty, OAuth takes the address of the tunnel in force when OmniMem starts, and says so in the log. Nothing is written to your settings, so this needs the tunnel at every start, and without one OmniMem refuses to start, as it always has with OAuth half set up. A tunnel is only asked for once a token or OAuth is in place, so the first time round set `MCP_AUTH_TOKEN`, let the tunnel come up, then switch OAuth on and restart. If the tunnel's address changes while OmniMem runs, requests through the tunnel are answered at the new one straight away; the listener on the machine itself keeps naming the old one until a restart.
+
 ### cloudflared
 
 The tunnel is run by Cloudflare's `cloudflared`, as a child of OmniMem: started when a tunnel is offered, started again (after a short wait that grows) if it stops, and stopped when the offer goes or OmniMem does. The token reaches it in its environment, never on its command line, so `ps` doesn't show it. Its log lines go into OmniMem's log, the routine ones at debug.

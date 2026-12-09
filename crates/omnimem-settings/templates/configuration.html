@@ -104,12 +104,15 @@
         {% endfor %}
       </select>
       {% else %}
-      <input type="text" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"{% if s.help %} aria-describedby="help-{{ s.name }}"{% endif %}
+      <input type="text" id="setting-{{ s.name }}" name="{{ s.name }}" class="form-input"{% if s.help %} aria-describedby="help-{{ s.name }}{% if s.also_url %} also-{{ s.name }}{% endif %}"{% endif %}
              {% if s.kind == "integer" or s.kind == "decimal" %}inputmode="decimal"{% endif %} {% if s.kind == "integer" or s.kind == "decimal" %}data-narrow{% endif %}
              value="{{ s.value }}" placeholder="{{ s.default or 'Not set' }}">
       {% endif %}
       {% if s.help %}
       <small class="field-help setting-help" id="help-{{ s.name }}">{{ s.help }}</small>
+      {% endif %}
+      {% if s.also_url %}
+      <small class="field-help setting-help" id="also-{{ s.name }}">Also <span class="mono">{{ s.also_url }}</span>, from OmniMem Cloud's tunnel.</small>
       {% endif %}
     </div>
     {% endfor %}

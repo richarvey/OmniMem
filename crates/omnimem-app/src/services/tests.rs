@@ -477,6 +477,132 @@ async fn a_cloudflared_that_cant_be_had_is_reported_and_stops_nothing() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// OAuth's documents fetched through the tunnel name the tunnel's address,
+/// beside the one `OAUTH_BASE_URL` gives, which the main listener keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_through_the_tunnel_names_the_tunnels_address() {
+    let data = tunnel_dir("oauth");
+    let mut server = tunnel_server(&data);
+    server.config = ServerConfig {
+        oauth: omnimem_mcp::OAuthSetup::On(omnimem_mcp::OAuthConfig::new(
+            "https://mcp.example.com",
+            "admin",
+            "secret",
+        )),
+        ..ServerConfig::default()
+    };
+    let main = server.config.clone();
+    let port = server.listener.local_addr().unwrap().port();
+    let stop = CancellationToken::new();
+    let serving = tokio::spawn({
+        let stop = stop.clone();
+        async move { serve_on_tunnel(&server, &format!("https://{PUBLIC}"), stop).await }
+    });
+    let client = reqwest::Client::new();
+    let document = |path: &'static str, host: &'static str| {
+        let client = client.clone();
+        async move {
+            for _ in 0..200 {
+                if let Ok(answer) = client
+                    .get(format!("http://127.0.0.1:{port}{path}"))
+                    .header("Host", host)
+                    .send()
+                    .await
+                {
+                    return serde_json::from_str::<serde_json::Value>(
+                        &answer.text().await.unwrap(),
+                    )
+                    .unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the tunnel's listener never answered");
+        }
+    };
+    let server_metadata = document("/.well-known/oauth-authorization-server", PUBLIC).await;
+    assert_eq!(server_metadata["issuer"], format!("https://{PUBLIC}/"));
+    assert_eq!(
+        server_metadata["token_endpoint"],
+        format!("https://{PUBLIC}/token")
+    );
+    let resource = document("/.well-known/oauth-protected-resource/mcp", PUBLIC).await;
+    assert_eq!(resource["resource"], format!("https://{PUBLIC}/mcp"));
+    assert_eq!(
+        document("/.well-known/oauth-authorization-server", "mcp.example.com").await["issuer"],
+        "https://mcp.example.com/"
+    );
+    let omnimem_mcp::OAuthSetup::On(oauth) = &main.oauth else {
+        panic!("OAuth went off");
+    };
+    assert_eq!(
+        oauth.base_url, "https://mcp.example.com",
+        "the main listener's is its own"
+    );
+    stop.cancel();
+    serving.await.unwrap().unwrap();
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// OAuth switched on with no `OAUTH_BASE_URL` takes the address of the
+/// tunnel in force as OmniMem starts, and is refused as before without one
+/// or with the tunnel switched off here.
+#[test]
+fn oauth_without_a_base_url_takes_the_tunnels_address_when_one_is_in_force() {
+    let missing = || ServerConfig {
+        oauth: omnimem_mcp::OAuthSetup::NoBaseUrl(omnimem_mcp::OAuthConfig::new(
+            "", "admin", "secret",
+        )),
+        ..ServerConfig::default()
+    };
+    let data = tunnel_dir("oauth-base");
+    {
+        let _env = crate::TestEnv::set(&[("CLOUD_TUNNEL", None)]);
+        let refused = oauth_at_the_tunnel(missing(), &data);
+        assert!(!refused.authenticated());
+        assert!(
+            refused
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("OAUTH_BASE_URL is missing")
+        );
+
+        offer(&data, 1, "a-made-up-token");
+        let started = oauth_at_the_tunnel(missing(), &data);
+        started.validate().unwrap();
+        assert!(started.authenticated());
+        assert_eq!(
+            started.oauth,
+            omnimem_mcp::OAuthSetup::On(omnimem_mcp::OAuthConfig::new(
+                format!("https://{PUBLIC}"),
+                "admin",
+                "secret"
+            ))
+        );
+
+        // An address that was set is never replaced.
+        let set = ServerConfig {
+            oauth: omnimem_mcp::OAuthSetup::On(omnimem_mcp::OAuthConfig::new(
+                "https://mcp.example.com",
+                "admin",
+                "secret",
+            )),
+            ..ServerConfig::default()
+        };
+        assert_eq!(oauth_at_the_tunnel(set.clone(), &data), set);
+
+        // Withdrawn, there is nothing in force to take.
+        std::fs::remove_file(data.join("cloud/cloudflared.token")).unwrap();
+        assert!(oauth_at_the_tunnel(missing(), &data).validate().is_err());
+        offer(&data, 2, "another-made-up-token");
+    }
+    {
+        let _env = crate::TestEnv::set(&[("CLOUD_TUNNEL", Some("false".as_ref()))]);
+        assert!(oauth_at_the_tunnel(missing(), &data).validate().is_err());
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 #[test]
 fn a_public_bind_without_a_token_fails_before_anything_opens() {
     let _env = crate::TestEnv::set(&[

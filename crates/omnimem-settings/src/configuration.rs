@@ -155,7 +155,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Public URL",
                 Kind::Text,
                 "",
-                "Where clients reach the server through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted.",
+                "Where clients reach the server through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted. While OmniMem Cloud's tunnel is on, its address counts as one of them without being listed here.",
             ),
             setting(
                 "MCP_ALLOWED_HOSTS",
@@ -230,7 +230,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "OAuth base URL",
                 Kind::Text,
                 "",
-                "The https address clients reach OmniMem at, such as https://mcp.example.com. Required for OAuth. List several, comma separated, to sign clients in on each (a Tailscale name and a Cloudflare one, say): each is answered with the address it used. * answers any host the allowed hosts let in, with its own address. Listed hosts and origins are trusted.",
+                "The https address clients reach OmniMem at, such as https://mcp.example.com. Required for OAuth, unless OmniMem Cloud's tunnel is on when OmniMem starts: left empty, the tunnel's address is used. While the tunnel is on, its address is answered as one more entry. List several, comma separated, to sign clients in on each (a Tailscale name and a Cloudflare one, say): each is answered with the address it used. * answers any host the allowed hosts let in, with its own address. Listed hosts and origins are trusted.",
             ),
             setting(
                 "OAUTH_ADMIN_USER",
@@ -1072,6 +1072,14 @@ pub(crate) async fn form(
         Err(problem) => (BTreeMap::new(), Some(problem)),
     };
     let mut keychain_error = None;
+    // While OmniMem Cloud's tunnel is on, its address counts for these two
+    // without being written to them, so the page says so beside them.
+    let tunnel_url = crate::tunnel::running(&state).map(|report| report.public_url);
+    let also_url = |name: &str| {
+        matches!(name, "MCP_PUBLIC_URL" | "OAUTH_BASE_URL")
+            .then(|| tunnel_url.clone())
+            .flatten()
+    };
     let groups: Vec<Value> = GROUPS
         .iter()
         .map(|(title, group)| {
@@ -1096,6 +1104,7 @@ pub(crate) async fn form(
                         "value": if s.kind == Kind::Secret { "" } else { values.get(s.name).map_or("", String::as_str) },
                         "stored": stored,
                         "overridden": std::env::var_os(s.name).is_some(),
+                        "also_url": also_url(s.name),
                     })
                 })
                 .collect();

@@ -154,8 +154,8 @@ impl ServerConfig {
     /// The fail-closed rule: a non-loopback bind needs authentication, and
     /// OAuth that is switched on has to be usable.
     pub fn validate(&self) -> Result<(), ServerError> {
-        if let OAuthSetup::Invalid(problem) = &self.oauth {
-            return Err(ServerError::OAuth(problem.clone()));
+        if let Some(problem) = self.oauth.problem() {
+            return Err(ServerError::OAuth(problem));
         }
         if let TlsSetup::Invalid(problem) = &self.tls {
             return Err(ServerError::Tls(problem.clone()));
@@ -428,7 +428,7 @@ pub fn router_with(
         OAuthSetup::On(settings) => Some(Arc::new(
             OAuth::new(settings.clone(), engine.store().clone()).map_err(ServerError::OAuth)?,
         )),
-        OAuthSetup::Off | OAuthSetup::Invalid(_) => None,
+        OAuthSetup::Off | OAuthSetup::Invalid(_) | OAuthSetup::NoBaseUrl(_) => None,
     };
     let server = OmniMemServer::new(engine);
     let hosts = config.allowed_hosts();
@@ -507,6 +507,17 @@ impl ServerConfig {
     /// beyond this machine is refused without one.
     pub fn authenticated(&self) -> bool {
         self.auth_token.is_some() || matches!(self.oauth, OAuthSetup::On(_))
+    }
+
+    /// `url` as one more address clients reach the server at, as if
+    /// `MCP_PUBLIC_URL` and, with OAuth on, `OAUTH_BASE_URL` listed it too:
+    /// its host and origin are let in, and OAuth's documents for a request
+    /// to it name it. What OmniMem Cloud's tunnel's listener serves.
+    pub fn also_reached_at(&mut self, url: &str) {
+        self.public_urls.push(url.to_owned());
+        if let OAuthSetup::On(oauth) = &mut self.oauth {
+            oauth.also_at(url);
+        }
     }
 }
 
@@ -771,6 +782,47 @@ mod tests {
             open.validate(),
             Err(ServerError::Unauthenticated(_))
         ));
+    }
+
+    #[test]
+    fn oauth_without_an_address_refuses_to_start_and_counts_for_nothing() {
+        let config = ServerConfig {
+            oauth: OAuthSetup::NoBaseUrl(OAuthConfig::new("", "admin", "pw")),
+            ..ServerConfig::default()
+        };
+        assert!(!config.authenticated());
+        let error = config.validate().unwrap_err().to_string();
+        assert!(error.contains("OAUTH_BASE_URL is missing"), "{error}");
+    }
+
+    #[test]
+    fn another_address_is_trusted_and_oauth_answers_at_it() {
+        let mut config = ServerConfig {
+            oauth: OAuthSetup::On(OAuthConfig::new("https://oauth.example.com", "admin", "pw")),
+            ..ServerConfig::default()
+        };
+        config.also_reached_at("https://keen-beaver-t.omnimem.cloud");
+        assert!(
+            config
+                .allowed_hosts()
+                .contains(&"keen-beaver-t.omnimem.cloud".to_owned())
+        );
+        let OAuthSetup::On(oauth) = &config.oauth else {
+            panic!("OAuth went off");
+        };
+        assert_eq!(
+            oauth.base_url,
+            "https://oauth.example.com, https://keen-beaver-t.omnimem.cloud"
+        );
+        // Without OAuth it is a public URL alone.
+        let mut plain = ServerConfig::default();
+        plain.also_reached_at("https://keen-beaver-t.omnimem.cloud");
+        assert_eq!(plain.oauth, OAuthSetup::Off);
+        assert!(
+            plain
+                .allowed_origins()
+                .contains(&"https://keen-beaver-t.omnimem.cloud".to_owned())
+        );
     }
 
     #[test]

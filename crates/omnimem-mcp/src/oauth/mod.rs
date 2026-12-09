@@ -125,7 +125,35 @@ impl OAuthConfig {
             login_window_seconds: 900,
         }
     }
+
+    /// `url` as one more address clients reach the server at, after those
+    /// `OAUTH_BASE_URL` lists, unless it lists that address already. A
+    /// request to its host is answered with documents naming it, and the
+    /// first listed address still answers a host that matches none.
+    pub fn also_at(&mut self, url: &str) {
+        let url = url.trim();
+        let wanted = authority(url);
+        if url.is_empty() || wanted.is_empty() {
+            return;
+        }
+        let listed = self
+            .base_url
+            .split(',')
+            .map(str::trim)
+            .any(|entry| entry != "*" && authority(entry) == wanted);
+        if !listed {
+            self.base_url = if self.base_url.trim().is_empty() {
+                url.to_owned()
+            } else {
+                format!("{}, {url}", self.base_url.trim())
+            };
+        }
+    }
 }
+
+/// Why OAuth switched on without `OAUTH_BASE_URL` can't start.
+const NO_BASE_URL: &str = "OAUTH_ENABLED is on but OAUTH_BASE_URL is missing: set it to the \
+     address clients reach OmniMem at, such as https://mcp.example.com";
 
 /// Whether OAuth is on, as the environment configures it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -137,9 +165,39 @@ pub enum OAuthSetup {
     /// and carried on without OAuth, which left claude.ai unable to connect
     /// with nothing obvious to say why; this build refuses to start instead.
     Invalid(String),
+    /// `OAUTH_ENABLED` with everything but `OAUTH_BASE_URL` (its `base_url`
+    /// is empty). Refused at start like [`OAuthSetup::Invalid`], unless the
+    /// app gives it an address with [`OAuthSetup::reached_at`]: OmniMem
+    /// Cloud's tunnel's, when one is in force as OmniMem starts.
+    NoBaseUrl(OAuthConfig),
 }
 
 impl OAuthSetup {
+    /// Why this setup can't start, if it can't.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            Self::Off | Self::On(_) => None,
+            Self::Invalid(problem) => Some(problem.clone()),
+            Self::NoBaseUrl(_) => Some(NO_BASE_URL.to_owned()),
+        }
+    }
+
+    /// OAuth with no `OAUTH_BASE_URL` given `url` as its address: on, or
+    /// [`OAuthSetup::Invalid`] if OAuth couldn't be served there. Any other
+    /// setup is returned as it is.
+    #[must_use]
+    pub fn reached_at(self, url: &str) -> Self {
+        let Self::NoBaseUrl(mut config) = self else {
+            return self;
+        };
+        let url = url.trim();
+        if let Err(problem) = UrlSet::parse(url) {
+            return Self::Invalid(format!("OAUTH_BASE_URL={url} {problem}"));
+        }
+        url.clone_into(&mut config.base_url);
+        Self::On(config)
+    }
+
     pub fn from_env() -> Self {
         if !omnimem_core::flag::OAUTH_ENABLED.get() {
             return Self::Off;
@@ -152,28 +210,31 @@ impl OAuthSetup {
                     .into(),
             );
         };
-        let Some(base_url) = var("OAUTH_BASE_URL") else {
-            return Self::Invalid(
-                "OAUTH_ENABLED is on but OAUTH_BASE_URL is missing: set it to the address clients \
-                 reach OmniMem at, such as https://mcp.example.com"
-                    .into(),
-            );
-        };
-        if let Err(problem) = UrlSet::parse(&base_url) {
+        // Missing is told apart from unusable: the app may have an address
+        // to give it (`reached_at`), and refuses to start if it hasn't.
+        let base_url = var("OAUTH_BASE_URL");
+        if let Some(base_url) = &base_url
+            && let Err(problem) = UrlSet::parse(base_url)
+        {
             return Self::Invalid(format!("OAUTH_BASE_URL={base_url} {problem}"));
         }
         let setting = |name: &str, default: i64, min: i64, max: i64| {
             omnimem_core::env::whole_number(name, default, min, max)
         };
-        Self::On(OAuthConfig {
-            base_url,
+        let config = OAuthConfig {
+            base_url: base_url.as_deref().unwrap_or_default().to_owned(),
             admin_user,
             admin_password,
             refresh_max_seconds: setting("OAUTH_REFRESH_MAX_DAYS", 30, 1, 90) as u64 * 86_400,
             refresh_grace_seconds: setting("OAUTH_REFRESH_GRACE_SECONDS", 120, 0, 3600) as u64,
             login_max_attempts: omnimem_core::env::login_max_attempts(),
             login_window_seconds: omnimem_core::env::login_window_seconds(),
-        })
+        };
+        if base_url.is_some() {
+            Self::On(config)
+        } else {
+            Self::NoBaseUrl(config)
+        }
     }
 }
 

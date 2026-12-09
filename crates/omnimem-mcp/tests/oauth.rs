@@ -988,6 +988,105 @@ async fn each_listed_base_url_answers_on_its_own_address() {
     );
 }
 
+/// OmniMem Cloud's tunnel's listener: the tunnel's address is one more
+/// base URL, so a client that came through it is shown documents and a
+/// challenge naming it, and a token issued for it opens `/mcp` there and
+/// only there. The address that was set answers as before.
+#[tokio::test]
+async fn the_tunnels_address_is_answered_as_one_more_base_url() {
+    const TUNNEL: &str = "keen-beaver-t.omnimem.cloud";
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let engine = Arc::new(Engine::new(
+        store.clone(),
+        Arc::new(Flat),
+        EngineConfig::default(),
+    ));
+    let mut config = ServerConfig {
+        oauth: OAuthSetup::On(OAuthConfig::new(
+            "https://mcp.example.com",
+            "admin",
+            "secret123",
+        )),
+        ..ServerConfig::default()
+    };
+    config.also_reached_at(&format!("https://{TUNNEL}"));
+    let app = router(engine, &config, CancellationToken::new()).unwrap();
+    let at = |host: &str, request: axum::http::request::Builder| {
+        request
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for host in [TUNNEL, HOST] {
+        let server = send(
+            &app,
+            at(
+                host,
+                Request::get("/.well-known/oauth-authorization-server"),
+            ),
+        )
+        .await;
+        assert_eq!(server.status, StatusCode::OK, "{host}");
+        assert_eq!(server.json()["issuer"], format!("https://{host}/"));
+        let resource = send(
+            &app,
+            at(
+                host,
+                Request::get("/.well-known/oauth-protected-resource/mcp"),
+            ),
+        )
+        .await
+        .json();
+        assert_eq!(resource["resource"], format!("https://{host}/mcp"));
+        let challenge = send(&app, at(host, Request::post("/mcp"))).await;
+        assert_eq!(
+            challenge.header("www-authenticate"),
+            Some(
+                format!(
+                    r#"Bearer resource_metadata="https://{host}/.well-known/oauth-protected-resource/mcp""#
+                )
+                .as_str()
+            )
+        );
+    }
+
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        + 3600.0;
+    store
+        .with_oauth(|o| {
+            o.save_token(
+                omnimem_store::TokenKind::Access,
+                "through-the-tunnel",
+                &serde_json::json!({
+                    "client_id": "client-abc",
+                    "resource": format!("https://{TUNNEL}/mcp"),
+                }),
+                expires,
+            )
+        })
+        .unwrap();
+    let initialise = |host: &str| {
+        Request::post("/mcp")
+            .header(header::HOST, host)
+            .header(header::AUTHORIZATION, "Bearer through-the-tunnel")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(Body::from(
+                r#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}"#,
+            ))
+            .unwrap()
+    };
+    assert_eq!(send(&app, initialise(TUNNEL)).await.status, StatusCode::OK);
+    assert_eq!(
+        send(&app, initialise(HOST)).await.status,
+        StatusCode::UNAUTHORIZED,
+        "a token is for the address it was issued at"
+    );
+}
+
 /// Register, authorise, sign in and exchange the code: the client and its
 /// tokens.
 async fn signed_in(app: &Router, registration: &str) -> (Value, Value) {
