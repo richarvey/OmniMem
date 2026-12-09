@@ -501,8 +501,9 @@ impl ServerConfig {
 }
 
 /// A second way in to the same server, over plain HTTP whatever the main
-/// listener answers: the WireGuard tunnel's address, where the tunnel does
-/// the encrypting and a proxy at its far end the HTTPS. It has a router of
+/// listener answers: the loopback listener OmniMem Cloud's tunnel hands
+/// requests to, where `cloudflared` does the encrypting and Cloudflare's
+/// edge the HTTPS. It has a router of
 /// its own, so an MCP session belongs to the listener it was opened on.
 /// Refused without a token or OAuth, like any listener beyond this machine.
 pub async fn serve_also(

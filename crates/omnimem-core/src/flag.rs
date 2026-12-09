@@ -184,8 +184,7 @@ mod tests {
 
     #[test]
     fn words_read_a_value_as_given_apart_from_case() {
-        // The panel's Tunnel page reads OAUTH_ENABLED from the environment
-        // untrimmed, as it always has.
+        // Untrimmed: a caller that wants trimming trims first.
         assert!(Words::OnForTrueOneYes.reads_on("TRUE"));
         assert!(!Words::OnForTrueOneYes.reads_on(" true"));
         assert!(Words::OffForFalseZeroNo.reads_on(""));

@@ -172,117 +172,6 @@ fn data_dir_is_the_database_folder() {
     assert_eq!(data_dir(Path::new("omnimem.db")), PathBuf::from("."));
 }
 
-#[test]
-fn a_tunnel_nothing_authenticates_is_refused_before_anything_opens() {
-    let _env = crate::TestEnv::set(&[
-        (
-            "WIREGUARD_CONFIG_FILE",
-            Some("/no/such/omnimem.conf".as_ref()),
-        ),
-        ("MCP_HOST", None),
-        ("MCP_AUTH_TOKEN", None),
-        ("OAUTH_ENABLED", None),
-        ("MCP_TLS_CERT", None),
-        ("MCP_TLS_KEY", None),
-        ("MCP_ACME_DOMAIN", None),
-    ]);
-    let result = run_services(
-        Path::new("/nonexistent/omnimem.db"),
-        CancellationToken::new(),
-        false,
-        None,
-        None,
-        &|_| {},
-    );
-    let problem = format!("{:#}", result.unwrap_err());
-    assert!(
-        problem.contains("WIREGUARD_CONFIG_FILE is set but no authentication"),
-        "{problem}"
-    );
-}
-
-#[test]
-fn the_tunnel_gets_a_port_it_can_have_beside_the_main_listener() {
-    let at = |text: &str| text.parse::<SocketAddr>().unwrap();
-    // On one address, the tunnel's address can share the port.
-    assert_eq!(tunnel_port(at("127.0.0.1:8765"), None), Ok(8765));
-    assert_eq!(tunnel_port(at("127.0.0.1:9000"), Some("  ")), Ok(9000));
-    // On every address the main listener holds its port there too: an
-    // instance serving HTTPS on 443 answers the tunnel on 8765.
-    assert_eq!(tunnel_port(at("0.0.0.0:443"), None), Ok(8765));
-    assert_eq!(tunnel_port(at("[::]:443"), None), Ok(8765));
-    // Every address on 8765 leaves nothing to choose: say what to set.
-    let both = tunnel_port(at("0.0.0.0:8765"), None).unwrap_err();
-    assert!(both.contains("set WIREGUARD_PORT"), "{both}");
-    // Chosen, it is used, unless it is the very port already held.
-    assert_eq!(tunnel_port(at("0.0.0.0:8765"), Some("8766")), Ok(8766));
-    assert_eq!(tunnel_port(at("127.0.0.1:8765"), Some("9100")), Ok(9100));
-    let same = tunnel_port(at("0.0.0.0:443"), Some("443")).unwrap_err();
-    assert!(same.contains("already listens"), "{same}");
-    for bad in ["0", "http", "70000"] {
-        let not = tunnel_port(at("0.0.0.0:443"), Some(bad)).unwrap_err();
-        assert!(not.contains("isn't a port number"), "{bad}: {not}");
-    }
-}
-
-#[test]
-fn a_tunnel_of_ones_own_that_cant_have_a_port_stops_the_start() {
-    let _env = crate::TestEnv::set(&[
-        (
-            "WIREGUARD_CONFIG_FILE",
-            Some("/no/such/omnimem.conf".as_ref()),
-        ),
-        ("MCP_HOST", Some("0.0.0.0".as_ref())),
-        ("MCP_PORT", Some("8765".as_ref())),
-        ("WIREGUARD_PORT", None),
-        ("MCP_AUTH_TOKEN", Some("a-token-for-the-test-only".as_ref())),
-        ("OAUTH_ENABLED", None),
-        ("MCP_TLS_CERT", None),
-        ("MCP_TLS_KEY", None),
-        ("MCP_ACME_DOMAIN", None),
-    ]);
-    // Refused once, before anything opens, rather than retried for ever.
-    let result = run_services(
-        Path::new("/nonexistent/omnimem.db"),
-        CancellationToken::new(),
-        false,
-        None,
-        None,
-        &|_| {},
-    );
-    let problem = format!("{:#}", result.unwrap_err());
-    assert!(
-        problem.contains("refusing to start: OmniMem listens on every address"),
-        "{problem}"
-    );
-}
-
-/// `ip` and `wg` as a machine with WireGuard answers them, or one where
-/// the interface can't be made.
-struct Commands {
-    seen: std::sync::Mutex<Vec<String>>,
-    works: bool,
-}
-
-impl omnimem_wireguard::Runner for Commands {
-    fn run(
-        &self,
-        program: &str,
-        args: &[&str],
-        _input: Option<&str>,
-    ) -> Result<omnimem_wireguard::CmdOutput, String> {
-        self.seen
-            .lock()
-            .unwrap()
-            .push(format!("{program} {}", args.join(" ")));
-        Ok(omnimem_wireguard::CmdOutput {
-            ok: self.works,
-            stdout: "private\tpublic\t51820\toff\npeer\t(none)\t192.0.2.1:51820\t10.66.66.0/24\t0\t0\t0\t25\n".into(),
-            stderr: "Operation not permitted".into(),
-        })
-    }
-}
-
 struct NoModel;
 
 impl omnimem_core::TextEmbedder for NoModel {
@@ -297,51 +186,87 @@ impl omnimem_core::TextEmbedder for NoModel {
     }
 }
 
-/// A config whose tunnel address is this machine's own, so the listener
-/// the tunnel gets can be bound and asked without a tunnel.
-fn tunnel_conf(name: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+const PUBLIC: &str = "brave-otter.tunnel.omnimem.cloud";
+
+fn tunnel_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("omnimem-tunnel-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let conf = dir.join("omnimem.conf");
-    // Base64 of made-up bytes, never real keys.
-    std::fs::write(
-        &conf,
-        "[Interface]\nPrivateKey = MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\nAddress = 127.0.0.1/32\n\
-             [Peer]\nPublicKey = ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=\n\
-             Endpoint = 192.0.2.1:51820\nAllowedIPs = 10.66.66.0/24\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&conf, std::fs::Permissions::from_mode(0o600)).unwrap();
-    conf
+    std::fs::create_dir_all(dir.join("cloud")).unwrap();
+    dir
 }
 
-fn tunnel_server() -> TunnelServer {
+/// Put an offer in force as the asking thread would, without asking.
+fn offer(data: &Path, serial: u64, token: &str) {
+    use sha2::Digest;
+    let digest: String = sha2::Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        data.join("cloud/cloudflared.json"),
+        serde_json::json!({
+            "serial": serial,
+            "tunnel_id": "6ff42ae2-765d-4adf-8112-31c55c1551ef",
+            "public_url": format!("https://{PUBLIC}"),
+            "token_sha256": digest,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(data.join("cloud/cloudflared.token"), token).unwrap();
+}
+
+/// A stand-in `cloudflared` that says it connected and stays up, writing
+/// its pid and arguments where the test can see them.
+#[cfg(unix)]
+fn fake_cloudflared(data: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = data.join("fake-cloudflared");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\n\
+             echo \"$$\" >\"{pid}\"\nprintf '%s' \"$*\" >\"{args}\"\n\
+             echo '{{\"level\":\"info\",\"message\":\"Registered tunnel connection\"}}' >&2\n\
+             exec sleep 60\n",
+            pid = data.join("fake.pid").display(),
+            args = data.join("fake.args").display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn tunnel_server(data: &Path) -> TunnelServer {
     let store = Arc::new(Store::open_in_memory().unwrap());
+    let engine = Arc::new(Engine::new(
+        store.clone(),
+        Arc::new(NoModel),
+        EngineConfig::default(),
+    ));
+    let panel = Panel::new();
+    panel.set_engine(engine.clone());
     TunnelServer {
-        engine: Arc::new(Engine::new(
-            store,
-            Arc::new(NoModel),
-            EngineConfig::default(),
-        )),
+        engine,
         config: ServerConfig {
             auth_token: Some("made-up-for-the-test".into()),
             ..ServerConfig::default()
         },
-        admin: None,
-        port: 0,
-        offered: None,
+        admin: Some(panel.admin_router(store, AccessConfig::default())),
+        listener: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+        data_dir: data.to_path_buf(),
     }
 }
 
 async fn reported(
     report: &omnimem_settings::TunnelStatusCell,
-    wanted: impl Fn(&omnimem_wireguard::Report) -> bool,
-) -> omnimem_wireguard::Report {
+    wanted: impl Fn(&Option<TunnelReport>) -> bool,
+) -> Option<TunnelReport> {
     for _ in 0..500 {
-        if let Some(r) = report.lock().unwrap().clone().filter(|r| wanted(r)) {
-            return r;
+        let now = report.lock().unwrap().clone();
+        if wanted(&now) {
+            return now;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -349,141 +274,207 @@ async fn reported(
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn omnimem_answers_on_the_tunnels_address_and_takes_the_interface_away_after() {
-    let conf = tunnel_conf("up");
-    let runner = Arc::new(Commands {
-        seen: Default::default(),
-        works: true,
-    });
-    let report = omnimem_settings::TunnelStatusCell::default();
-    let shutdown = CancellationToken::new();
-    let kept = tokio::spawn(keep_tunnel(
-        tunnel_server(),
-        conf.clone(),
-        runner.clone(),
-        report.clone(),
-        shutdown.clone(),
-    ));
-    let up = reported(&report, |r| r.listening.is_some()).await;
-    assert_eq!((up.interface.as_str(), &up.error), ("omnimem", &None));
-    assert_eq!(up.status.unwrap().peers[0].endpoint, "192.0.2.1:51820");
-
-    let base = format!("http://{}", up.listening.unwrap());
-    let client = reqwest::Client::new();
-    let health = client.get(format!("{base}/healthz")).send().await.unwrap();
-    assert_eq!(health.status(), 200);
-    // The same guards as the main listener: no token, no MCP.
-    let mcp = client.post(format!("{base}/mcp")).send().await.unwrap();
-    assert_eq!(mcp.status(), 401);
-
-    shutdown.cancel();
-    kept.await.unwrap();
-    let seen = runner.seen.lock().unwrap().clone();
-    assert_eq!(seen[0], "ip link add dev omnimem type wireguard");
-    assert_eq!(seen.last().unwrap(), "ip link del dev omnimem", "{seen:?}");
-    let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_offered_tunnel_comes_up_when_its_config_appears_and_goes_with_it() {
-    let made = tunnel_conf("offered");
-    let data = made.parent().unwrap().to_path_buf();
-    let conf = crate::cloud_tunnel::conf_path(&data);
-    std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
-    let runner = Arc::new(Commands {
-        seen: Default::default(),
-        works: true,
-    });
+async fn an_offered_tunnel_runs_cloudflared_answers_by_its_name_and_goes_with_it() {
+    let data = tunnel_dir("offered");
+    let program = fake_cloudflared(&data);
+    let server = tunnel_server(&data);
+    let port = server.listener.local_addr().unwrap().port();
     let report = omnimem_settings::TunnelStatusCell::default();
     let shutdown = CancellationToken::new();
-    let kept = tokio::spawn(keep_tunnel(
-        TunnelServer {
-            offered: Some(data.clone()),
-            ..tunnel_server()
-        },
-        conf.clone(),
-        runner.clone(),
+    let finds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let find: Finder = {
+        let finds = finds.clone();
+        Arc::new(move |_: &Path| {
+            finds.fetch_add(1, Ordering::Relaxed);
+            Ok(crate::cloudflared::Found {
+                program: program.clone(),
+                source: crate::cloudflared::Source::Path,
+            })
+        })
+    };
+    let kept = tokio::spawn(keep_cloud_tunnel(
+        server,
+        find,
         report.clone(),
         shutdown.clone(),
     ));
-    // Nothing offered: nothing run, and nothing said to be wrong.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(runner.seen.lock().unwrap().is_empty());
+
+    // Nothing offered: nothing run, nothing found, nothing said.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(finds.load(Ordering::Relaxed), 0);
     assert!(report.lock().unwrap().is_none());
 
-    // Offered, with a public name: the tunnel answers by that name.
-    std::fs::write(
-        data.join("cloud/tunnel.json"),
-        r#"{"serial":1,"public_url":"https://brave-otter.tunnel.omnimem.cloud"}"#,
-    )
+    offer(&data, 1, "a-made-up-token");
+    let up = reported(&report, |r| {
+        r.as_ref()
+            .is_some_and(|r| r.state == TunnelState::Connected)
+    })
+    .await
     .unwrap();
-    std::fs::rename(&made, &conf).unwrap();
-    let up = reported(&report, |r| r.listening.is_some()).await;
+    assert_eq!(up.public_url, format!("https://{PUBLIC}"));
+    assert!(up.cloudflared.unwrap().contains("fake-cloudflared"));
+    let args = std::fs::read_to_string(data.join("fake.args")).unwrap();
+    assert!(
+        args.ends_with(&format!("run --url http://127.0.0.1:{port}")),
+        "{args}"
+    );
+    assert!(!args.contains("a-made-up-token"), "{args}");
+
+    let client = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}");
     let ask = |host: &'static str| {
-        reqwest::Client::new()
-            .post(format!("http://{}/mcp", up.listening.as_ref().unwrap()))
+        client
+            .post(format!("{base}/mcp"))
             .header("Host", host)
             .send()
     };
     // Past the Host guard to the token check; any other name isn't.
-    assert_eq!(
-        ask("brave-otter.tunnel.omnimem.cloud")
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
+    assert_eq!(ask(PUBLIC).await.unwrap().status(), 401);
     assert_eq!(ask("somebody-else.example").await.unwrap().status(), 421);
+    // The panel through the tunnel: never this machine, though the peer is
+    // loopback. HTTPS at Cloudflare's edge opens it; nothing said doesn't.
+    let panel = |proto: Option<&'static str>| {
+        let mut request = client
+            .get(format!("{base}/admin/login"))
+            .header("Host", PUBLIC)
+            .header("cf-connecting-ip", "203.0.113.9");
+        if let Some(proto) = proto {
+            request = request.header("x-forwarded-proto", proto);
+        }
+        request.send()
+    };
+    assert_eq!(panel(None).await.unwrap().status(), 403);
+    assert_eq!(panel(Some("http")).await.unwrap().status(), 403);
+    assert_eq!(panel(Some("https")).await.unwrap().status(), 200);
 
-    // Withdrawn: the interface goes, and that is not a fault either.
-    std::fs::remove_file(&conf).unwrap();
-    for _ in 0..3000 {
-        if report.lock().unwrap().is_none() {
+    // A newer offer restarts cloudflared; withdrawn, it goes, and so does
+    // the listener's answering, which is not a fault either.
+    let first: u32 = std::fs::read_to_string(data.join("fake.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    offer(&data, 2, "another-made-up-token");
+    for _ in 0..500 {
+        if !alive(first) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(report.lock().unwrap().is_none(), "the tunnel was left up");
-    assert_eq!(
-        runner.seen.lock().unwrap().last().unwrap(),
-        "ip link del dev omnimem"
+    assert!(!alive(first), "the old cloudflared was left running");
+    reported(&report, |r| {
+        r.as_ref()
+            .is_some_and(|r| r.state == TunnelState::Connected)
+    })
+    .await;
+    let second: u32 = std::fs::read_to_string(data.join("fake.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_ne!(first, second);
+
+    std::fs::remove_file(data.join("cloud/cloudflared.token")).unwrap();
+    reported(&report, Option::is_none).await;
+    for _ in 0..500 {
+        if !alive(second) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!alive(second), "cloudflared was left running");
+    assert!(
+        client
+            .get(format!("{base}/healthz"))
+            .timeout(Duration::from_millis(300))
+            .send()
+            .await
+            .is_err()
     );
+
     shutdown.cancel();
-    kept.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), kept)
+        .await
+        .unwrap()
+        .unwrap();
     let _ = std::fs::remove_dir_all(&data);
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tunnel_that_wont_come_up_is_reported_and_stops_nothing() {
-    let conf = tunnel_conf("down");
-    let runner = Arc::new(Commands {
-        seen: Default::default(),
-        works: false,
-    });
+async fn shutting_down_stops_cloudflared() {
+    let data = tunnel_dir("shutdown");
+    let program = fake_cloudflared(&data);
     let report = omnimem_settings::TunnelStatusCell::default();
     let shutdown = CancellationToken::new();
-    let kept = tokio::spawn(keep_tunnel(
-        tunnel_server(),
-        conf.clone(),
-        runner,
+    offer(&data, 1, "a-made-up-token");
+    let find: Finder = Arc::new(move |_: &Path| {
+        Ok(crate::cloudflared::Found {
+            program: program.clone(),
+            source: crate::cloudflared::Source::Setting,
+        })
+    });
+    let kept = tokio::spawn(keep_cloud_tunnel(
+        tunnel_server(&data),
+        find,
         report.clone(),
         shutdown.clone(),
     ));
-    let down = reported(&report, |r| r.error.is_some()).await;
-    assert_eq!(down.listening, None);
-    let problem = down.error.unwrap();
-    assert!(problem.contains("ip link add dev omnimem"), "{problem}");
-    assert!(problem.contains("Operation not permitted"), "{problem}");
-    // Waiting to try again, and ending at once when told to.
+    reported(&report, |r| {
+        r.as_ref()
+            .is_some_and(|r| r.state == TunnelState::Connected)
+    })
+    .await;
+    let pid: u32 = std::fs::read_to_string(data.join("fake.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(10), kept)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!alive(pid), "cloudflared outlived OmniMem's services");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cloudflared_that_cant_be_had_is_reported_and_stops_nothing() {
+    let data = tunnel_dir("missing");
+    offer(&data, 1, "a-made-up-token");
+    let report = omnimem_settings::TunnelStatusCell::default();
+    let shutdown = CancellationToken::new();
+    let find: Finder =
+        Arc::new(|_: &Path| Err(anyhow!("cloudflared has no release for plan9 on mips")));
+    let kept = tokio::spawn(keep_cloud_tunnel(
+        tunnel_server(&data),
+        find,
+        report.clone(),
+        shutdown.clone(),
+    ));
+    let down = reported(&report, |r| {
+        r.as_ref().is_some_and(|r| r.state == TunnelState::Error)
+    })
+    .await
+    .unwrap();
+    assert!(down.reason.unwrap().contains("plan9"));
+    // Withdrawn while it waits to look again: it notices, and says nothing.
+    std::fs::remove_file(data.join("cloud/cloudflared.token")).unwrap();
+    reported(&report, Option::is_none).await;
     shutdown.cancel();
     tokio::time::timeout(Duration::from_secs(5), kept)
         .await
         .unwrap()
         .unwrap();
-    let _ = std::fs::remove_dir_all(conf.parent().unwrap());
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 #[test]

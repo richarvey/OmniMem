@@ -916,8 +916,8 @@ fn cloud(db: &Path, action: CloudAction, settings: &SettingsFile) -> Result<()> 
                 if let Some(name) = &enrolled.name {
                     println!("Its name is {name}.");
                 }
-                match omnimem_app::cloud_tunnel::applied(&data) {
-                    Some(tunnel) if omnimem_app::cloud_tunnel::conf_path(&data).is_file() => {
+                match omnimem_app::cloud_tunnel::in_force(&data) {
+                    Some((tunnel, _)) => {
                         println!(
                             "It has given this instance a tunnel: {}/mcp",
                             tunnel.public_url

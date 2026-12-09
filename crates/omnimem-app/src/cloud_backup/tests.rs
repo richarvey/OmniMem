@@ -143,7 +143,7 @@ fn a_backup_carries_its_settings_but_never_the_machines_own() {
     let opened = contents(&key, &seal(&key, &pack(&sly, store).unwrap()).unwrap()).unwrap();
     assert_eq!(opened.settings, settings);
     assert!(travels("MCP_AUTH_TOKEN") && travels("OAUTH_ADMIN_PASSWORD"));
-    assert!(!travels("OMNIMEM_DB") && !travels("WIREGUARD_CONFIG_FILE"));
+    assert!(!travels("OMNIMEM_DB") && !travels("CLOUDFLARED_PATH"));
 
     // Sealed bytes that aren't this shape inside are refused, not guessed at.
     assert!(contents(&key, &seal(&key, store).unwrap()).is_err());
@@ -264,7 +264,7 @@ fn the_machines_own_paths_and_names_stay_on_the_machine() {
         "MCP_ACME_DOMAIN",
         "MCP_ACME_ROOT",
         "ADMIN_TRUSTED_PROXIES",
-        "WIREGUARD_PORT",
+        "CLOUDFLARED_PATH",
         "DAYDREAM_CORRECTION_LEXICON",
         "SKILL_EXPORT_DIR",
         "CLAUDE_CONFIG_DIR",

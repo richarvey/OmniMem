@@ -69,7 +69,7 @@ pub struct AccessConfig {
     /// `OAUTH_LOGIN_WINDOW_SECONDS`
     pub window_seconds: u64,
     /// `ADMIN_ALLOW_HTTP`: serve the panel over plain HTTP to other machines,
-    /// for a private network that encrypts on its own (WireGuard, Tailscale)
+    /// for a private network that encrypts on its own (Tailscale, say)
     /// or a container whose port is only published to localhost.
     pub allow_http: bool,
     /// `ADMIN_TRUSTED_PROXIES`: socket peers allowed to report browser HTTPS.
@@ -369,12 +369,15 @@ fn forwarded_proto_https(value: &str) -> bool {
     https
 }
 
+/// Whether a request says it was forwarded. Cloudflare's own header counts
+/// too, for a `cloudflared` of somebody's own pointed at OmniMem.
 fn proxied(headers: &HeaderMap) -> bool {
     [
         "x-forwarded-for",
         "x-forwarded-proto",
         "forwarded",
         "x-real-ip",
+        "cf-connecting-ip",
     ]
     .iter()
     .any(|name| headers.contains_key(*name))
@@ -483,9 +486,21 @@ async fn handle(State(access): State<Access>, request: Request) -> Response {
     harden(response, is_static)
 }
 
+/// How a request reached the panel: whether the browser's connection was
+/// HTTPS, and whether it is from this machine. A request through OmniMem
+/// Cloud's tunnel is never local, though `cloudflared` hands it over on
+/// loopback; its HTTPS is what Cloudflare's edge says it was, whatever
+/// `ADMIN_TRUSTED_PROXIES` lists, since the listener is the tunnel's alone.
+fn arrival(config: &AccessConfig, request: &Request) -> (bool, bool) {
+    if request.extensions().get::<crate::ThroughTunnel>().is_some() {
+        return (config.tls || forwarded_https(request.headers()), false);
+    }
+    let local = !proxied(request.headers()) && peer(request).is_some_and(|ip| ip.is_loopback());
+    (config.https(request), local)
+}
+
 async fn route(access: &Access, request: Request, inner: &str) -> Response {
-    let secure = access.config.https(&request);
-    let local = !proxied(request.headers()) && peer(&request).is_some_and(|ip| ip.is_loopback());
+    let (secure, local) = arrival(&access.config, &request);
     if !secure && !local && !access.config.allow_http {
         warn!(
             peer = ?peer(&request),

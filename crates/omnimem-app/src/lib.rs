@@ -11,6 +11,7 @@ pub mod client_files;
 pub mod cloud;
 pub mod cloud_backup;
 pub mod cloud_tunnel;
+pub mod cloudflared;
 pub mod codex;
 pub mod cursor;
 pub mod daydream;

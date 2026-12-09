@@ -12,7 +12,7 @@ use omnimem_engine::{Engine, EngineConfig};
 use omnimem_llm::{AnthropicClient, AnthropicConfig};
 use omnimem_mcp::ServerConfig;
 use omnimem_rss::{Ingester, RssConfig};
-use omnimem_settings::{AccessConfig, Panel, admin_panel_enabled};
+use omnimem_settings::{AccessConfig, Panel, TunnelReport, TunnelState, admin_panel_enabled};
 use omnimem_store::Store;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -177,41 +177,34 @@ fn serve_until_shutdown(
     // account live beside the database.
     config.tls.keep_in(data_dir(db).join("acme"));
     config.validate()?;
-    // An outbound WireGuard tunnel is a second way in, so it can't be one
-    // nothing authenticates. Said before anything opens, like a public bind.
-    let tunnel_conf = omnimem_wireguard::config_file_from_env();
-    if tunnel_conf.is_some() && !config.authenticated() {
-        return Err(anyhow!(
-            "refusing to start: WIREGUARD_CONFIG_FILE is set but no authentication is configured. \
-             Set MCP_AUTH_TOKEN or turn on OAuth (OAUTH_ENABLED), or unset WIREGUARD_CONFIG_FILE"
-        ));
-    }
-    // And one it can't give a port is said now too, not retried for ever.
-    // (Checked again once bound, for a host that is a name.)
-    if tunnel_conf.is_some()
-        && let Ok(planned) =
-            omnimem_mcp::bind_address(&config.host, config.port).parse::<SocketAddr>()
-        && let Err(problem) =
-            tunnel_port(planned, omnimem_core::env::var(WIREGUARD_PORT).as_deref())
-    {
-        return Err(anyhow!("refusing to start: {problem}"));
-    }
-    if let Some(panel) = &panel {
-        panel.set_data_dir(data_dir(db));
-    }
-    // Without a config of its owner's, an enrolled instance on a Linux
-    // server takes the tunnel OmniMem Cloud offers it, when it offers one.
-    // Never without a token or OAuth, which can't change while this runs.
-    let offered_tunnel = tunnel_conf.is_none() && cfg!(target_os = "linux") && {
-        if !crate::cloud_tunnel::enabled() {
-            // Down from this side: switched back on, the same offer returns.
-            if let Err(problem) = crate::cloud_tunnel::local_disable(&data_dir(db)) {
-                tracing::warn!("OmniMem Cloud's tunnel: {problem:#}");
-            }
-            false
-        } else {
-            config.authenticated()
+    // An enrolled instance runs the tunnel OmniMem Cloud offers it, when it
+    // offers one. Never without a token or OAuth, which can't change while
+    // this runs: the tunnel is a way in from anywhere.
+    let offered_tunnel = if crate::cloud_tunnel::enabled() {
+        if !config.authenticated() {
+            info!(
+                "not asking OmniMem Cloud for a tunnel: set MCP_AUTH_TOKEN or turn on OAuth first"
+            );
         }
+        config.authenticated()
+    } else {
+        // Down from this side: switched back on, the same offer returns.
+        if let Err(problem) = crate::cloud_tunnel::local_disable(&data_dir(db)) {
+            tracing::warn!("OmniMem Cloud's tunnel: {problem:#}");
+        }
+        false
+    };
+    // Where cloudflared hands over what arrives through the tunnel: a
+    // listener of the tunnel's own, on loopback, so every request on it is
+    // known to have come from outside, and its port is fixed before the
+    // control plane is told it.
+    let tunnel_listener = if offered_tunnel {
+        Some(
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .context("making the tunnel's listener")?,
+        )
+    } else {
+        None
     };
     let engine = Arc::new(open_engine(db)?);
     let tunnel_report = panel.as_ref().map(Panel::tunnel_status);
@@ -308,25 +301,8 @@ fn serve_until_shutdown(
             Duration::from_mins(1),
         ));
         let bound = listener.local_addr()?;
-        let wanted = tunnel_conf.is_some() || offered_tunnel;
-        let port = match wanted
-            .then(|| tunnel_port(bound, omnimem_core::env::var(WIREGUARD_PORT).as_deref()))
-        {
-            None => None,
-            Some(Ok(port)) => Some(port),
-            // A tunnel of the owner's that can't be served stops the start,
-            // like one nothing authenticates; one OmniMem Cloud would offer
-            // is left unasked for, and the reason logged.
-            Some(Err(problem)) if tunnel_conf.is_some() => {
-                return Err(anyhow!("refusing to start: {problem}"));
-            }
-            Some(Err(problem)) => {
-                tracing::warn!("not asking OmniMem Cloud for a tunnel: {problem}");
-                None
-            }
-        };
-        let offered = (offered_tunnel && port.is_some()).then(|| data_dir(db));
-        if let (Some(port), Some(_)) = (port, &offered) {
+        if let Some(tunnel) = tunnel_listener {
+            let port = tunnel.local_addr()?.port();
             std::thread::Builder::new()
                 .name("cloud-tunnel".into())
                 .spawn({
@@ -334,19 +310,15 @@ fn serve_until_shutdown(
                     move || crate::cloud_tunnel::run(&db, &stop, port)
                 })
                 .context("starting the OmniMem Cloud tunnel")?;
-        }
-        let conf = tunnel_conf.or_else(|| offered.as_deref().map(crate::cloud_tunnel::conf_path));
-        if let (Some(conf), Some(port)) = (conf, port) {
-            tokio::spawn(keep_tunnel(
+            tokio::spawn(keep_cloud_tunnel(
                 TunnelServer {
                     engine: engine.clone(),
                     config: config.clone(),
                     admin: admin.clone(),
-                    port,
-                    offered,
+                    listener: tunnel,
+                    data_dir: data_dir(db),
                 },
-                conf,
-                Arc::new(omnimem_wireguard::RealRunner),
+                Arc::new(crate::cloudflared::find),
                 tunnel_report.unwrap_or_default(),
                 shutdown.clone(),
             ));
@@ -452,234 +424,226 @@ pub fn run_stdio(db: &Path, shutdown: CancellationToken) -> Result<()> {
     served
 }
 
-/// `WIREGUARD_PORT`: the port OmniMem listens on at the tunnel's address.
-pub const WIREGUARD_PORT: &str = "WIREGUARD_PORT";
-/// The tunnel's port when OmniMem listens on every address on another one.
-const TUNNEL_PORT: u16 = 8765;
-
-/// The port the tunnel's listener takes, given where the main listener is
-/// bound and `WIREGUARD_PORT`. On a specific address, such as 127.0.0.1,
-/// the main port again. On every address (0.0.0.0 or ::) the main listener
-/// already holds its port on the tunnel's address too, and Linux won't let
-/// a second socket have it, so then 8765, or `WIREGUARD_PORT`. The main
-/// listener can't serve the tunnel itself: its allowed hosts are settled
-/// before the tunnel's name is known, and it may be speaking HTTPS.
-fn tunnel_port(bound: SocketAddr, configured: Option<&str>) -> Result<u16, String> {
-    let every = bound.ip().is_unspecified();
-    match configured.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(text) => {
-            let port: u16 =
-                text.parse().ok().filter(|&p| p != 0).ok_or_else(|| {
-                    format!("WIREGUARD_PORT is {text:?}, which isn't a port number")
-                })?;
-            if every && port == bound.port() {
-                return Err(format!(
-                    "WIREGUARD_PORT is {port}, the port OmniMem already listens on at {bound}: \
-                     set another for the tunnel"
-                ));
-            }
-            Ok(port)
-        }
-        None if !every => Ok(bound.port()),
-        None if bound.port() != TUNNEL_PORT => Ok(TUNNEL_PORT),
-        None => Err(format!(
-            "OmniMem listens on every address on port {TUNNEL_PORT} ({bound}), so the tunnel's \
-             address can't have that port as well: set WIREGUARD_PORT to another"
-        )),
-    }
-}
-
-/// What the tunnel's listener serves: the same server, on the tunnel's port.
+/// What the tunnel's listener serves: the same server, with the tunnel's
+/// public name among its hosts, on a loopback port only `cloudflared` is
+/// told of.
 struct TunnelServer {
     engine: Arc<Engine>,
     config: ServerConfig,
     admin: Option<axum::Router>,
-    port: u16,
-    /// The data folder, when the config is one OmniMem Cloud offers: it may
-    /// not be there yet, may change and may go, and none of that is a fault.
-    offered: Option<PathBuf>,
+    /// Bound once at the start; each offer serves a copy of it.
+    listener: std::net::TcpListener,
+    data_dir: PathBuf,
 }
 
-/// Why a tunnel that was up stopped being served.
-enum Stopped {
-    /// Something went wrong, and it is tried again after a wait.
-    Problem(String),
-    /// Its config changed or went: start over with what is there now.
-    Changed,
-}
+/// How a `cloudflared` is found: [`crate::cloudflared::find`], or a stand-in.
+type Finder = Arc<dyn Fn(&Path) -> Result<crate::cloudflared::Found> + Send + Sync>;
 
-/// What a config file is now, to tell when it has become something else.
-fn fingerprint(conf: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = std::fs::metadata(conf).ok()?;
-    Some((meta.len(), meta.modified().ok()?))
-}
-
-/// How long after a failure the tunnel is tried again, at first and at most.
-const TUNNEL_RETRY: (Duration, Duration) = (Duration::from_secs(5), Duration::from_mins(5));
-/// How often a tunnel that is up is looked at.
+/// How often the offer in force is looked at, to start, change or stop the
+/// tunnel when the asking thread has changed it.
 const TUNNEL_CHECK: Duration = if cfg!(test) {
     Duration::from_millis(100)
 } else {
-    Duration::from_secs(15)
+    Duration::from_secs(5)
+};
+/// How long after `cloudflared` can't be found (or downloaded) it is looked
+/// for again, at first and at most.
+const FIND_RETRY: (Duration, Duration) = if cfg!(test) {
+    (Duration::from_millis(100), Duration::from_secs(1))
+} else {
+    (Duration::from_secs(30), Duration::from_mins(30))
 };
 
-/// Keep the WireGuard tunnel in `conf` up and OmniMem listening on its
-/// address until shutdown, saying how it is doing in `report` for the panel.
-/// Nothing here stops the services: a config that won't load, a server that
-/// isn't there yet or an interface someone took away is logged, shown and
-/// tried again, less often each time, while OmniMem goes on answering where
-/// it always did.
-async fn keep_tunnel(
+/// Which offer is in force, to tell when it has become another.
+fn offer_seen(data_dir: &Path) -> Option<(u64, String)> {
+    crate::cloud_tunnel::in_force(data_dir)
+        .map(|(applied, _)| (applied.serial, applied.token_sha256))
+}
+
+/// Run OmniMem Cloud's tunnel for whatever offer is in force, until
+/// shutdown, saying how it is doing in `report` for the panel. An offer
+/// appearing starts `cloudflared` and OmniMem answering on the tunnel's
+/// listener; one changing restarts both; one going stops both. Nothing here
+/// stops the services: a `cloudflared` that can't be had or keeps stopping
+/// is logged, shown and tried again while OmniMem answers where it always
+/// did.
+async fn keep_cloud_tunnel(
     server: TunnelServer,
-    conf: PathBuf,
-    runner: Arc<dyn omnimem_wireguard::Runner>,
+    find: Finder,
     report: omnimem_settings::TunnelStatusCell,
     shutdown: CancellationToken,
 ) {
-    let say = |r: omnimem_wireguard::Report| {
+    let say = |r: Option<TunnelReport>| {
         *report
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = r;
     };
-    let mut wait = TUNNEL_RETRY.0;
+    let mut find_wait = FIND_RETRY.0;
     while !shutdown.is_cancelled() {
-        let seen = fingerprint(&conf);
-        if server.offered.is_some() && seen.is_none() {
-            // Nothing offered: nothing to say, and nothing wrong.
-            *report
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-            wait = TUNNEL_RETRY.0;
+        let Some((applied, token)) = crate::cloud_tunnel::in_force(&server.data_dir) else {
+            say(None);
+            find_wait = FIND_RETRY.0;
             tokio::select! {
                 () = shutdown.cancelled() => return,
                 () = tokio::time::sleep(TUNNEL_CHECK) => {}
             }
             continue;
-        }
-        let up = {
-            let (conf, runner) = (conf.clone(), runner.clone());
-            tokio::task::spawn_blocking(move || omnimem_wireguard::Tunnel::start(&conf, runner))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
         };
-        let problem = match up {
-            Ok(tunnel) => {
-                let ran = std::time::Instant::now();
-                let stopped =
-                    serve_on_tunnel(&server, tunnel, (&conf, seen), &say, &shutdown).await;
-                // One that stayed up a while starts the waits over.
-                if ran.elapsed() > TUNNEL_RETRY.1 {
-                    wait = TUNNEL_RETRY.0;
-                }
-                match stopped {
-                    Stopped::Problem(problem) => problem,
-                    Stopped::Changed => {
-                        info!("the WireGuard tunnel's config changed");
-                        wait = TUNNEL_RETRY.0;
-                        continue;
+        let seen = Some((applied.serial, applied.token_sha256.clone()));
+        let reporting = |state, cloudflared: Option<String>, reason: Option<String>| TunnelReport {
+            state,
+            public_url: applied.public_url.clone(),
+            cloudflared,
+            reason,
+        };
+        say(Some(reporting(TunnelState::Starting, None, None)));
+        let found = {
+            let (find, dir) = (find.clone(), server.data_dir.clone());
+            tokio::task::spawn_blocking(move || {
+                find(&dir).and_then(|found| {
+                    crate::cloudflared::write_config(&dir).map(|config| (found, config))
+                })
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow!("{e}")))
+        };
+        let (found, config) = match found {
+            Ok(found) => found,
+            Err(problem) => {
+                tracing::warn!(
+                    retry_in_seconds = find_wait.as_secs(),
+                    "OmniMem Cloud's tunnel has no cloudflared to run: {problem:#}"
+                );
+                say(Some(reporting(
+                    TunnelState::Error,
+                    None,
+                    Some(format!("{problem:#}")),
+                )));
+                // Wait, but notice the offer going meanwhile.
+                let waited = tokio::time::sleep(find_wait);
+                tokio::pin!(waited);
+                loop {
+                    tokio::select! {
+                        () = shutdown.cancelled() => return,
+                        () = &mut waited => break,
+                        () = tokio::time::sleep(TUNNEL_CHECK) => {
+                            if offer_seen(&server.data_dir) != seen {
+                                break;
+                            }
+                        }
                     }
                 }
+                find_wait = (find_wait * 2).min(FIND_RETRY.1);
+                continue;
             }
-            Err(problem) => problem,
         };
-        if shutdown.is_cancelled() {
-            return;
-        }
-        tracing::warn!(
-            error = %problem,
-            retry_in_seconds = wait.as_secs(),
-            "the WireGuard tunnel is down"
+        find_wait = FIND_RETRY.0;
+        let described = found.describe();
+        let launch = crate::cloudflared::Launch {
+            program: found.program,
+            config,
+            port: server.listener.local_addr().map_or(0, |a| a.port()),
+            token,
+            pid_file: Some(server.data_dir.join("cloud").join("cloudflared.pid")),
+        };
+        info!(
+            public_url = %applied.public_url,
+            cloudflared = %described,
+            "starting OmniMem Cloud's tunnel"
         );
-        let iface = conf
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        say(omnimem_wireguard::Report {
-            interface: iface,
-            listening: None,
-            status: None,
-            error: Some(problem),
-        });
+        let stop = shutdown.child_token();
+        let serving = serve_on_tunnel(&server, &applied.public_url, stop.clone());
+        let phase_say = |phase: crate::cloudflared::Phase| {
+            use crate::cloudflared::Phase;
+            let (state, reason) = match phase {
+                Phase::Starting => (TunnelState::Starting, None),
+                Phase::Connected => (TunnelState::Connected, None),
+                Phase::Problem(problem) => (TunnelState::Error, Some(problem)),
+            };
+            say(Some(reporting(state, Some(described.clone()), reason)));
+        };
+        let running = crate::cloudflared::supervise(&launch, &stop, &phase_say);
+        let watching = async {
+            loop {
+                tokio::time::sleep(TUNNEL_CHECK).await;
+                if offer_seen(&server.data_dir) != seen {
+                    info!("OmniMem Cloud's tunnel offer changed");
+                    break;
+                }
+            }
+        };
+        tokio::pin!(serving, running, watching);
+        let mut served = None;
+        let mut supervised = false;
         tokio::select! {
-            () = shutdown.cancelled() => return,
-            () = tokio::time::sleep(wait) => {}
+            () = shutdown.cancelled() => {}
+            () = &mut watching => {}
+            done = &mut serving => served = Some(done),
+            () = &mut running => supervised = true,
         }
-        wait = (wait * 2).min(TUNNEL_RETRY.1);
+        stop.cancel();
+        if !supervised {
+            running.await;
+        }
+        let served = match served {
+            Some(done) => done,
+            None => serving.await,
+        };
+        if let Err(problem) = served
+            && !shutdown.is_cancelled()
+        {
+            // The listener failed under the tunnel: say so, wait, go again.
+            tracing::warn!("OmniMem Cloud's tunnel stopped answering: {problem:#}");
+            say(Some(reporting(
+                TunnelState::Error,
+                Some(described.clone()),
+                Some(format!("{problem:#}")),
+            )));
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                () = tokio::time::sleep(FIND_RETRY.0) => {}
+            }
+        }
     }
+    say(None);
 }
 
-/// Listen on a tunnel's address until shutdown or until the tunnel goes,
-/// and say why it stopped. The interface is taken away on the way out.
+/// Answer on the tunnel's listener until `stop`, as the main server does,
+/// with the public name allowed and every panel request marked as having
+/// come through the tunnel.
 async fn serve_on_tunnel(
     server: &TunnelServer,
-    tunnel: omnimem_wireguard::Tunnel,
-    (conf, seen): (&Path, Option<(u64, std::time::SystemTime)>),
-    say: &(dyn Fn(omnimem_wireguard::Report) + Sync),
-    shutdown: &CancellationToken,
-) -> Stopped {
-    let addr = SocketAddr::new(tunnel.address(), server.port);
-    let iface = tunnel.iface().to_owned();
-    let tunnel = Arc::new(tunnel);
-    let stop = shutdown.child_token();
-    let stopped = match TcpListener::bind(addr).await {
-        Err(e) => Stopped::Problem(format!("could not listen on {addr}: {e}")),
-        Ok(listener) => {
-            let addr = listener.local_addr().unwrap_or(addr);
-            info!(interface = %iface, address = %addr, "the WireGuard tunnel is up");
-            // The proxy at the far end may ask for this address by number.
-            let mut config = server.config.clone();
-            config.extra_hosts.push(addr.ip().to_string());
-            // And by the public name OmniMem Cloud gave it.
-            if let Some(now) = server
-                .offered
-                .as_deref()
-                .and_then(crate::cloud_tunnel::applied)
-            {
-                config.public_urls.push(now.public_url);
-            }
-            let serving = omnimem_mcp::serve_also(
-                server.engine.clone(),
-                &config,
-                listener,
-                stop.clone(),
-                server.admin.clone(),
-            );
-            tokio::pin!(serving);
-            let mut checks = tokio::time::interval(TUNNEL_CHECK);
-            loop {
-                tokio::select! {
-                    served = &mut serving => break Stopped::Problem(match served {
-                        Ok(()) => "stopped".to_owned(),
-                        Err(e) => e.to_string(),
-                    }),
-                    _ = checks.tick() => {
-                        if fingerprint(conf) != seen {
-                            break Stopped::Changed;
-                        }
-                        let asked = tunnel.clone();
-                        let status = tokio::task::spawn_blocking(move || asked.status())
-                            .await
-                            .unwrap_or_else(|e| Err(e.to_string()));
-                        match status {
-                            Ok(status) => say(omnimem_wireguard::Report {
-                                interface: iface.clone(),
-                                listening: Some(addr.to_string()),
-                                status: Some(status),
-                                error: None,
-                            }),
-                            // The interface has gone: start again.
-                            Err(problem) => break Stopped::Problem(problem),
-                        }
-                    }
-                }
-            }
-        }
-    };
-    stop.cancel();
-    // `ip link del`, which blocks; and the status check may hold the other
-    // reference for a moment yet.
-    let _ = tokio::task::spawn_blocking(move || drop(tunnel)).await;
-    stopped
+    public_url: &str,
+    stop: CancellationToken,
+) -> Result<()> {
+    let listener = server
+        .listener
+        .try_clone()
+        .and_then(|copy| {
+            copy.set_nonblocking(true)?;
+            TcpListener::from_std(copy)
+        })
+        .context("taking up the tunnel's listener")?;
+    let mut config = server.config.clone();
+    config.public_urls.push(public_url.to_owned());
+    let admin = server
+        .admin
+        .clone()
+        .map(|admin| admin.layer(axum::Extension(omnimem_settings::ThroughTunnel)));
+    omnimem_mcp::serve_also(
+        server.engine.clone(),
+        &config,
+        listener,
+        stop.clone(),
+        admin,
+    )
+    .await
+    .map_err(anyhow::Error::from)?;
+    if stop.is_cancelled() {
+        Ok(())
+    } else {
+        Err(anyhow!("the tunnel's listener stopped"))
+    }
 }
 
 /// Run on both service entry points, including a headless server that never

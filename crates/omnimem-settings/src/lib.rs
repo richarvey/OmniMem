@@ -125,8 +125,40 @@ pub(crate) struct Caches {
     nav_counts: Option<(Instant, Value)>,
 }
 
-/// The running WireGuard tunnel's last `wg show` reading.
-pub type TunnelStatusCell = Arc<Mutex<Option<omnimem_wireguard::Report>>>;
+/// How OmniMem Cloud's tunnel is doing, as the app last said. No report
+/// at all is no tunnel.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TunnelReport {
+    pub state: TunnelState,
+    /// The name the tunnel is reached by.
+    pub public_url: String,
+    /// Which `cloudflared` runs it, and where that came from, once found.
+    pub cloudflared: Option<String>,
+    /// Why it is down, for [`TunnelState::Error`].
+    pub reason: Option<String>,
+}
+
+/// Where OmniMem Cloud's tunnel is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunnelState {
+    /// Offered, and `cloudflared` is starting or reconnecting.
+    Starting,
+    /// `cloudflared` has a connection to Cloudflare.
+    Connected,
+    /// `cloudflared` can't be had or keeps stopping; it is tried again.
+    Error,
+}
+
+/// OmniMem Cloud's tunnel's last report, shared with the app.
+pub type TunnelStatusCell = Arc<Mutex<Option<TunnelReport>>>;
+
+/// Marks a request that arrived through OmniMem Cloud's tunnel: the app
+/// puts it on every request its tunnel listener hands the panel. Such a
+/// request comes from `cloudflared` on this machine, so its peer is a
+/// loopback address, but it is never local: it is somebody on the internet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThroughTunnel;
 
 pub(crate) struct Shared {
     engine: RwLock<Option<Arc<Engine>>>,
@@ -135,10 +167,7 @@ pub(crate) struct Shared {
     static_overhead: RwLock<StaticOverhead>,
     settings_path: RwLock<Option<PathBuf>>,
     secret_store: RwLock<Option<Arc<dyn SecretStore>>>,
-    /// The data folder (beside the database), where the panel writes the
-    /// WireGuard tunnel's config file.
-    data_dir: RwLock<Option<PathBuf>>,
-    /// The running tunnel's last `wg show` reading, shared with the app.
+    /// OmniMem Cloud's tunnel's last report, shared with the app.
     tunnel_status: RwLock<TunnelStatusCell>,
     /// The app's way to OmniMem Cloud's backups, when it has one.
     cloud_backups: RwLock<Option<Arc<dyn CloudBackups>>>,
@@ -189,11 +218,6 @@ impl PanelState {
 
     pub(crate) fn cloud_backups(&self) -> Option<Arc<dyn CloudBackups>> {
         self.0.cloud_backups.read().ok().and_then(|c| c.clone())
-    }
-
-    /// The data folder beside the database, when the app has said where it is.
-    pub(crate) fn data_dir(&self) -> Option<PathBuf> {
-        self.0.data_dir.read().ok().and_then(|p| p.clone())
     }
 
     /// The running tunnel's status cell, shared with the app that updates it.
@@ -250,7 +274,6 @@ impl Panel {
             static_overhead: RwLock::new(StaticOverhead::default()),
             settings_path: RwLock::new(None),
             secret_store: RwLock::new(None),
-            data_dir: RwLock::new(None),
             tunnel_status: RwLock::new(Arc::new(Mutex::new(None))),
             cloud_backups: RwLock::new(None),
             cloud_enrolled: cloud_enrolled.clone(),
@@ -261,8 +284,7 @@ impl Panel {
         }));
         let router = Router::new()
             .route("/", get(dashboard::handler))
-            .route("/tunnel", get(tunnel::page).post(tunnel::save))
-            .route("/tunnel/remove", post(tunnel::remove))
+            .route("/tunnel", get(tunnel::page))
             .route("/version-check", get(version::check))
             .route("/memories", get(memories::handler))
             .route("/memory/{key}", get(detail::handler))
@@ -458,14 +480,6 @@ impl Panel {
     pub fn set_settings_path(&self, path: PathBuf) {
         if let Ok(mut slot) = self.state.0.settings_path.write() {
             *slot = Some(path);
-        }
-    }
-
-    /// The data folder beside the database, where the tunnel page writes
-    /// the WireGuard config file.
-    pub fn set_data_dir(&self, dir: PathBuf) {
-        if let Ok(mut slot) = self.state.0.data_dir.write() {
-            *slot = Some(dir);
         }
     }
 

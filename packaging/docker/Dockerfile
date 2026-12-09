@@ -4,6 +4,21 @@
 # scripts/docker-image.sh builds it, one architecture per runner, from a
 # context holding this file and the .deb as omnimem.deb. Everything that
 # matters lives in the /data volume (see guides/docker.md).
+
+# cloudflared, for the tunnel OmniMem Cloud offers an enrolled instance:
+# Cloudflare's release, pinned and checked, so the container never fetches
+# one itself. The version and hashes are the ones in
+# crates/omnimem-app/src/cloudflared.rs, and a test there fails until they
+# agree. Both architectures are fetched and the one this build is for kept.
+FROM debian:13-slim AS cloudflared
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION=2026.12.0
+ADD --checksum=sha256:55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef \
+    https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64 /cloudflared/amd64
+ADD --checksum=sha256:113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373 \
+    https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-arm64 /cloudflared/arm64
+RUN install -m 0755 "/cloudflared/${TARGETARCH}" /usr/local/bin/cloudflared
+
 FROM debian:13-slim
 
 # The MCP Registry takes this image as OmniMem's only when it says so itself:
@@ -36,6 +51,8 @@ RUN apt-get update \
 ENV OMNIMEM_DB=/data/omnimem.db \
     HF_HOME=/data/hf-cache \
     MCP_HOST=0.0.0.0
+
+COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
 USER omnimem
 WORKDIR /data
