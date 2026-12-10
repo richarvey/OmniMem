@@ -20,6 +20,10 @@ on:
         description: Build the Amazon Machine Images too, and copy them to every region
         type: boolean
         default: false
+      gce:
+        description: Build the Google Compute Engine images too
+        type: boolean
+        default: false
 
 jobs:
   linux:
@@ -332,6 +336,63 @@ jobs:
           name: omnimem-ami-${{ matrix.arch }}
           path: dist/aws/images-*.txt
 
+  gce:
+    name: Google Compute Engine image ${{ matrix.arch }}
+    # The same image as the AMI, in our Google Cloud project: built and
+    # tested in GCE_ZONE by scripts/gce-package.sh. An image there is one
+    # resource for every region, so nothing is copied. It runs when the AMI
+    # job does, or when a run started by hand asks, and does nothing at all
+    # until the project exists: no GCP_SERVICE_ACCOUNT_KEY secret or
+    # GCP_PROJECT variable, no image and no failure.
+    # packaging/gcp/README.md says what to set up. Publish doesn't wait for
+    # this either.
+    needs: [linux]
+    if: startsWith(github.ref, 'refs/tags/v7.') || github.event.inputs.gce == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # Packer builds on an instance of the image's own architecture, so
+    # either runner could build either image.
+    runs-on: [linux, "${{ matrix.arch }}"]
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --dns-result-order=ipv4first
+      GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+      # Where the build and test instances run: europe-west4-a unless set.
+      GCE_ZONE: ${{ vars.GCE_ZONE }}
+      # A network and subnetwork, for a project with no default network.
+      OMNIMEM_GCE_NETWORK: ${{ vars.OMNIMEM_GCE_NETWORK }}
+      OMNIMEM_GCE_SUBNET: ${{ vars.OMNIMEM_GCE_SUBNET }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v3
+        with:
+          name: omnimem-linux-${{ matrix.arch }}
+          path: dist/linux
+
+      - name: Build and test the image
+        env:
+          GCP_SERVICE_ACCOUNT_KEY: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
+        run: |
+          if [ -z "$GCP_SERVICE_ACCOUNT_KEY" ] || [ -z "$GCP_PROJECT" ]; then
+            echo "No GCP_SERVICE_ACCOUNT_KEY secret or GCP_PROJECT variable, so no Google image is built. See packaging/gcp/README.md."
+            exit 0
+          fi
+          # The key as a file only this job's user can read, gone when the
+          # step ends however it ends.
+          key="$(mktemp "${RUNNER_TEMP:-/tmp}/gcp-key.XXXXXX")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$GCP_SERVICE_ACCOUNT_KEY" >"$key"
+          GOOGLE_APPLICATION_CREDENTIALS="$key" scripts/gce-package.sh ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: omnimem-gce-${{ matrix.arch }}
+          path: dist/gcp/images-*.txt
+
   release:
     name: Publish
     # Only once every build has passed, and only from one job, so nothing
@@ -363,7 +424,7 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
           # Not the lists of machine images: that job isn't waited for, so a
           # release would carry them on some days and not on others.
-          files="$(find dist -type f -not -path 'dist/omnimem-ami-*' | sort)"
+          files="$(find dist -type f -not -path 'dist/omnimem-ami-*' -not -path 'dist/omnimem-gce-*' | sort)"
           if [ "$NOTARISED" = true ]; then
             gatekeeper="Signed and notarised."
           else

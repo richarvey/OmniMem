@@ -283,4 +283,37 @@ grep -q 'is in 2 regions:' "$work/result"
 export OMNIMEM_AMI_REGIONS=source
 bash "$work/scripts/ami-package.sh" --copy ami-source >"$work/result" 2>&1
 grep -qx 'source ami-source built' "$manifest"
-echo "Cloud onboarding, host list refresh, enrolment from a launch code and regional copy results passed offline."
+
+# The Google image's short check, with a gcloud that knows just what it is
+# asked: one instance of the image's own architecture, with no address and
+# no service account, judged by its serial console and deleted afterwards.
+cp "$repo/scripts/gce-package.sh" "$work/scripts/"
+cat >"$work/bin/gcloud" <<'STUB'
+#!/bin/sh
+echo "$*" >>"$STUB/gcloud"
+case "$*" in
+    'compute images describe image-arm --format value(architecture)') echo ARM64 ;;
+    'compute images describe image-x86 --format value(architecture)') echo X86_64 ;;
+    'compute instances create '*) ;;
+    'compute instances get-serial-port-output '*) echo 'startup-script: OmniMem loopback check passed' ;;
+    'compute instances delete '*) ;;
+    *) echo "unexpected fixture request: $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$work/bin/gcloud"
+unset GOOGLE_APPLICATION_CREDENTIALS OMNIMEM_GCE_NETWORK OMNIMEM_GCE_SUBNET GCE_ZONE
+GCP_PROJECT=fixture bash "$work/scripts/gce-package.sh" --boots image-arm >"$work/result" 2>&1
+grep -q '^image-arm starts in europe-west4-a' "$work/result"
+grep 'instances create' "$STUB/gcloud" >"$work/created"
+grep -Fq -- '--machine-type t2a-standard-1 --no-address --no-service-account --no-scopes' "$work/created"
+grep -q 'instances delete omnimem-image-boots-arm64-' "$STUB/gcloud"
+rm "$STUB/gcloud"
+OMNIMEM_GCE_NETWORK=own OMNIMEM_GCE_SUBNET=own-west GCP_PROJECT=fixture \
+    bash "$work/scripts/gce-package.sh" --boots image-x86 >"$work/result" 2>&1
+grep 'instances create' "$STUB/gcloud" >"$work/created"
+grep -Fq -- '--machine-type e2-small --no-address --no-service-account --no-scopes --network own --subnet own-west' "$work/created"
+if GCP_PROJECT=fixture bash "$work/scripts/gce-package.sh" --boots image-missing >"$work/result" 2>&1; then
+    echo "An image Google doesn't have was reported as starting." >&2
+    exit 1
+fi
+echo "Cloud onboarding, host list refresh, enrolment from a launch code, regional copy results and the Google image's short check passed offline."
