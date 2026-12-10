@@ -13,6 +13,12 @@ settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
     exit 1
 }
 here="$(dirname "$(realpath "$0")")"
+# AWS's Debian signs you in as admin; on Google it is whoever's key it was.
+if grep -qs '^Google' /sys/class/dmi/id/product_name; then
+    user=YOU firewall="the firewall"
+else
+    user=admin firewall="the security group"
+fi
 setting() { awk -v key="$1" -f "$here/read-setting.awk" "$settings"; }
 token="$(setting MCP_AUTH_TOKEN)"
 port="$(setting MCP_PORT)"
@@ -32,8 +38,12 @@ case "$public" in
         else
             url="http://127.0.0.1:$port/mcp"
             echo "On your own machine, open this SSH tunnel and leave it running."
-            echo "Replace INSTANCE with the address you used to sign in (use the same SSH key):"
-            echo "  ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:$port:127.0.0.1:$port admin@INSTANCE"
+            if [ "$user" = admin ]; then
+                echo "Replace INSTANCE with the address you used to sign in (use the same SSH key):"
+            else
+                echo "Replace YOU and INSTANCE with the user and address you signed in with (use the same SSH key):"
+            fi
+            echo "  ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:$port:127.0.0.1:$port $user@INSTANCE"
         fi
         ;;
 esac
@@ -60,7 +70,7 @@ if [ -n "$secure" ]; then
     cat <<EOT
 HTTPS is on, with a certificate OmniMem fetches and renews for $secure.
 Let's Encrypt checks the name on port 443 at every renewal, so keep that
-port open to everyone in the security group. To turn it off:
+port open to everyone in $firewall. To turn it off:
   sudo omnimem-https --off
 
 Settings panel: sudo -u omnimem omnimem admin-link, and open the link it
@@ -68,7 +78,7 @@ prints.
 EOT
 elif [ "${url#http://}" != "$url" ]; then
     cat <<EOT
-Keep port $port closed in the security group. For direct HTTPS, point a DNS
+Keep port $port closed in $firewall. For direct HTTPS, point a DNS
 name at this instance, let port 443 in from anywhere, and:
   sudo omnimem-https omnimem.example.com you@example.com
 

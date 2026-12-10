@@ -10,10 +10,11 @@
 # in the settings file, restarts it and waits for the certificate.
 #
 # Two things have to be true first, and it says so when they look wrong: the
-# name's DNS record points at this instance, and the security group lets
-# port 443 in from anywhere, because Let's Encrypt checks the name by
-# connecting to it there, now and at every renewal. Running it agrees to
-# Let's Encrypt's subscriber agreement on your behalf.
+# name's DNS record points at this instance, and the security group (on
+# Google, a firewall rule) lets port 443 in from anywhere, because Let's
+# Encrypt checks the name by connecting to it there, now and at every
+# renewal. Running it agrees to Let's Encrypt's subscriber agreement on your
+# behalf.
 set -eu
 
 settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
@@ -122,7 +123,7 @@ cat >&2 <<EOT
 No certificate yet. OmniMem keeps trying on its own (after 2 minutes, then
 10, then 30), and says why each attempt failed:
   sudo journalctl -u omnimem -n 20
-The usual causes: the security group doesn't let port 443 in from anywhere
-(0.0.0.0/0), or $name doesn't point at this instance yet.
+The usual causes: the security group or firewall doesn't let port 443 in
+from anywhere (0.0.0.0/0), or $name doesn't point at this instance yet.
 EOT
 exit 1

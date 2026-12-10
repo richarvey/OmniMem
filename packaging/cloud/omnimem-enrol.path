@@ -1,0 +1,12 @@
+# On a cloud image: a launch's user data may write the enrolment code at any
+# point in the boot, or a person later, so the file is watched instead of
+# read once.
+[Unit]
+Description=OmniMem: watch for an enrolment code in /etc/omnimem/enrol.env
+
+[Path]
+PathChanged=/etc/omnimem/enrol.env
+Unit=omnimem-enrol.service
+
+[Install]
+WantedBy=paths.target

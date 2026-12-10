@@ -46,7 +46,7 @@ fi
 apt-get -q -y autoremove --purge
 apt-get clean
 rm -rf /var/lib/apt/lists/* "$here"
-rm -f /etc/ssh/ssh_host_*
+rm -f /etc/ssh/ssh_host_* /etc/omnimem/enrol.env /etc/omnimem/enrol.answered
 find /root /home -name authorized_keys -delete
 find /root /home -name '.*_history' -delete
 cloud-init clean --logs --seed >/dev/null 2>&1 || true
