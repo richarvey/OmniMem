@@ -134,8 +134,10 @@ on sh -c 'echo ok >/var/lib/omnimem/says'
 launch_code
 enrolled_with_the_code "a code written after the boot"
 
-if on journalctl --no-pager | grep -q "$code"; then
-    fail "the code is in the journal"
-fi
+# Read to the end and searched afterwards: under pipefail, a `grep -q` that
+# found the code and stopped early could count as not having found it.
+journal="$(on journalctl --no-pager)"
+case "$journal" in *"$code"*) fail "the code is in the journal" ;; esac
+case "$journal" in *"Enrolled with https://cloud.example"*) ;; *) fail "the journal doesn't say the instance enrolled" ;; esac
 
 echo "Under systemd: a launch code enrols the instance before or after the boot, a refusal is logged and fails nothing, and the code stays out of the journal."

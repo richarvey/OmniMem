@@ -126,18 +126,18 @@ while :; do
     if enrolled; then
         # Whatever code is still in the file was for an enrolment that is done.
         if [ -n "$(from_file)" ]; then
-            from=file
+            from="file"
             forget_code
             echo "This instance is already enrolled with OmniMem Cloud, so the code in $file was taken out unused."
         fi
         exit 0
     fi
 
-    from=file
+    from="file"
     code="$(from_file)"
     reached=yes
     if [ -z "$code" ] && on_google; then
-        from=metadata
+        from="metadata"
         code="$(from_metadata)" || reached=no
     fi
 
@@ -183,20 +183,21 @@ while :; do
         refused)
             forget_code
             remember_answer "$code"
-            printf '%s\n' "$said" | tail -n 3
+            printf '%s\n' "$said" | head -n 6
             echo "OmniMem Cloud refused the enrolment code this instance was launched with, and the code is dropped. To enrol, make a new code in the dashboard and run: sudo -u omnimem omnimem cloud enrol <code>"
             exit 0
             ;;
         broken)
-            printf '%s\n' "$said" | tail -n 5
+            printf '%s\n' "$said" | head -n 6
             echo "omnimem cloud enrol could not run, so the code is kept for the next start. To try now: sudo systemctl start omnimem-enrol"
             exit 0
             ;;
     esac
 
     if [ "$attempt" -ge "$tries" ]; then
-        printf '%s\n' "$said" | tail -n 3
-        echo "Not enrolled after $attempt tries. The code is kept and tried again when OmniMem next starts (it lasts 15 minutes from when it was made). To try now: sudo systemctl start omnimem-enrol"
+        printf '%s\n' "$said" | head -n 6
+        if [ "$attempt" = 1 ]; then tried="one try"; else tried="$attempt tries"; fi
+        echo "Not enrolled after $tried. The code is kept and tried again when OmniMem next starts (it lasts 15 minutes from when it was made). To try now: sudo systemctl start omnimem-enrol"
         exit 0
     fi
     attempt=$((attempt + 1))
