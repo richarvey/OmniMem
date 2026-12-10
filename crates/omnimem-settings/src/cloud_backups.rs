@@ -6,8 +6,9 @@
 //!
 //! Nothing of OmniMem Cloud is in the menu of an instance that isn't
 //! enrolled (Ric's decision of 6 December 2026): the section, with this
-//! page and the tunnel's, appears once `omnimem cloud enrol` has been run,
-//! without a restart. The pages still answer by address, and say how to
+//! page, the tunnel's and a link to the instance's page on OmniMem Cloud's
+//! dashboard, appears once `omnimem cloud enrol` has been run, without a
+//! restart. The pages still answer by address, and say how to
 //! enrol.
 //!
 //! The work itself is the app's (`omnimem-app/src/cloud_backup.rs`), behind
@@ -99,6 +100,11 @@ pub trait CloudBackups: Send + Sync {
     fn tunnel(&self) -> Option<CloudTunnel> {
         None
     }
+    /// This instance's page on OmniMem Cloud's dashboard, for the menu's
+    /// link to it. `None` when it isn't enrolled, or the app can't say.
+    fn account_url(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Whether this instance is enrolled with OmniMem Cloud, as last read.
@@ -125,11 +131,21 @@ pub(crate) async fn refresh_enrolment(
             .is_none_or(|at| at.is_none_or(|at| at.elapsed() >= ENROLMENT_TTL));
         if stale {
             // A status that can't be read leaves the menu as it was.
-            if let Ok(Ok(status)) = off_runtime(move || cloud.status()).await {
+            let read = off_runtime(move || {
+                cloud.status().map(|status| {
+                    let account = status.enrolled.then(|| cloud.account_url()).flatten();
+                    (status, account)
+                })
+            })
+            .await;
+            if let Ok(Ok((status, account))) = read {
                 state
                     .0
                     .cloud_enrolled
                     .store(status.enrolled, Ordering::Relaxed);
+                if let Ok(mut link) = state.0.cloud_account.write() {
+                    *link = account;
+                }
             }
             if let Ok(mut at) = state.0.cloud_checked.lock() {
                 *at = Some(Instant::now());

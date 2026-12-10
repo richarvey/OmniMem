@@ -72,6 +72,9 @@ impl CloudBackups for Enrolled {
             withdrawn: false,
         })
     }
+    fn account_url(&self) -> Option<String> {
+        Some("https://omnimem.cloud/app/instance?id=inst_preview".into())
+    }
 }
 
 #[tokio::test]

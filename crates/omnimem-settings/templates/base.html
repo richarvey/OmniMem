@@ -57,6 +57,8 @@
         <li><a href="{{ admin }}/cloud/backups" class="nav-link{% if current_page == 'cloud_backups' %} active{% endif %}"{% if current_page == 'cloud_backups' %} aria-current="page"{% endif %}><span class="nav-label">Cloud backups</span></a></li>
         <li><a href="{{ admin }}/cloud/telepathy" class="nav-link{% if current_page == 'telepathy' %} active{% endif %}"{% if current_page == 'telepathy' %} aria-current="page"{% endif %}><span class="nav-label">Telepathy</span></a></li>
         <li><a href="{{ admin }}/tunnel" class="nav-link{% if current_page == 'tunnel' %} active{% endif %}"{% if current_page == 'tunnel' %} aria-current="page"{% endif %}><span class="nav-label">Tunnel</span></a></li>
+        {% set cloud_account = cloud_account_url() %}
+        {% if cloud_account %}<li><a href="{{ cloud_account }}" class="nav-link" target="_blank" rel="noopener"><span class="nav-label">OmniMem Cloud <span aria-hidden="true">&#8599;</span><span class="visually-hidden">(opens in a new tab)</span></span></a></li>{% endif %}
         {% endif %}
         <li class="nav-section-label">System</li>
         <li><a href="{{ admin }}/suppressions" class="nav-link{% if current_page == 'suppressions' %} active{% endif %}"{% if current_page == 'suppressions' %} aria-current="page"{% endif %}><span class="nav-label">Suppressions</span></a></li>

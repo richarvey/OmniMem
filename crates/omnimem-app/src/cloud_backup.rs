@@ -1236,6 +1236,13 @@ impl omnimem_settings::CloudBackups for ForPanel {
         })
     }
 
+    fn account_url(&self) -> Option<String> {
+        enrolment(&self.data_dir)
+            .ok()
+            .flatten()
+            .and_then(|enrolment| crate::cloud::account_url(&enrolment))
+    }
+
     fn tunnel(&self) -> Option<omnimem_settings::CloudTunnel> {
         let offer = crate::cloud_tunnel::applied(&self.data_dir);
         Some(omnimem_settings::CloudTunnel {

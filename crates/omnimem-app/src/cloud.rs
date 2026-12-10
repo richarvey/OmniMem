@@ -117,6 +117,39 @@ impl Enrolment {
     }
 }
 
+/// The dashboard that goes with a control plane: the same address without
+/// its `api.` (`https://api.omnimem.cloud` is run from
+/// `https://omnimem.cloud`). A control plane with no `api.` in its name is
+/// taken to serve its dashboard itself.
+pub fn dashboard_url(control_plane: &str) -> String {
+    let url = control_plane.trim().trim_end_matches('/');
+    match url.split_once("://") {
+        Some((scheme, rest)) => match rest.strip_prefix("api.") {
+            Some(host) => format!("{scheme}://{host}"),
+            None => url.to_owned(),
+        },
+        None => url.to_owned(),
+    }
+}
+
+/// This instance's page on the dashboard, which the settings panel links
+/// to. `None` for an id that isn't one (it goes in a link), or a control
+/// plane whose address isn't https or this machine's.
+pub fn account_url(enrolment: &Enrolment) -> Option<String> {
+    let id = &enrolment.instance_id;
+    let plain = !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !plain || check_url(enrolment.url.trim_end_matches('/')).is_err() {
+        return None;
+    }
+    Some(format!(
+        "{}/app/instance?id={id}",
+        dashboard_url(&enrolment.url)
+    ))
+}
+
 /// `<data folder>/cloud/instance.json`
 pub fn enrolment_path(data_dir: &Path) -> PathBuf {
     data_dir.join("cloud").join("instance.json")
@@ -833,6 +866,38 @@ mod tests {
             key: URL_SAFE_NO_PAD.encode(pair.to_pkcs8().unwrap().as_ref()),
             offers_key: None,
         }
+    }
+
+    /// The dashboard is the control plane's address without its `api.`, and
+    /// the panel's link is this instance's page there.
+    #[test]
+    fn the_dashboard_is_the_control_plane_without_its_api() {
+        assert_eq!(dashboard_url(DEFAULT_URL), "https://omnimem.cloud");
+        assert_eq!(
+            dashboard_url("https://api.staging.example.org/"),
+            "https://staging.example.org"
+        );
+        // One of your own with no `api.` serves its dashboard itself.
+        assert_eq!(
+            dashboard_url("https://cloud.example.org"),
+            "https://cloud.example.org"
+        );
+        let mut enrolment = enrolled();
+        enrolment.url = DEFAULT_URL.into();
+        enrolment.instance_id = "inst_01JABCDEF".into();
+        assert_eq!(
+            account_url(&enrolment).as_deref(),
+            Some("https://omnimem.cloud/app/instance?id=inst_01JABCDEF")
+        );
+        // An id that isn't one never goes in a link, nor an address that
+        // `CLOUD_URL` wouldn't take.
+        enrolment.instance_id = "inst\"><script>".into();
+        assert_eq!(account_url(&enrolment), None);
+        enrolment.instance_id = "inst_ok".into();
+        enrolment.url = "javascript:alert(1)".into();
+        assert_eq!(account_url(&enrolment), None);
+        enrolment.url = "http://example.org".into();
+        assert_eq!(account_url(&enrolment), None);
     }
 
     /// A control plane that refuses every request with this 401, counting

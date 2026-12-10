@@ -178,6 +178,9 @@ pub(crate) struct Shared {
     /// which is what puts the Cloud section in the menu; and when it was.
     cloud_enrolled: Arc<std::sync::atomic::AtomicBool>,
     cloud_checked: Mutex<Option<Instant>>,
+    /// This instance's page on OmniMem Cloud's dashboard, read with the
+    /// enrolment: the menu's link to it.
+    cloud_account: Arc<RwLock<Option<String>>>,
     /// A note from the app for every page (no tray icon, say).
     notice: Arc<RwLock<Option<String>>>,
     templates: Environment<'static>,
@@ -274,6 +277,7 @@ impl Panel {
     pub fn new() -> Self {
         let notice = Arc::new(RwLock::new(None));
         let cloud_enrolled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cloud_account = Arc::new(RwLock::new(None));
         let state = PanelState(Arc::new(Shared {
             engine: RwLock::new(None),
             failure: RwLock::new(None),
@@ -286,8 +290,9 @@ impl Panel {
             telepathy: RwLock::new(None),
             cloud_enrolled: cloud_enrolled.clone(),
             cloud_checked: Mutex::new(None),
+            cloud_account: cloud_account.clone(),
             notice: notice.clone(),
-            templates: render::environment(notice, cloud_enrolled),
+            templates: render::environment(notice, cloud_enrolled, cloud_account),
             caches: Mutex::new(Caches::default()),
         }));
         let router = Router::new()

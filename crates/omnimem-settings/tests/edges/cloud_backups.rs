@@ -22,6 +22,8 @@ struct Cloud {
     unreachable: bool,
     deleted: Mutex<Vec<String>>,
     tunnel: Option<omnimem_settings::CloudTunnel>,
+    /// The instance's page on the dashboard, when the app can say.
+    account: Option<String>,
 }
 
 impl CloudBackups for Cloud {
@@ -88,6 +90,9 @@ impl CloudBackups for Cloud {
     fn tunnel(&self) -> Option<omnimem_settings::CloudTunnel> {
         self.tunnel.clone()
     }
+    fn account_url(&self) -> Option<String> {
+        self.account.clone()
+    }
 }
 
 fn with(cloud: Cloud) -> (omnimem_settings::Panel, Arc<Cloud>) {
@@ -99,6 +104,53 @@ fn with(cloud: Cloud) -> (omnimem_settings::Panel, Arc<Cloud>) {
 
 fn location(response: &axum::http::Response<Vec<u8>>) -> String {
     response.headers()["location"].to_str().unwrap().to_owned()
+}
+
+/// An enrolled instance's menu links to its own page on OmniMem Cloud's
+/// dashboard, in a new tab, last in the Cloud section. One that isn't
+/// enrolled has no such link, whatever the app would say, and nor does one
+/// whose app can't say where the page is.
+#[tokio::test]
+async fn the_menu_links_to_this_instances_page_on_omnimem_cloud() {
+    let account = "https://omnimem.cloud/app/instance?id=inst_01JABCDEF";
+    let link = format!(r#"<a href="{account}" class="nav-link" target="_blank" rel="noopener">"#);
+    let (panel, _) = with(Cloud {
+        enrolled: true,
+        account: Some(account.into()),
+        ..Cloud::default()
+    });
+    for uri in ["/", "/memories", "/cloud/telepathy", "/tunnel"] {
+        let page = text(&get(&panel, uri).await);
+        let at = page.find(&link).unwrap_or_else(|| panic!("{uri}: {page}"));
+        let rest = &page[at..];
+        let label = &rest[..rest.find("</a>").unwrap()];
+        assert!(label.contains("OmniMem Cloud"), "{uri}: {label}");
+        assert!(label.contains("(opens in a new tab)"), "{uri}: {label}");
+        assert!(!label.contains("aria-current"), "{uri}: {label}");
+        // After the section's own pages, before System.
+        let tunnel = page
+            .find(r#"href="/admin/tunnel" class="nav-link"#)
+            .unwrap();
+        let system = page.find(r#"nav-section-label">System<"#).unwrap();
+        assert!(tunnel < at && at < system, "{uri}");
+    }
+
+    let (silent, _) = with(Cloud {
+        enrolled: true,
+        ..Cloud::default()
+    });
+    let page = text(&get(&silent, "/").await);
+    assert!(page.contains(r#"nav-section-label">Cloud<"#), "{page}");
+    assert!(!page.contains("/app/instance") && !page.contains("_blank\" rel=\"noopener\"><span"));
+
+    let (unenrolled, _) = with(Cloud {
+        account: Some(account.into()),
+        ..Cloud::default()
+    });
+    for uri in ["/", "/cloud/backups", "/tunnel"] {
+        let page = text(&get(&unenrolled, uri).await);
+        assert!(!page.contains("/app/instance"), "{uri}: {page}");
+    }
 }
 
 /// Nothing of OmniMem Cloud is in the menu, or on the Backups page, of an

@@ -89,6 +89,8 @@ In the order the sidebar lists them:
 
 Three more pages appear in a **Cloud** section of the sidebar once the instance is enrolled with [OmniMem Cloud](cloud.md) (`omnimem cloud enrol <code>`), within a few seconds and without a restart. An instance that isn't enrolled has no Cloud section, and nothing about OmniMem Cloud on any page.
 
+Under them is a link, **OmniMem Cloud**, which opens this instance's own page on the OmniMem Cloud dashboard in a new tab (`https://omnimem.cloud/app/instance?id=<its id>`). You sign in to the dashboard there as usual: the panel hands it nothing but the instance's id, in the address.
+
 | Page | What it does |
 |---|---|
 | **Cloud backups** | The backups OmniMem Cloud holds for the account: how many, how long ago the newest was made and what it holds, what they come to, and when the oldest goes; a chart with a column a day, so a day with no backup shows; and the list, each to restore (with its settings, if you tick the box), download still sealed, or delete. Before there is a backup key the page offers to make one or to take one from a recovery code, and shows the code once. **Back up now** and **Show the recovery code** are at the top |
