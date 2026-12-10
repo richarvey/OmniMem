@@ -20,7 +20,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "7.2.0-rc3"
+version = "7.2.0-rc4"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"

@@ -2,7 +2,7 @@
 # and project name as before to keep existing data and certificate volumes.
 services:
   omnimem:
-    image: omnimem-server:7.2.0-rc3
+    image: omnimem-server:7.2.0-rc4
     pull_policy: never
     restart: unless-stopped
     ports:
