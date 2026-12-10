@@ -4,7 +4,7 @@ If you run OmniMem on a laptop, a desktop and a server, you have three memories.
 
 The relay in the middle can't read any of it. Everything is sealed on your machine before it leaves, with a key that never leaves, and all the merging happens on your machines.
 
-It's $2.50 a month for a group of up to five machines, and it's off until you switch it on.
+It's €7, £6 or $8 a month for a group of up to five machines (a year costs eleven months), and it's off until you switch it on.
 
 ## What you need
 

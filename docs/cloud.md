@@ -148,7 +148,7 @@ The panel's **Tunnel** page, in the sidebar's **Cloud** section once the instanc
 
 ## Backups
 
-For $3 a month an instance, OmniMem Cloud keeps a backup a day for two months. It can't read any of them: each one is sealed on your machine before it leaves, with a key that is made there and never sent. That is the whole point, and it has one consequence you can't get round: **the recovery code is yours to keep, and there is no reset.** Lose the machine and the code together and the backups are noise, to you, to us and to anyone else.
+For €1.50, £1.25 or $1.75 a month an instance, with 500 MB included and storage beyond that by the gigabyte, OmniMem Cloud keeps a backup a day for two months. It can't read any of them: each one is sealed on your machine before it leaves, with a key that is made there and never sent. That is the whole point, and it has one consequence you can't get round: **the recovery code is yours to keep, and there is no reset.** Lose the machine and the code together and the backups are noise, to you, to us and to anyone else.
 
 ### Switching them on
 

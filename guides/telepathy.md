@@ -6,7 +6,7 @@ Telepathy fixes that. Every machine keeps its own OmniMem, so the hooks still re
 
 At the end of this guide your machines share one memory: a dead end logged on one is stopped by the hook on the others, a project's state from each machine shows up in every briefing, and one reading list feeds them all.
 
-It's $2.50 a month for a group of up to five machines, and it's off until you join.
+It's €7, £6 or $8 a month for a group of up to five machines (a year costs eleven months), and it's off until you join.
 
 ## Before you start
 
