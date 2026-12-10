@@ -293,6 +293,8 @@ sudo omnimem-https your.example.com
 sudo omnimem-info
 ```
 
+To have the instance enrol with [OmniMem Cloud](../docs/cloud.md) by itself on first boot, launch it with an enrolment code in its user data: see [launching an instance with a code](../docs/cloud.md#launching-an-instance-with-a-code).
+
 Upgrading an older instance keeps its configured bind address. You can close inbound port 8765 and use the tunnel there too.
 
 ## Docker instead

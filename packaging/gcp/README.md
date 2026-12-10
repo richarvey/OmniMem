@@ -79,7 +79,7 @@ It needs Docker, `ssh` and `ssh-keygen`. Packer runs in a container, and so does
 - **An image** named `omnimem-<version>-<arch>-<date>-<time>`, with dots in the version turned into hyphens since Google's names don't take them: `omnimem-7-3-0-arm64-20261210-0930`. It carries the labels `omnimem-version` and `arch`.
 - **In a family.** A release joins `omnimem-amd64` or `omnimem-arm64`, so `--image-family=omnimem-arm64` always means the newest release. A version with a `-` in it (`7.3.0-rc1`, `7.3.0-dev`) joins `omnimem-dev-<arch>` instead, the same rule that keeps Docker's `latest` on releases.
 - **For every region at once.** A Google image is one global resource, so there is no copying step and no list of ids for each region, which is most of what `ami-package.sh --copy` does.
-- **Private to the project.** Letting other people launch it is a separate step, as publishing the AMI is: `gcloud compute images add-iam-policy-binding IMAGE --member=allAuthenticatedUsers --role=roles/compute.imageUser`.
+- **Private to the project**, and it stays that way: nothing here shares an image with anyone, as nothing shares the AMI.
 
 Every image is kept until someone deletes it. They cost a few pence a month each. To see them and clear out old ones:
 

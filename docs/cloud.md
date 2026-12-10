@@ -27,6 +27,44 @@ That's it. A running OmniMem notices within a minute and starts reporting, then 
 - **It sends the public half with your code.** From then on the instance proves who it is by signing each request. There's no shared password that could leak from either end, and nothing the control plane holds lets it act as your instance.
 - **On an EC2 instance, it says where it runs.** Every EC2 instance can read a document about itself from the metadata service: its region, account and instance id, and the Marketplace product it was launched from, with AWS's signature over it. Enrolling sends that document and the signature, once. It is how the control plane knows the instance came from the Marketplace listing, and which region its name belongs in. It is not a credential: it lets nobody into your account or your instance. From an EC2 instance that isn't a Marketplace one the document is checked and dropped, and nothing from it is kept. Anywhere else there is no such document, and nothing about where the machine runs is sent.
 
+### Launching an instance with a code
+
+An instance started from OmniMem's machine image can enrol itself the first time it boots, so nobody has to sign in to it to run the command. The dashboard's **Launch on AWS** button does exactly this: it makes a code, starts the instance through CloudFormation in your account and hands the code over. You can do the same from your own template, Terraform or the console.
+
+**On AWS**, have the launch's user data write one line into `/etc/omnimem/enrol.env`, owned by root and readable by nobody else:
+
+```yaml
+#cloud-config
+write_files:
+  - path: /etc/omnimem/enrol.env
+    owner: root:root
+    permissions: "0600"
+    content: |
+      OMNIMEM_ENROL_CODE=7KQM-2XWP-9HRT
+```
+
+A shell script as user data that writes the same file works as well. The file is watched, so it doesn't matter how late in the boot it appears, and writing it on an instance that has been up for a month works too.
+
+**On Google Compute Engine**, give the instance the code as a metadata attribute called `omnimem-enrol-code`:
+
+```bash
+gcloud compute instances create team-memory \
+  --image-family=omnimem-arm64 --image-project=YOUR_PROJECT \
+  --machine-type=t2a-standard-1 --zone=europe-west4-a \
+  --metadata=omnimem-enrol-code=7KQM-2XWP-9HRT
+```
+
+The file works on Google too, and wins if both are there. There is no public Google image yet: this is how one you build yourself with `scripts/gce-package.sh` behaves. A Google instance enrols without a name under `omnimem.cloud` for now, since only AWS's proof of where an instance runs is checked.
+
+Either way, this is what happens:
+
+- OmniMem runs `omnimem cloud enrol` with the code as its own user, then takes the code out of the file. It looks again at every start and does nothing once the instance is enrolled or when there is no code.
+- If OmniMem Cloud can't be reached it tries for a couple of minutes, then leaves the code where it is for the next start. Remember a code only lasts 15 minutes.
+- If the code is refused (used already, or run out) the instance carries on unenrolled, and the reason is in `journalctl -u omnimem-enrol`. Make a new code and run `sudo -u omnimem omnimem cloud enrol <code>` by hand.
+- The code is never written to the journal or the console.
+
+The code does stay in what you launched the instance with: AWS keeps user data, and Google keeps metadata, for as long as the instance exists, where anyone allowed to describe the instance can read it. The instance can't remove either. That is why a code works once. On Google you can clear it yourself afterwards with `gcloud compute instances remove-metadata team-memory --keys=omnimem-enrol-code`.
+
 ## What is reported
 
 Once an hour, this and nothing else:
