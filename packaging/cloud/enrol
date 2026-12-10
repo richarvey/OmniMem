@@ -1,0 +1,204 @@
+#!/bin/sh
+# Enrols a cloud instance with OmniMem Cloud from a code it was launched
+# with, so "Launch on AWS" in the dashboard needs nobody to sign in:
+#
+#   /etc/omnimem/enrol.env       a line OMNIMEM_ENROL_CODE=7KQM-2XWP-9HRT,
+#                                written by the launch's user data, root's
+#                                and mode 600
+#   omnimem-enrol-code           on Google Compute Engine, the instance's
+#                                metadata attribute of that name, when the
+#                                file has no code
+#
+# Run as root by omnimem-enrol.service, on every start of OmniMem and
+# whenever the file changes. It does nothing on an instance that is enrolled
+# or has no code. With one it runs `omnimem cloud enrol` as the service's
+# user, so the key lands in the service's data folder, and then takes the
+# code out of the file. A running OmniMem looks for its enrolment once a
+# minute, so nothing is restarted.
+#
+# The code is never printed: this script's output is the journal, which is
+# why what omnimem says is read first and the code taken out of it. It is an
+# argument of `omnimem cloud enrol` for as long as that runs, which the
+# instance's other users could read from /proc; it works once.
+#
+# It always ends well unless it is broken itself. A refusal is logged with
+# OmniMem Cloud's reason and the code dropped, since a refused code is spent
+# or wrong. A control plane that can't be reached is tried a few times and
+# then left for the next start, with the code kept.
+set -eu
+
+file="${OMNIMEM_ENROL_FILE:-/etc/omnimem/enrol.env}"
+# The codes from metadata that have had an answer, as SHA-256: the instance
+# can't take an attribute out of its own metadata, so this is what stops a
+# spent code being sent again on every start.
+answered="${OMNIMEM_ENROL_ANSWERED:-/etc/omnimem/enrol.answered}"
+settings="${OMNIMEM_ENV_FILE:-/var/lib/omnimem/settings/omnimem.env}"
+tries="${OMNIMEM_ENROL_TRIES:-8}"
+pause="${OMNIMEM_ENROL_PAUSE:-15}"
+here="$(dirname "$(realpath "$0")")"
+umask 077
+
+# As the service's user: files omnimem makes as root would be ones the
+# service can't read, and it refuses to. Anyone else (a test) runs it as
+# themselves.
+as_service() {
+    if [ "$(id -u)" = 0 ]; then
+        HOME=/var/lib/omnimem setpriv --reuid omnimem --regid omnimem --init-groups "$@"
+    else
+        "$@"
+    fi
+}
+
+# Where the service keeps its data: beside its database.
+db="$(as_service awk -v key=OMNIMEM_DB -f "$here/read-setting.awk" "$settings" 2>/dev/null || true)"
+data="$(dirname "${db:-/var/lib/omnimem/omnimem.db}")"
+enrolled() { as_service test -s "$data/cloud/instance.json"; }
+
+on_google() {
+    [ -n "${OMNIMEM_GCE_METADATA:-}" ] ||
+        grep -qs '^Google' /sys/class/dmi/id/product_name
+}
+
+from_file() {
+    [ -f "$file" ] || return 0
+    awk -v key=OMNIMEM_ENROL_CODE -f "$here/read-setting.awk" "$file"
+}
+
+# Prints the attribute, or nothing when the instance has none. Fails when
+# the metadata server didn't answer at all, which is worth another try.
+from_metadata() {
+    said="$(curl -sf -m 3 -H 'Metadata-Flavor: Google' \
+        "${OMNIMEM_GCE_METADATA:-http://169.254.169.254}/computeMetadata/v1/instance/attributes/omnimem-enrol-code")" && {
+        printf '%s\n' "$said" | head -n 1 | tr -d ' \r\t'
+        return 0
+    }
+    # 22 is curl's word for an answer of 400 or more: no such attribute.
+    [ "$?" = 22 ]
+}
+
+# The code is on standard input for both of these, never an argument.
+hash_of() { sha256sum | cut -d' ' -f1; }
+was_answered() {
+    [ -f "$answered" ] && grep -qxF "$(printf %s "$1" | hash_of)" "$answered"
+}
+remember_answer() {
+    [ "$from" = metadata ] || return 0
+    printf %s "$1" | hash_of >>"$answered"
+}
+
+# Takes the code's line out of the file, and the file away once it holds
+# nothing else.
+forget_code() {
+    [ "$from" = file ] || return 0
+    new="$(mktemp "$file.XXXXXX")"
+    awk '
+        {
+            line = $0
+            sub(/^[[:space:]]*/, "", line)
+            sub(/^export[[:space:]]+/, "", line)
+            at = index(line, "=")
+            name = at ? substr(line, 1, at - 1) : ""
+            sub(/[[:space:]]+$/, "", name)
+            if (name != "OMNIMEM_ENROL_CODE") print
+        }
+    ' "$file" >"$new"
+    if grep -q '[^[:space:]]' "$new"; then
+        mv "$new" "$file"
+    else
+        rm -f "$new" "$file"
+    fi
+}
+
+# What omnimem said, without the code. The code is the first line in.
+without_code() {
+    { printf '%s\n' "$1"; printf '%s\n' "$2"; } | awk '
+        NR == 1 { code = $0; next }
+        {
+            while (code != "" && (at = index($0, code)))
+                $0 = substr($0, 1, at - 1) "(the code)" substr($0, at + length(code))
+            print
+        }
+    '
+}
+
+attempt=1
+while :; do
+    if enrolled; then
+        # Whatever code is still in the file was for an enrolment that is done.
+        if [ -n "$(from_file)" ]; then
+            from=file
+            forget_code
+            echo "This instance is already enrolled with OmniMem Cloud, so the code in $file was taken out unused."
+        fi
+        exit 0
+    fi
+
+    from=file
+    code="$(from_file)"
+    reached=yes
+    if [ -z "$code" ] && on_google; then
+        from=metadata
+        code="$(from_metadata)" || reached=no
+    fi
+
+    if [ "$reached" = no ]; then
+        said="could not reach the metadata server"
+        outcome=later
+    elif [ -z "$code" ]; then
+        exit 0
+    elif [ "$from" = metadata ] && was_answered "$code"; then
+        exit 0
+    elif ! printf '%s\n' "$code" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9-]{3,63}'; then
+        forget_code
+        remember_answer "$code"
+        if [ "$from" = file ]; then where="$file"; else where="the omnimem-enrol-code metadata attribute"; fi
+        echo "What is in $where is not an enrolment code, so nothing was sent. Make a new code in the OmniMem Cloud dashboard and run: sudo -u omnimem omnimem cloud enrol <code>"
+        exit 0
+    else
+        status=0
+        said="$(as_service omnimem cloud enrol -- "$code" 2>&1)" || status=$?
+        said="$(without_code "$code" "$said")"
+        # The wording is omnimem's own (crates/omnimem-app/src/cloud.rs) and
+        # the control plane's, since the command's exit status is 1 for all
+        # of these.
+        if [ "$status" = 0 ]; then
+            outcome=enrolled
+        else
+            case "$said" in
+                *"already enrolled as"*) outcome=enrolled ;;
+                *"could not reach"* | *"too many attempts"* | *"OmniMem Cloud answered 5"*) outcome=later ;;
+                *"OmniMem Cloud said:"* | *"OmniMem Cloud answered"*) outcome=refused ;;
+                *) outcome=broken ;;
+            esac
+        fi
+    fi
+
+    case "$outcome" in
+        enrolled)
+            forget_code
+            remember_answer "$code"
+            printf '%s\n' "$said"
+            exit 0
+            ;;
+        refused)
+            forget_code
+            remember_answer "$code"
+            printf '%s\n' "$said" | tail -n 3
+            echo "OmniMem Cloud refused the enrolment code this instance was launched with, and the code is dropped. To enrol, make a new code in the dashboard and run: sudo -u omnimem omnimem cloud enrol <code>"
+            exit 0
+            ;;
+        broken)
+            printf '%s\n' "$said" | tail -n 5
+            echo "omnimem cloud enrol could not run, so the code is kept for the next start. To try now: sudo systemctl start omnimem-enrol"
+            exit 0
+            ;;
+    esac
+
+    if [ "$attempt" -ge "$tries" ]; then
+        printf '%s\n' "$said" | tail -n 3
+        echo "Not enrolled after $attempt tries. The code is kept and tried again when OmniMem next starts (it lasts 15 minutes from when it was made). To try now: sudo systemctl start omnimem-enrol"
+        exit 0
+    fi
+    attempt=$((attempt + 1))
+    sleep "$pause"
+done

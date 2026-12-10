@@ -1,0 +1,34 @@
+# On a cloud image: enrol with OmniMem Cloud when the instance was launched
+# with a code, and do nothing when it wasn't or it is enrolled already. See
+# /usr/lib/omnimem/cloud/enrol.
+#
+# Started with OmniMem (cloud.conf's Wants=) and by omnimem-enrol.path when
+# /etc/omnimem/enrol.env is written. Nothing is ordered after it, and no
+# target wants it, so a control plane that takes a while to reach holds up
+# neither OmniMem nor the boot. That matters on AWS: cloud-init runs a
+# launch's user data script after multi-user.target, and that script is what
+# writes the code.
+[Unit]
+Description=OmniMem: enrol with OmniMem Cloud from the code this instance was launched with
+After=network-online.target omnimem-instance.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Root, to read a file only root can and to take the code out of it. The
+# script runs omnimem itself as the omnimem user.
+Environment=OMNIMEM_ENV_FILE=/var/lib/omnimem/settings/omnimem.env
+ExecStart=/usr/lib/omnimem/cloud/enrol
+TimeoutStartSec=600
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+ProtectSystem=strict
+ReadWritePaths=-/etc/omnimem /var/lib/omnimem
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

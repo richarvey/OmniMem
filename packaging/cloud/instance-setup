@@ -7,11 +7,12 @@
 #    gets its own, and none exists before first boot. An image someone makes
 #    of their own configured instance keeps the token it has.
 #
-# 2. When starting the server, ask the metadata service which names and addresses
-#    this instance answers to and hand them to the service as extra allowed
-#    hosts, since OmniMem refuses a Host it wasn't told about and a stopped
-#    and started instance comes back with a new address. Whatever
-#    MCP_ALLOWED_HOSTS the settings file already lists is kept.
+# 2. When starting the server, ask the metadata service (AWS's or Google's)
+#    which names and addresses this instance answers to and hand them to the
+#    service as extra allowed hosts, since OmniMem refuses a Host it wasn't
+#    told about and a stopped and started instance comes back with a new
+#    address. Whatever MCP_ALLOWED_HOSTS the settings file already lists is
+#    kept.
 #
 # Nothing here prints the token: boot output ends up in the console log,
 # which anyone allowed to describe the instance can read. `sudo omnimem-info`
@@ -61,10 +62,27 @@ aws_names() {
     done
 }
 
+# Google Compute Engine, whose metadata server wants its header and answers
+# 404 for an address the instance doesn't have.
+on_google() {
+    [ -n "${OMNIMEM_GCE_METADATA:-}" ] ||
+        grep -qs '^Google' /sys/class/dmi/id/product_name
+}
+google_names() {
+    on_google || return 0
+    for item in hostname name network-interfaces/0/ip \
+        network-interfaces/0/access-configs/0/external-ip; do
+        curl -sf -m 2 -H 'Metadata-Flavor: Google' \
+            "${OMNIMEM_GCE_METADATA:-http://169.254.169.254}/computeMetadata/v1/instance/$item" || true
+        echo
+    done
+}
+
 names="$(
     {
         printf '%s\n' "${MCP_ALLOWED_HOSTS-$(setting MCP_ALLOWED_HOSTS)}" | tr ',' '\n'
         aws_names
+        google_names
     } | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
         awk 'NF && !seen[$0]++' | paste -sd, -
 )" || names=""

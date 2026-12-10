@@ -371,6 +371,14 @@ REMOTE
         *"ExitOnForwardFailure=yes -N -L 127.0.0.1:8765:127.0.0.1:8765"*"http://127.0.0.1:8765/mcp"*) ;;
         *) fail "omnimem-info doesn't give the SSH tunnel and loopback endpoint" ;;
     esac
+    # Enrolling from a launch code: the file is watched, and with no code
+    # the unit ran at this start and ended well, having sent nothing.
+    [ "$(on "$host" "systemctl is-active omnimem-enrol.path")" = active ] ||
+        fail "nothing is watching for an enrolment code"
+    [ "$(on "$host" "systemctl show -p Result --value omnimem-enrol.service")" = success ] ||
+        fail "omnimem-enrol.service did not end well on an instance with no code"
+    [ "$(on "$host" "sudo -u omnimem omnimem cloud status")" = "Not enrolled. Nothing is sent to OmniMem Cloud." ] ||
+        fail "an instance launched without a code is enrolled"
     # The token must not be in anything readable without signing in.
     aws ec2 get-console-output --instance-id "${ids[0]}" --latest --query Output --output text 2>/dev/null |
         grep "$token" >/dev/null && fail "the token is in the console output"
