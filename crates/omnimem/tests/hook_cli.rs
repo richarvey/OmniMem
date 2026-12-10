@@ -122,7 +122,15 @@ impl Scratch {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
+        // A hook that has already decided (no store to read, say) may exit
+        // before reading its input, and then the write meets a closed pipe.
+        // That is the hook's business, not a failure: its output is what is
+        // checked.
+        if let Err(error) = child.stdin.take().unwrap().write_all(stdin)
+            && error.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            panic!("writing the hook's input: {error}");
+        }
         child.wait_with_output().unwrap()
     }
 
