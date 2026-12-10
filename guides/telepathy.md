@@ -32,6 +32,8 @@ Enrolling makes a key that stays on the machine, and from then on the machine si
 
 In the dashboard, make a group (call it `home`, or `work`) and put the machines in it, then switch telepathy on for the group. A group is how you keep work and home apart: telepathy only ever syncs within one, and a group holds up to five machines.
 
+**Switching it on in the dashboard doesn't start anything by itself.** It lets the group sync; each machine still has to join, in steps 3 and 4, because the key that seals your memories is made on your machines and OmniMem Cloud never has it. Until a machine joins, `omnimem telepathy status` on it says "Not joined".
+
 ## Step 3: Join the first machine
 
 On whichever machine has the most in it:
@@ -40,7 +42,9 @@ On whichever machine has the most in it:
 omnimem telepathy join
 ```
 
-If it's never made a cloud backup key, joining makes one and prints a recovery code. **Write it down, somewhere that isn't this machine.** It's the same code that opens your cloud backups, and it's how the other machines join.
+Run every `omnimem telepathy` command the way that machine runs OmniMem: on a server installed from the `.deb` or `.rpm`, as its user (`sudo -u omnimem omnimem telepathy join`), and in the Flatpak through `flatpak run com.squarecows.OmniMem telepathy join`.
+
+If it's never made a cloud backup key, joining makes one and prints a recovery code. **Write it down, somewhere that isn't this machine.** It's the same code that opens your cloud backups, and it's how the other machines join. If it already has one (you switched backups on before), joining uses it and prints nothing new: your existing recovery code is the one.
 
 Joining queues everything already on the machine for the others. A running OmniMem notices within a minute; there's nothing to restart.
 
@@ -56,7 +60,7 @@ omnimem telepathy join --code-stdin
 
 It asks for the code; paste it and press Enter. It's read from stdin so it never ends up in your shell history.
 
-The second is pairing, which skips the code altogether. On a machine that has already joined:
+The second is pairing, which skips the code altogether. On a machine that has already joined (pairing from one that hasn't won't work, so do step 3 first):
 
 ```bash
 omnimem telepathy pair
@@ -71,6 +75,14 @@ omnimem telepathy join --pair 427-K7MQ-2XWD
 The two machines use the code to agree a key between themselves (it's SPAKE2, if you're curious) and the first one hands its key over, sealed. OmniMem Cloud carries their messages but can't test guesses at the code, and a wrong code is allowed twice more before the pairing closes. In the panel it's the **Add a machine** button on the joined machine and **Join by pairing** on the new one.
 
 A new machine doesn't replay every change the group ever made. It starts from the group's latest snapshot and reads what came after.
+
+**If this machine already has backups switched on**, it has a backup key of its own, and joining with another machine's key stops with "this instance already has a backup key, and it isn't that one". Every machine in a group shares one key, so this one has to give its own up first:
+
+```bash
+omnimem cloud backup forget-key
+```
+
+Then join again. The backups it made with its old key still open, but only with its old recovery code, so keep that if you might want one of them; from now on it backs up with the group's key, and the first machine's recovery code opens everything.
 
 ## Step 5: Check it's working
 

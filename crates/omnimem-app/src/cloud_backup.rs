@@ -250,7 +250,7 @@ pub fn setup(data_dir: &Path, code: Option<&str>) -> Result<BackupKey> {
     if let Some(have) = key(data_dir)? {
         return match wanted {
             Some(wanted) if wanted != have => bail!(
-                "this instance already has a backup key, and it isn't that one: `omnimem cloud backup forget-key` first if you mean to replace it"
+                "this instance already has a backup key, and it isn't that one. Its own backups are sealed with it, so if you replace it they open only with its old recovery code. To share the other key (joining a telepathy group, or carrying on another instance's backups), run `omnimem cloud backup forget-key` first, then try again"
             ),
             _ => Ok(have),
         };

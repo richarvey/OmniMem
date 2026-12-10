@@ -10,6 +10,7 @@ It's €7, £6 or $8 a month for a group of up to five machines (a year costs el
 
 - Each machine enrolled in OmniMem Cloud (`omnimem cloud enrol <code>`, see [cloud.md](cloud.md)).
 - The machines in one **group** in the dashboard, with telepathy switched on for that group. A group is how you keep work and home apart: telepathy only ever syncs within one. A group holds up to five machines.
+- Each machine **joined** (below). Switching telepathy on for the group only lets it sync: the key that seals everything is made on your machines, so OmniMem Cloud can't join one for you.
 - The same recovery code on every machine. It's the one `omnimem cloud backup setup` gave you, and if you haven't made one yet, joining makes it.
 - The same `EMBEDDING_MODEL` everywhere. Vectors never travel: each machine embeds what it receives, so they have to agree on the model.
 
@@ -27,7 +28,7 @@ If it has no backup key yet, it makes one and prints the recovery code. Keep it 
 omnimem telepathy join --code-stdin
 ```
 
-Or skip the code altogether. On a machine that has already joined, run:
+Or skip the code altogether. On a machine that has already joined (`pair` on one that hasn't won't work), run:
 
 ```bash
 omnimem telepathy pair
@@ -44,6 +45,8 @@ The first machine hands its key over, sealed, and the new one joins exactly as i
 A new machine doesn't have to work through every change the group ever made. It starts from the group's latest snapshot, then reads what came after. If the group's machines embed with a different `EMBEDDING_MODEL` from this one, joining says so and stops, since vectors don't travel and every machine has to agree.
 
 Joining queues every memory already on the machine, so what each one knew before reaches the others. A running OmniMem notices within a minute; there's nothing to restart.
+
+Every machine in a group shares one key. A machine whose backups were switched on before it joined already has a key of its own, and joining with another one stops with "this instance already has a backup key, and it isn't that one". `omnimem cloud backup forget-key` gives it up, then join again; its old backups open only with its old recovery code from then on. Joining the first machine reuses its key if it has one, and only makes (and prints) a new recovery code if it has none.
 
 `omnimem telepathy status` says whether this machine has joined, its group, whether telepathy is on there, the other machines and when each last sent and read, how far this one has read, and how much is waiting to go. If something has stopped it, it says why in words. The most likely one is that a machine was joined with a different recovery code: the group belongs to the first key that sent anything into it, and a machine with another key is turned away.
 
