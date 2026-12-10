@@ -48,7 +48,7 @@
 //! sealed    = ChaCha20-Poly1305(key, nonce, aad {id}, the JSON below)
 //!   {"v": 2, "serial": 3, "kind": "cloudflared",
 //!    "tunnel_id": "<uuid>", "token": "<cloudflared tunnel token>",
-//!    "public_url": "https://brave-otter.tunnel.omnimem.cloud"}
+//!    "public_url": "https://brave-otter-t.omnimem.cloud"}
 //! ```
 //!
 //! Version 1 offers (WireGuard, in 7.2.0's release candidates) are refused

@@ -56,6 +56,8 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here
 
 `OAUTH_BASE_URL` has to be https (plain http is only accepted for localhost) with no query string or fragment. If OAuth is switched on and any of those four are missing or wrong, OmniMem refuses to start: it never runs without the OAuth you asked for. 6.x logged a warning and carried on, and you found out when claude.ai couldn't connect.
 
+With [OmniMem Cloud's tunnel](cloud.md#a-tunnel-from-the-dashboard) on, the tunnel's address is answered as one more `OAUTH_BASE_URL` entry without you listing it, and `OAUTH_BASE_URL` can be left empty: OAuth then takes the address of the tunnel in force when OmniMem starts (with no tunnel at start, it still refuses).
+
 Add the connector in claude.ai with your `https://mcp.yourdomain.com/mcp` URL and it does the rest: discovery, registration, the browser login and the tokens. Mistral's Le Chat (Intelligence, Connectors, Custom MCP Connector, OAuth 2.1) works the same way.
 
 ### The routes it serves
@@ -172,7 +174,7 @@ FastMCP's `FASTMCP_HTTP_ALLOWED_HOSTS` and `FASTMCP_HTTP_ALLOWED_ORIGINS` JSON-a
 
 Each of these has OmniMem's machine call out, so it needs no inbound port and no public address, and can sit behind a NAT:
 
-- **[OmniMem Cloud's tunnel](cloud.md#a-tunnel-from-the-dashboard)**: enrol the instance and switch a tunnel on in the dashboard. OmniMem runs Cloudflare's `cloudflared` itself and answers at a name under `tunnel.omnimem.cloud`, with nothing to set up on the machine
+- **[OmniMem Cloud's tunnel](cloud.md#a-tunnel-from-the-dashboard)**: enrol the instance and switch a tunnel on in the dashboard. OmniMem runs Cloudflare's `cloudflared` itself and answers at a name ending in `-t.omnimem.cloud`, with nothing to set up on the machine
 - **[A Cloudflare Tunnel of your own](../guides/omnimem-setup-linux-cloudflare.md)**: your own domain on Cloudflare, and `cloudflared` run as a service beside OmniMem
 - **[Tailscale](../guides/omnimem-setup-linux-tailscale.md)**: your own tailnet, with Funnel for clients outside it such as claude.ai
 

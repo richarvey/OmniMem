@@ -97,6 +97,48 @@ async fn without_a_settings_file_there_is_nothing_to_configure() {
     assert!(page.contains("aria-current=\"page\"><span class=\"nav-label\">Configuration"));
 }
 
+/// Inside the Flatpak the page offers the line that puts an `omnimem`
+/// command on the PATH; anywhere else there's a real binary, and no line.
+#[tokio::test]
+async fn the_terminal_line_is_offered_inside_the_flatpak_only() {
+    let dir = scratch();
+    let file = dir.0.join("omnimem.env");
+    std::fs::write(&file, "").unwrap();
+    let panel = Panel::new();
+    panel.set_settings_path(file);
+    let wrapper = "exec flatpak run --command=omnimem com.squarecows.OmniMem";
+
+    // SAFETY: no other test in this binary sets FLATPAK_ID or depends on it.
+    unsafe { std::env::remove_var("FLATPAK_ID") };
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains("Use omnimem in a terminal"), "{page}");
+    assert!(!page.contains(wrapper));
+
+    // SAFETY: as above. An empty FLATPAK_ID is no sandbox.
+    unsafe { std::env::set_var("FLATPAK_ID", "") };
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains("Use omnimem in a terminal"), "{page}");
+
+    // SAFETY: as above.
+    unsafe { std::env::set_var("FLATPAK_ID", "com.squarecows.OmniMem") };
+    let inside = text(&get(&panel, "/configuration").await);
+    let unsettled = text(&get(&Panel::new(), "/configuration").await);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("FLATPAK_ID") };
+    for page in [&inside, &unsettled] {
+        assert!(page.contains("Use omnimem in a terminal"), "{page}");
+        assert!(page.contains(wrapper), "{page}");
+        assert!(
+            page.contains(r#"data-copy-target="flatpak-command""#),
+            "{page}"
+        );
+    }
+    assert!(
+        inside.contains("~/.local/bin/omnimem"),
+        "says where the script goes"
+    );
+}
+
 #[tokio::test]
 async fn settings_go_to_the_file_and_secrets_to_the_keychain() {
     let dir = scratch();
@@ -288,4 +330,46 @@ async fn on_a_server_secrets_go_into_the_settings_file_and_stay_hidden() {
             .unwrap()
             .contains("OAUTH_ADMIN_PASSWORD")
     );
+}
+
+/// While OmniMem Cloud's tunnel is on, the two settings its address counts
+/// for say so; without one, nothing on the page mentions it.
+#[tokio::test]
+async fn the_tunnels_address_shows_beside_the_settings_it_counts_for() {
+    let dir = scratch();
+    let file = dir.0.join("omnimem.env");
+    std::fs::write(&file, "").unwrap();
+    let panel = Panel::new();
+    panel.set_settings_path(file);
+    let address = "https://keen-beaver-t.omnimem.cloud";
+
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains("also-MCP_PUBLIC_URL"), "{page}");
+    assert!(!page.contains("also-"), "no note without a tunnel");
+
+    let cell = Arc::new(Mutex::new(Some(omnimem_settings::TunnelReport {
+        state: omnimem_settings::TunnelState::Connected,
+        public_url: address.into(),
+        cloudflared: None,
+        reason: None,
+    })));
+    panel.set_tunnel_status(cell.clone());
+    let page = text(&get(&panel, "/configuration").await);
+    for name in ["MCP_PUBLIC_URL", "OAUTH_BASE_URL"] {
+        assert!(
+            page.contains(&format!(r#"aria-describedby="help-{name} also-{name}""#)),
+            "{name}: {page}"
+        );
+        assert!(
+            page.contains(&format!(
+                r#"id="also-{name}">Also <span class="mono">{address}</span>, from OmniMem Cloud"#
+            )),
+            "{name}: {page}"
+        );
+    }
+    assert_eq!(page.matches(address).count(), 2, "{page}");
+
+    *cell.lock().unwrap() = None;
+    let page = text(&get(&panel, "/configuration").await);
+    assert!(!page.contains(address), "gone with the tunnel");
 }

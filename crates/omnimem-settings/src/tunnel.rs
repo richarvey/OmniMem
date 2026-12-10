@@ -13,7 +13,7 @@ use crate::pages::starting;
 use crate::render::page as render;
 use crate::{PanelState, TunnelReport};
 
-fn running(state: &PanelState) -> Option<TunnelReport> {
+pub(crate) fn running(state: &PanelState) -> Option<TunnelReport> {
     state
         .tunnel_status()
         .lock()

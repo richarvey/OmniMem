@@ -155,7 +155,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "Public URL",
                 Kind::Text,
                 "",
-                "Where clients reach the server through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted.",
+                "Where clients reach the server through a proxy or tunnel, comma separated for more than one. Their hosts and origins are trusted. While OmniMem Cloud's tunnel is on, its address counts as one of them without being listed here.",
             ),
             setting(
                 "MCP_ALLOWED_HOSTS",
@@ -230,7 +230,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "OAuth base URL",
                 Kind::Text,
                 "",
-                "The https address clients reach OmniMem at, such as https://mcp.example.com. Required for OAuth. List several, comma separated, to sign clients in on each (a Tailscale name and a Cloudflare one, say): each is answered with the address it used. * answers any host the allowed hosts let in, with its own address. Listed hosts and origins are trusted.",
+                "The https address clients reach OmniMem at, such as https://mcp.example.com. Required for OAuth, unless OmniMem Cloud's tunnel is on when OmniMem starts: left empty, the tunnel's address is used. While the tunnel is on, its address is answered as one more entry. List several, comma separated, to sign clients in on each (a Tailscale name and a Cloudflare one, say): each is answered with the address it used. * answers any host the allowed hosts let in, with its own address. Listed hosts and origins are trusted.",
             ),
             setting(
                 "OAUTH_ADMIN_USER",
@@ -797,7 +797,7 @@ const GROUPS: &[(&str, &[Setting])] = &[
                 "cloudflared program",
                 Kind::Text,
                 "",
-                "The cloudflared that runs OmniMem Cloud's tunnel. Empty looks for one on this machine, and failing that downloads the release OmniMem pins into its data folder, checked against its SHA-256.",
+                "The cloudflared that runs OmniMem Cloud's tunnel. Empty looks for one on this machine, and failing that downloads the release OmniMem pins into its data folder, checked against its SHA-256. Leave it empty in the Flatpak, whose sandbox can't see programs installed on the machine.",
             ),
             setting(
                 "CLOUD_BACKUP",
@@ -1020,11 +1020,29 @@ fn validate(setting: &Setting, value: &str) -> Result<(), String> {
     }
 }
 
+/// The line that gives a Flatpak install a plain `omnimem` command: a
+/// wrapper in `~/.local/bin` that runs the app's own binary, since the
+/// sandbox has no way to put one on the machine's PATH itself.
+const FLATPAK_COMMAND_LINE: &str = r#"mkdir -p ~/.local/bin && printf '#!/bin/sh\nexec flatpak run --command=omnimem com.squarecows.OmniMem "$@"\n' > ~/.local/bin/omnimem && chmod +x ~/.local/bin/omnimem"#;
+
+/// The wrapper line, inside the Flatpak only. `FLATPAK_ID` is set by
+/// Flatpak, not a setting, so it is read from the process environment as
+/// `omnimem_app::daydream::refuse_in_flatpak` reads it.
+fn flatpak_command_line() -> Option<&'static str> {
+    std::env::var_os("FLATPAK_ID")
+        .is_some_and(|id| !id.is_empty())
+        .then_some(FLATPAK_COMMAND_LINE)
+}
+
 fn unavailable(state: &PanelState) -> Response {
     page(
         state.templates(),
         "configuration.html",
-        context! { current_page => "configuration", available => false },
+        context! {
+            current_page => "configuration",
+            available => false,
+            flatpak_command => flatpak_command_line(),
+        },
     )
 }
 
@@ -1061,6 +1079,14 @@ pub(crate) async fn form(
         Err(problem) => (BTreeMap::new(), Some(problem)),
     };
     let mut keychain_error = None;
+    // While OmniMem Cloud's tunnel is on, its address counts for these two
+    // without being written to them, so the page says so beside them.
+    let tunnel_url = crate::tunnel::running(&state).map(|report| report.public_url);
+    let also_url = |name: &str| {
+        matches!(name, "MCP_PUBLIC_URL" | "OAUTH_BASE_URL")
+            .then(|| tunnel_url.clone())
+            .flatten()
+    };
     let groups: Vec<Value> = GROUPS
         .iter()
         .map(|(title, group)| {
@@ -1085,6 +1111,7 @@ pub(crate) async fn form(
                         "value": if s.kind == Kind::Secret { "" } else { values.get(s.name).map_or("", String::as_str) },
                         "stored": stored,
                         "overridden": std::env::var_os(s.name).is_some(),
+                        "also_url": also_url(s.name),
                     })
                 })
                 .collect();
@@ -1104,6 +1131,7 @@ pub(crate) async fn form(
             secret_place => store.as_ref().map_or("the system keychain", |s| s.place()),
             message => query.get("message"),
             error => file_error.or_else(|| query.get("error").cloned()),
+            flatpak_command => flatpak_command_line(),
         },
     )
 }
@@ -1210,6 +1238,33 @@ fn save_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Flatpak's terminal line, run by a real `sh` with a scratch home,
+    /// writes the wrapper exactly, quotes and all, and leaves it executable.
+    #[cfg(unix)]
+    #[test]
+    fn the_flatpak_line_writes_a_working_wrapper() {
+        use std::os::unix::fs::PermissionsExt;
+        let home =
+            std::env::temp_dir().join(format!("omnimem-flatpak-line-{}", ulid::Ulid::generate()));
+        std::fs::create_dir_all(&home).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(FLATPAK_COMMAND_LINE)
+            .env("HOME", &home)
+            .status()
+            .unwrap();
+        let wrapper = home.join(".local/bin/omnimem");
+        let written = std::fs::read_to_string(&wrapper);
+        let mode = std::fs::metadata(&wrapper).map(|m| m.permissions().mode());
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(status.success());
+        assert_eq!(
+            written.unwrap(),
+            "#!/bin/sh\nexec flatpak run --command=omnimem com.squarecows.OmniMem \"$@\"\n"
+        );
+        assert_ne!(mode.unwrap() & 0o100, 0, "its owner may run it");
+    }
 
     #[test]
     fn the_catalogue_is_consistent() {

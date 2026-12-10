@@ -80,7 +80,7 @@ Two things to know:
 
 ## A tunnel from the dashboard
 
-An enrolled instance can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance is running a Cloudflare Tunnel and answers at the name the dashboard shows, such as `https://brave-otter.tunnel.omnimem.cloud/mcp`. Switch it off and the tunnel stops. It works wherever OmniMem runs: a server, the Docker image, or the desktop app on a Mac, Windows or Linux.
+An enrolled instance can be given a public address from the dashboard, with nobody signing in to it. Switch the tunnel on there and within a minute or so the instance is running a Cloudflare Tunnel and answers at the name the dashboard shows, such as `https://brave-otter-t.omnimem.cloud/mcp`. Switch it off and the tunnel stops. It works wherever OmniMem runs: a server, the Docker image, or the desktop app on a Mac, Windows or Linux.
 
 It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This is the one way enrolling lets anything reach your instance, so here is exactly what it can and can't do:
 
@@ -89,6 +89,10 @@ It is on for every enrolled instance unless you set `CLOUD_TUNNEL=false`. This i
 - **What comes down the tunnel still needs your token.** The tunnel is another way to the same `/mcp`, with the same `MCP_AUTH_TOKEN` or OAuth in front of it. Without either, the instance asks for no tunnel at all
 - **The settings panel treats the tunnel as the internet.** `cloudflared` hands requests over on loopback, but OmniMem gives the tunnel a listener of its own, so nothing that arrives through it counts as this machine: the panel opens through it only over HTTPS, and only with a sign-in
 - **If the control plane can't be reached, nothing changes.** A tunnel that is up stays up
+
+While a tunnel is on, its address counts as one of yours without being typed anywhere. It is let in as if `MCP_PUBLIC_URL` listed it, and with OAuth on it is one more `OAUTH_BASE_URL` entry, so claude.ai signing in through the tunnel is shown documents naming the tunnel's address and gets a token that works there. The Configuration page shows the address beside both settings while the tunnel is on.
+
+OAuth can even go without `OAUTH_BASE_URL`: switched on with it empty, OAuth takes the address of the tunnel in force when OmniMem starts, and says so in the log. Nothing is written to your settings, so this needs the tunnel at every start, and without one OmniMem refuses to start, as it always has with OAuth half set up. A tunnel is only asked for once a token or OAuth is in place, so the first time round set `MCP_AUTH_TOKEN`, let the tunnel come up, then switch OAuth on and restart. If the tunnel's address changes while OmniMem runs, requests through the tunnel are answered at the new one straight away; the listener on the machine itself keeps naming the old one until a restart.
 
 ### cloudflared
 

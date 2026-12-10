@@ -119,6 +119,8 @@ Skill exports, backups and `feeds.yml` download through the browser like any oth
 
 The Configuration page edits the settings file, grouped as MCP server, OAuth, the settings panel, Claude, recall, the audit log, session logs, RSS, skills, embeddings, updates, OmniMem Cloud, and the dashboard and telemetry pages. Each setting shows its default, and a note when a real environment variable is overriding it. The [configuration reference](configuration.md) lists them all.
 
+In the Flatpak the page starts with **Use omnimem in a terminal**: a line to paste once that writes a small `~/.local/bin/omnimem` script, so the command works in a terminal as it does with every other install. See [the omnimem command, from the Flatpak](quick-start.md#the-omnimem-command-from-the-flatpak).
+
 | What | Where it goes |
 |---|---|
 | Ordinary settings | Validated together and written to the settings file: `omnimem.env` in the data folder on a desktop, or whichever file the server loaded (`OMNIMEM_ENV_FILE`). Nothing is written if any value is refused, and hand-written lines the page doesn't know about are kept |

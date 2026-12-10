@@ -233,9 +233,27 @@ fn cloudflared_path_comes_first_and_must_be_a_file() {
     assert_eq!(found.source, Source::Setting);
     assert!(found.describe().contains("CLOUDFLARED_PATH"));
     drop(_env);
-    let _env = crate::TestEnv::set(&[(CLOUDFLARED_PATH, Some(dir.join("nope").as_os_str()))]);
+    let _env = crate::TestEnv::set(&[
+        (CLOUDFLARED_PATH, Some(dir.join("nope").as_os_str())),
+        ("FLATPAK_ID", None),
+    ]);
     let problem = find(&dir).unwrap_err().to_string();
     assert!(problem.contains("isn't a file"), "{problem}");
+    drop(_env);
+    // In the Flatpak the machine's programs are out of sight, and it says so.
+    let _env = crate::TestEnv::set(&[
+        (
+            CLOUDFLARED_PATH,
+            Some(dir.join("on-the-machine").as_os_str()),
+        ),
+        ("FLATPAK_ID", Some("com.squarecows.OmniMem".as_ref())),
+    ]);
+    let problem = find(&dir).unwrap_err().to_string();
+    assert!(problem.contains("sandbox can't see"), "{problem}");
+    assert!(
+        problem.contains("leave CLOUDFLARED_PATH empty"),
+        "{problem}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

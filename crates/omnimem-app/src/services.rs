@@ -176,6 +176,7 @@ fn serve_until_shutdown(
     // A certificate OmniMem fetches itself (MCP_ACME_DOMAIN) and its
     // account live beside the database.
     config.tls.keep_in(data_dir(db).join("acme"));
+    let config = oauth_at_the_tunnel(config, &data_dir(db));
     config.validate()?;
     // An enrolled instance runs the tunnel OmniMem Cloud offers it, when it
     // offers one. Never without a token or OAuth, which can't change while
@@ -359,6 +360,32 @@ fn serve_until_shutdown(
         error!("the enrichment worker panicked");
     }
     served
+}
+
+/// OAuth switched on without `OAUTH_BASE_URL` takes OmniMem Cloud's
+/// tunnel's address as its own, when an offer is in force as OmniMem starts
+/// (and the tunnel isn't switched off here). Nothing is written to the
+/// settings: without a tunnel next time, it is refused as it always was.
+/// Read once: a tunnel offered later doesn't turn OAuth on until a restart,
+/// though a new address for one in force is answered through the tunnel
+/// (`serve_on_tunnel`).
+fn oauth_at_the_tunnel(mut config: ServerConfig, data_dir: &Path) -> ServerConfig {
+    if !matches!(config.oauth, omnimem_mcp::OAuthSetup::NoBaseUrl(_))
+        || !crate::cloud_tunnel::enabled()
+    {
+        return config;
+    }
+    let Some((applied, _)) = crate::cloud_tunnel::in_force(data_dir) else {
+        return config;
+    };
+    config.oauth = config.oauth.reached_at(&applied.public_url);
+    if matches!(config.oauth, omnimem_mcp::OAuthSetup::On(_)) {
+        info!(
+            public_url = %applied.public_url,
+            "OAUTH_BASE_URL isn't set: OAuth uses OmniMem Cloud's tunnel's address"
+        );
+    }
+    config
 }
 
 /// How often a process that isn't the folder's enrichment worker looks to
@@ -643,8 +670,11 @@ async fn serve_on_tunnel(
             TcpListener::from_std(copy)
         })
         .context("taking up the tunnel's listener")?;
+    // The tunnel's address counts as MCP_PUBLIC_URL and, with OAuth on, as
+    // one more OAUTH_BASE_URL entry, so a client signing in through the
+    // tunnel is shown documents naming the address it used.
     let mut config = server.config.clone();
-    config.public_urls.push(public_url.to_owned());
+    config.also_reached_at(public_url);
     config.through_tunnel = true;
     omnimem_mcp::serve_also(
         server.engine.clone(),
