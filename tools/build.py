@@ -47,6 +47,7 @@ DESCRIPTIONS = {
     "gitlab-duo": "Connect GitLab Duo in VS Code or JetBrains to OmniMem: the MCP config, its authentication catch with custom headers, and known quirks.",
     "kiro": "Connect Kiro, AWS's AI IDE, to OmniMem over Streamable HTTP: the MCP config, user or project scope, Kiro's MCP panel and known quirks.",
     "lumo": "Connect Lumo, Proton's private AI assistant, to OmniMem: OAuth 2.1 over HTTPS, the trailing slash its server URL needs, and troubleshooting.",
+    "lumo-code": "Connect Lumo Code, Proton's private coding agent, to OmniMem: one lumo mcp add, the access token, which tools ask first, and a hook that briefs every session.",
     "opencode": "Connect OpenCode to OmniMem as a remote MCP server, with an access token or OAuth: the config file, where it lives, and known quirks.",
     "open-design": "Connect Open Design to OmniMem over OAuth 2.1 as a public client: switch on OAuth, add HTTPS, add the server in Open Design and sign in.",
     "docker": "Run OmniMem in Docker: one container, one volume, one port. Quick start, Compose, RSS feeds, reverse proxy or OAuth, pinning, updates and backups.",
@@ -63,7 +64,7 @@ DESCRIPTIONS = {
 # Which guides point at which: a client guide needs OmniMem running somewhere,
 # a host guide ends with connecting an agent.
 HOSTS = ["macos", "windows", "docker", "raspberry-pi", "aws-linux", "gcp-linux", "linux-tailscale", "linux-cloudflare"]
-CLIENTS = ["claude-code", "claude-desktop", "claude-ai", "cursor", "codex", "github-copilot", "gitlab-duo", "kiro", "lumo", "opencode", "open-design", "mistral"]
+CLIENTS = ["claude-code", "claude-desktop", "claude-ai", "cursor", "codex", "github-copilot", "gitlab-duo", "kiro", "lumo", "lumo-code", "opencode", "open-design", "mistral"]
 NEEDS_PUBLIC_HTTPS = {"claude-ai", "open-design", "mistral"}
 
 # The homepage's JSON-LD defines these; other pages point at them by @id.
@@ -317,6 +318,27 @@ def rewrite_links(markup, names):
     return re.sub(r'href="([^"]*)"', fix, markup)
 
 
+def copy_images(markup):
+    """Pictures a guide shows, under guides/images/ in the project, are copied
+    from the ref to the same place on the site, and the guide points at that
+    copy by its full path (a relative src would be read against
+    /guides/<slug>/). They load lazily, below the fold as most of them are."""
+    def fix(m):
+        src = m.group(1)
+        if re.match(r"[a-z]+:|/", src) or not src.startswith("images/"):
+            return m.group(0)
+        blob = subprocess.run(["git", "show", f"{REF}:guides/{src}"], cwd=ROOT, check=True, capture_output=True).stdout
+        target = ROOT / "guides" / src
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(blob)
+        # A PNG's size is in its header: given, the page doesn't jump as it loads.
+        size = ""
+        if blob[:8] == b"\x89PNG\r\n\x1a\n":
+            size = f' width="{int.from_bytes(blob[16:20], "big")}" height="{int.from_bytes(blob[20:24], "big")}"'
+        return f'src="/guides/{src}"{size} loading="lazy" decoding="async"'
+    return re.sub(r'src="([^"]*)"', fix, markup)
+
+
 def guide_date(name):
     out = git("log", "-1", "--format=%cs", REF, "--", f"guides/{name}").strip()
     return out or datetime.date.today().isoformat()
@@ -369,7 +391,7 @@ def build_guides():
 
     for name in names:
         md = git("show", f"{REF}:guides/{name}")
-        body = rewrite_links(tidy(pandoc(md)), names)
+        body = copy_images(rewrite_links(tidy(pandoc(md)), names))
         h1 = re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S)
         title = plain(h1.group(1))
         first_p = re.search(r"<p>(.*?)</p>", body, re.S)
