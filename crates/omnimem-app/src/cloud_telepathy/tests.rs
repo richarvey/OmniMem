@@ -1161,7 +1161,7 @@ fn converge(seed: u64) {
         batches.swap(i, dice.below(i + 1));
     }
     for batch in &batches {
-        assert!(late.apply(GROUP, batch, &batch.from).unwrap());
+        assert!(late.apply(GROUP, batch, &batch.from).unwrap().is_some());
     }
     assert_eq!(synced(&d), expected, "seed {seed}, out of order");
 
@@ -2917,4 +2917,174 @@ fn joining_with_only_the_sync_key_keeps_no_backup_key() {
     );
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&other).ok();
+}
+
+// -- a sync a person asks for -----------------------------------------------
+
+/// Sync now says how many changes went each way, and a group that is off is
+/// a problem to the person who asked, where the loop only waits.
+#[test]
+fn a_sync_now_counts_what_it_sent_and_read() {
+    let cloud = Cloud::default();
+    let a = machine("inst_a");
+    let b = machine("inst_b");
+    a.set_fields("mem:episodic:01A", &fields(&[("content", "one")]))
+        .unwrap();
+    a.set_fields("mem:episodic:01B", &fields(&[("content", "two")]))
+        .unwrap();
+    let moved = me(&a, &cloud.relay("inst_a")).sync_now().unwrap();
+    assert_eq!((moved.sent, moved.read, moved.more), (2, 0, false));
+
+    b.set_fields("mem:episodic:01C", &fields(&[("content", "three")]))
+        .unwrap();
+    let moved = me(&b, &cloud.relay("inst_b")).sync_now().unwrap();
+    assert_eq!((moved.sent, moved.read), (1, 2));
+    assert_eq!(
+        b.get("mem:episodic:01A").unwrap().unwrap()["content"],
+        "one"
+    );
+    // Nothing new: nothing moved, and that is an answer too.
+    let moved = me(&b, &cloud.relay("inst_b")).sync_now().unwrap();
+    assert_eq!((moved.sent, moved.read), (0, 0));
+
+    cloud.0.lock().unwrap().off = true;
+    let problem = me(&a, &cloud.relay("inst_a")).sync_now().unwrap_err();
+    assert!(
+        why(&problem).contains("telepathy is off for this machine's group"),
+        "{problem:#}"
+    );
+    assert!(a.get("mem:episodic:01C").unwrap().is_none());
+}
+
+/// A stand-in for the loop: takes requests to sync as `run` does, against
+/// the in-process relay, until `stop`.
+fn serve_syncs(store: &Store, dir: &Path, relay: &FakeRelay, stop: &AtomicBool) {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        serve_sync(store, dir, || me(store, relay).sync_now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The panel's Sync now (and the command, which calls the same function)
+/// asks the loop, which does it and says what moved; the page shows it
+/// after.
+#[test]
+fn a_sync_asked_for_is_done_by_the_loop_and_says_what_moved() {
+    use omnimem_settings::Telepathy as _;
+    let dir = enrolled_folder("syncnow");
+    let engine = unjoined_engine();
+    let panel = ForPanel::new(engine.clone(), dir.clone());
+    panel.join(None, false).unwrap();
+    assert!(panel.status().unwrap().last_sync.is_none());
+    let store = engine.store();
+    store
+        .set_fields("mem:episodic:01MINE", &fields(&[("content", "my own")]))
+        .unwrap();
+    // Another machine's change is waiting at the relay.
+    let cloud = Cloud::default();
+    let other = machine("inst_b");
+    other
+        .set_fields("mem:episodic:01THEIRS", &fields(&[("content", "theirs")]))
+        .unwrap();
+    sync(&other, &cloud.relay("inst_b"));
+
+    let relay = cloud.relay("inst_panel");
+    let stop = AtomicBool::new(false);
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| serve_syncs(store, &dir, &relay, &stop));
+        let done = panel.sync_now();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        done
+    })
+    .unwrap();
+    assert_eq!((done.sent, done.read, &done.problem), (1, 1, &None));
+    assert_eq!(
+        done.said,
+        "Synced. Sent 1 change and read 1 from your other machines."
+    );
+    assert_eq!(
+        store.get("mem:episodic:01THEIRS").unwrap().unwrap()["content"],
+        "theirs"
+    );
+    assert!(!sync_request_path(&dir).exists());
+    assert_eq!(panel.status().unwrap().last_sync, Some(done));
+
+    // Leaving forgets how the last one went.
+    panel.leave().unwrap();
+    assert!(synced_now(store).is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A sync that was tried and couldn't is told to whoever asked in words,
+/// and is the answer, not an error of the asking.
+#[test]
+fn a_sync_that_couldnt_says_why() {
+    use omnimem_settings::Telepathy as _;
+    let dir = enrolled_folder("syncoff");
+    let engine = unjoined_engine();
+    let panel = ForPanel::new(engine.clone(), dir.clone());
+    panel.join(None, false).unwrap();
+    let store = engine.store();
+    let stop = AtomicBool::new(false);
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                serve_sync(store, &dir, || Err(refused(402)));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let done = panel.sync_now();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        done
+    })
+    .unwrap();
+    assert_eq!(
+        done.problem.as_deref(),
+        Some("telepathy is off for this group in OmniMem Cloud")
+    );
+    assert_eq!(
+        done.said,
+        "Telepathy couldn't sync: telepathy is off for this group in OmniMem Cloud."
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Asking never syncs by itself: with no OmniMem running it says so and
+/// takes its request back, an older sync's result isn't taken for this
+/// one's, and a machine that isn't enrolled or hasn't joined is told before
+/// anything is asked.
+#[test]
+fn asking_for_a_sync_with_nothing_running_says_so() {
+    use omnimem_settings::Telepathy as _;
+    let short = Duration::from_millis(300);
+    let dir = enrolled_folder("syncnobody");
+    let engine = unjoined_engine();
+    let store = engine.store();
+    let problem = request_sync_within(&dir, store, short, short).unwrap_err();
+    assert_eq!(problem.to_string(), NOT_JOINED);
+    assert!(!sync_request_path(&dir).exists());
+
+    ForPanel::new(engine.clone(), dir.clone())
+        .join(None, false)
+        .unwrap();
+    // A sync from before, which this asking must not take for its own.
+    std::fs::write(sync_request_path(&dir), b"sync").unwrap();
+    assert_eq!(serve_sync(store, &dir, || Ok(Moved::default())), Some(true));
+    assert!(synced_now(store).is_some());
+    std::thread::sleep(Duration::from_millis(5));
+
+    let problem = request_sync_within(&dir, store, short, short).unwrap_err();
+    assert!(
+        problem.to_string().contains("OmniMem has to be running"),
+        "{problem:#}"
+    );
+    assert!(!sync_request_path(&dir).exists());
+    // Nothing asked, nothing taken.
+    assert_eq!(serve_sync(store, &dir, || unreachable!()), None);
+
+    let nowhere = feeds_dir("syncnowhere");
+    let problem = request_sync_within(&nowhere, store, short, short).unwrap_err();
+    assert_eq!(problem.to_string(), NOT_ENROLLED);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&nowhere).ok();
 }

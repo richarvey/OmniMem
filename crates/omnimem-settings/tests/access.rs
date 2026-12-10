@@ -400,7 +400,7 @@ async fn a_change_must_come_from_the_panels_own_pages() {
     assert_eq!(older_browser.status(), StatusCode::OK);
 }
 
-/// The Telepathy page joins, pairs and leaves: it opens only with a panel
+/// The Telepathy page joins, pairs, syncs and leaves: it opens only with a panel
 /// session, and each of its actions needs the panel's own pages too. A
 /// refused one never reaches the app.
 #[tokio::test]
@@ -410,7 +410,7 @@ async fn telepathy_opens_only_to_a_session_and_takes_changes_only_from_the_panel
     assert_eq!(page.status(), StatusCode::SEE_OTHER);
     assert_eq!(location(&page), "/admin/login?next=/cloud/telepathy");
     let cookie = signed_in(&f).await;
-    for action in ["join", "join-pair", "pair", "leave"] {
+    for action in ["join", "join-pair", "pair", "sync", "leave"] {
         let uri = format!("/admin/cloud/telepathy/{action}");
         let post = |cookie: Option<&str>, site: &'static str| {
             let mut builder = request("POST", &uri, LOCAL)

@@ -97,7 +97,7 @@ pub use configuration::{
 };
 pub use telepathy::{
     Telepathy, TelepathyHeard, TelepathyJoined, TelepathyJoinedNow, TelepathyMachine,
-    TelepathyPairing, TelepathyStatus,
+    TelepathyPairing, TelepathyStatus, TelepathySynced,
 };
 
 /// Where the panel is served on the HTTP server, `$baseURL/admin`. Routes
@@ -458,6 +458,7 @@ impl Panel {
                 post(telepathy::join_by_pairing),
             )
             .route("/cloud/telepathy/pair", post(telepathy::pair))
+            .route("/cloud/telepathy/sync", post(telepathy::sync_now))
             .route("/cloud/telepathy/leave", post(telepathy::leave))
             .route(
                 "/configuration",

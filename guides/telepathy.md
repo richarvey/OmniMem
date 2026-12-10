@@ -80,6 +80,18 @@ omnimem telepathy status
 
 It tells you the group, whether telepathy is on there, every machine with when it last sent and last read, how far this one has read, what's waiting to go, and who fetches the feeds. If something has stopped it, it says why in words. The most likely one is a machine joined with a different recovery code: the group belongs to the first key that sent anything into it.
 
+If you've just changed something and want it across now, or it stopped and you've fixed why, ask for a sync instead of waiting for the next one:
+
+```bash
+omnimem telepathy sync
+```
+
+```
+Synced. Sent 3 changes and read 12 from your other machines.
+```
+
+The Telepathy page in the settings panel has the same thing as a **Sync now** button. Both ask the running OmniMem to do it, so the desktop app or `omnimem serve` has to be running. If it can't sync, it tells you why.
+
 Then try it for real. Log a dead end on one machine:
 
 ```

@@ -2,8 +2,8 @@
 //! whose owner has no shell on it, such as a hosted one. Where this machine
 //! stands (its group, the machines in it and when each last sent and read,
 //! how far it has read, what is waiting to go, why it stopped if it did,
-//! the conflicts waiting and who fetches the feeds), and joining, pairing
-//! and leaving. And what OmniMem Cloud can and can't see, in plain words.
+//! the conflicts waiting and who fetches the feeds), and joining, pairing,
+//! syncing now and leaving. And what OmniMem Cloud can and can't see, in plain words.
 //!
 //! The work is the app's (`omnimem-app/src/cloud_telepathy/panel.rs`),
 //! behind [`Telepathy`]; the panel knows nothing of keys or the relay. Each
@@ -92,6 +92,24 @@ pub struct TelepathyStatus {
     pub fetches_here: bool,
     /// The last pairing this machine opened, and how it went, in words.
     pub pairing: Option<String>,
+    /// How the last sync somebody asked for went (Sync now, or `omnimem
+    /// telepathy sync`).
+    pub last_sync: Option<TelepathySynced>,
+}
+
+/// A sync somebody asked for, and how it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TelepathySynced {
+    /// How it went, in a sentence.
+    pub said: String,
+    /// When it finished, in seconds.
+    pub at: u64,
+    /// Changes of this machine's sent.
+    pub sent: usize,
+    /// Changes read from the other machines.
+    pub read: usize,
+    /// Why it couldn't, in words.
+    pub problem: Option<String>,
 }
 
 /// What joining did.
@@ -138,6 +156,10 @@ pub trait Telepathy: Send + Sync {
     /// Open a pairing for another machine, and hand over the key when it
     /// answers, for ten minutes, without the page having to stay open.
     fn pair(&self, sync_key_only: bool) -> Result<TelepathyPairing, String>;
+    /// Send what is waiting and read what the group has, now, without
+    /// waiting for the next turn. An `Err` is a sync that was never tried;
+    /// one that was tried and failed says so in `problem`.
+    fn sync_now(&self) -> Result<TelepathySynced, String>;
     /// Stop: nothing more is recorded or sent, and every memory stays.
     /// Says whether this machine had joined.
     fn leave(&self) -> Result<bool, String>;
@@ -333,6 +355,19 @@ pub(crate) async fn pair(
     let sync_key_only = ticked(&form, "sync_key_only");
     match off_runtime(move || telepathy.pair(sync_key_only)).await {
         Ok(Ok(pairing)) => render(&state, &HashMap::new(), Shown::Pairing(pairing)).await,
+        Ok(Err(problem)) => with_message(true, &problem),
+        Err(failure) => failure,
+    }
+}
+
+/// POST `/cloud/telepathy/sync`: sync now, and say how it went.
+pub(crate) async fn sync_now(State(state): State<PanelState>) -> Response {
+    let telepathy = match telepathy(&state) {
+        Ok(telepathy) => telepathy,
+        Err(response) => return response,
+    };
+    match off_runtime(move || telepathy.sync_now()).await {
+        Ok(Ok(done)) => with_message(done.problem.is_some(), &done.said),
         Ok(Err(problem)) => with_message(true, &problem),
         Err(failure) => failure,
     }

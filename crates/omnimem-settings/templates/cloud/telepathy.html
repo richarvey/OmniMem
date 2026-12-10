@@ -8,6 +8,13 @@
     <h1>Telepathy</h1>
     <p class="page-intro">Keeps this OmniMem in step with your others. Each machine keeps its own memory, so hooks still answer from a file on the machine, and they send each other what changed through OmniMem Cloud, sealed on the machine before it leaves. Nobody there can read it.</p>
   </div>
+  {% if status and status.enrolled and status.joined %}
+  <div class="header-actions">
+    <form method="POST" action="{{ admin }}/cloud/telepathy/sync">
+      <button type="submit" class="btn btn-primary btn-sm">Sync now</button>
+    </form>
+  </div>
+  {% endif %}
 </header>
 
 {% if message %}
@@ -114,6 +121,7 @@
   <dl class="props">
     <div><dt>Joined</dt><dd>{{ j.joined_at|epoch_datetime }}, as <span class="mono">{{ j.instance_id }}</span></dd></div>
     <div><dt>Key</dt><dd><span class="mono">{{ j.key_id }}</span> {% if j.sync_key_only %}<span class="badge">sync key only</span>{% else %}<span class="text-dim">from the backup key</span>{% endif %}</dd></div>
+    <div><dt>Last asked to sync</dt><dd id="last-sync">{% if status.last_sync %}{% set s = status.last_sync %}<time>{{ s.at|epoch_datetime }}</time>: {% if s.problem %}<span class="indicator err">Couldn't</span> {{ s.problem }}{% else %}sent {{ s.sent|thousands }}, read {{ s.read|thousands }}{% endif %}{% else %}<span class="text-dim">not asked for yet. This machine syncs by itself while OmniMem runs; Sync now doesn't wait for its next turn.</span>{% endif %}</dd></div>
   </dl>
 </section>
 

@@ -47,7 +47,20 @@ Joining queues every memory already on the machine, so what each one knew before
 
 `omnimem telepathy status` says whether this machine has joined, its group, whether telepathy is on there, the other machines and when each last sent and read, how far this one has read, and how much is waiting to go. If something has stopped it, it says why in words. The most likely one is that a machine was joined with a different recovery code: the group belongs to the first key that sent anything into it, and a machine with another key is turned away.
 
-Everything here can be done from the settings panel too, on the **Telepathy** page in its Cloud section: joining with the recovery code or by pairing, showing a pairing code for another machine, where it stands, and leaving. That's how you'd set up an instance you have no shell on, such as a hosted one. [The guide](../guides/telepathy.md) walks through it.
+`omnimem telepathy sync` syncs now. A running OmniMem keeps in step by itself: while telepathy is on it sends a change within about ten seconds and hears of one from elsewhere as it arrives. But after a problem it waits before trying again, up to five minutes, and with telepathy off for the group it only asks every so often whether that has changed. `sync` skips the wait: one push and one pull, straight away, and it prints how many changes went each way.
+
+```bash
+omnimem telepathy sync
+```
+
+```
+Synced. Sent 3 changes and read 12 from your other machines.
+This machine has read to 482 of 482. Waiting to go: 0.
+```
+
+The command doesn't do the syncing itself. It asks the running OmniMem (the desktop app or `omnimem serve`) and waits for its answer, because two processes syncing one store at once would trip over each other, and only the running one can make what it reads searchable. So OmniMem has to be running: if nothing takes the request up within 30 seconds, the command says so. When the sync can't be done it says why and exits with an error: the machine isn't enrolled or hasn't joined, it is in no group, telepathy is off for the group (not switched on, or not paid for), OmniMem Cloud can't be reached, or one of the reasons under [When it stops](#when-it-stops).
+
+Everything here can be done from the settings panel too, on the **Telepathy** page in its Cloud section: joining with the recovery code or by pairing, showing a pairing code for another machine, where it stands, **Sync now**, and leaving. That's how you'd set up an instance you have no shell on, such as a hosted one. [The guide](../guides/telepathy.md) walks through it.
 
 `omnimem telepathy leave` stops it. Nothing more is recorded or sent, and every memory on the machine stays exactly as it is, including the ones that arrived from elsewhere. They're yours.
 

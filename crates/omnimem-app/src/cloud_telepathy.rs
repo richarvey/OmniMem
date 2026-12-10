@@ -108,6 +108,8 @@ const STATUS_KEY: &str = "meta:telepathy:status";
 /// The memories that never left this machine (the relay refused them as too
 /// large): a snapshot leaves them out, and catching up from one keeps them.
 const LOCAL_KEY: &str = "meta:telepathy:local";
+/// How the last sync a person asked for went ([`SyncedNow`]).
+const SYNCED_KEY: &str = "meta:telepathy:synced";
 
 /// The smallest padded plaintext, and padding's step: a power of two.
 const PAD_LEAST: usize = 1024;
@@ -1029,6 +1031,7 @@ pub fn leave(data_dir: &Path, store: &Store) -> Result<bool> {
     let _ = std::fs::remove_file(sync_key_path(data_dir));
     let _ = store.kv_delete(POSITION_KEY);
     let _ = store.kv_delete(STATUS_KEY);
+    let _ = store.kv_delete(SYNCED_KEY);
     let _ = store.kv_delete(LOCAL_KEY);
     let _ = store.kv_delete(feeds::SEEN_KEY);
     if had_file || had_store {
@@ -1151,6 +1154,14 @@ fn keep_status(store: &Store, status: &Status) {
     }
 }
 
+/// Say on the status why this machine stopped, after the turn's ask.
+fn note_stopped(store: &Store, problem: &anyhow::Error) {
+    let mut status = self::status(store).unwrap_or_default();
+    status.stopped = Some(why(problem));
+    status.at = now();
+    keep_status(store, &status);
+}
+
 /// What a 409 at push means, said plainly.
 pub const ANOTHER_KEY: &str = "this group was started with another recovery code: join every machine with the same one (`omnimem telepathy join --code-stdin`)";
 
@@ -1223,10 +1234,22 @@ pub struct Telepath<'a> {
     pub fetches_feeds: bool,
 }
 
+/// What a turn moved: changes of this machine's sent, and changes read
+/// from the others (memories, forgets and suppressed topics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Moved {
+    pub sent: usize,
+    pub read: usize,
+    /// The relay has more to read than this turn took.
+    pub more: bool,
+}
+
 /// What a pull did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullReport {
     pub applied: usize,
+    /// Memories, forgets and suppressed topics those batches changed here.
+    pub changes: usize,
     /// Batches that didn't open, or opened as nothing, and were passed over.
     pub refused: usize,
     pub head: u64,
@@ -1319,8 +1342,11 @@ impl Telepath<'_> {
             if batch.from != self.instance_id {
                 let label = labels.get(&batch.from).unwrap_or(&batch.from);
                 match self.apply(group_id, batch, label)? {
-                    true => report.applied += 1,
-                    false => report.refused += 1,
+                    Some(changes) => {
+                        report.applied += 1;
+                        report.changes += changes;
+                    }
+                    None => report.refused += 1,
                 }
             }
             at.after = batch.seq;
@@ -1344,10 +1370,10 @@ impl Telepath<'_> {
         Ok(report)
     }
 
-    /// Open and apply one batch. `Ok(false)` for one that doesn't open (it
-    /// is refused and passed over); [`Stopped`] for one this version can't
-    /// read.
-    fn apply(&self, group_id: &str, batch: &Incoming, label: &str) -> Result<bool> {
+    /// Open and apply one batch, and say how much it changed here.
+    /// `Ok(None)` for one that doesn't open (it is refused and passed over);
+    /// [`Stopped`] for one this version can't read.
+    fn apply(&self, group_id: &str, batch: &Incoming, label: &str) -> Result<Option<usize>> {
         let (batch_id, plaintext) = match open(&self.key, group_id, &batch.from, &batch.data) {
             Ok(opened) => opened,
             Err(Unopened::NewerFormat(v)) => {
@@ -1358,11 +1384,11 @@ impl Telepath<'_> {
             }
             Err(why) => {
                 warn!(seq = batch.seq, from = %batch.from, ?why, "telepathy: a batch that doesn't open was refused");
-                return Ok(false);
+                return Ok(None);
             }
         };
         if self.store.telepathy_batch_seen(&batch_id)? {
-            return Ok(true);
+            return Ok(Some(0));
         }
         let records = read_plaintext(&plaintext, &self.model, label)?;
         let applied = self
@@ -1377,7 +1403,7 @@ impl Telepath<'_> {
                 "telepathy: applied changes from another machine"
             );
         }
-        Ok(true)
+        Ok(Some(applied.memories + applied.forgets + applied.topics))
     }
 
     /// Record what changed in the reading list and whether this machine
@@ -1410,6 +1436,11 @@ impl Telepath<'_> {
     /// group is on. Returns the answer to the ask, and how long to wait
     /// before asking again.
     pub fn turn(&self, wait: u64) -> Result<Asked> {
+        self.turn_counted(wait).map(|(asked, _)| asked)
+    }
+
+    /// [`Telepath::turn`], and what it moved.
+    fn turn_counted(&self, wait: u64) -> Result<(Asked, Moved)> {
         let asked = self.relay.ask(Some(&self.key.id()), true)?;
         let mut status = Status {
             on: asked.on,
@@ -1431,12 +1462,42 @@ impl Telepath<'_> {
             status.stopped = Some(why(problem));
         }
         keep_status(self.store, &status);
-        result.map(|()| asked)
+        result.map(|moved| (asked, moved))
     }
 
-    fn turn_with(&self, asked: &Asked, wait: u64) -> Result<()> {
+    /// Sync now, for a person who asked: one turn without holding the pull,
+    /// then pulls until this machine is at the head. A group that is off, or
+    /// no group at all, is a problem here, where the loop just waits.
+    pub fn sync_now(&self) -> Result<Moved> {
+        let (asked, mut moved) = self.turn_counted(0)?;
+        let Some(group_id) = asked.group_id.as_deref() else {
+            bail!(
+                "this machine is in no group: put it in one in the OmniMem Cloud dashboard, beside your other machines"
+            );
+        };
+        if !asked.on {
+            bail!(
+                "telepathy is off for this machine's group: switch it on in the OmniMem Cloud dashboard"
+            );
+        }
+        let labels = labels_of(&asked);
+        // Bounded, as a push is: what is left comes on the loop's next pull.
+        for _ in 0..64 {
+            if !moved.more {
+                break;
+            }
+            let pulled = self.pull(group_id, 0, &labels).inspect_err(|problem| {
+                note_stopped(self.store, problem);
+            })?;
+            moved.read += pulled.changes;
+            moved.more = pulled.more;
+        }
+        Ok(moved)
+    }
+
+    fn turn_with(&self, asked: &Asked, wait: u64) -> Result<Moved> {
         let Some(group_id) = asked.group_id.as_deref().filter(|_| asked.on) else {
-            return Ok(());
+            return Ok(Moved::default());
         };
         if asked
             .key_id
@@ -1452,9 +1513,15 @@ impl Telepath<'_> {
         // Below the floor (away while the log was compacted, or new to the
         // group): start from the snapshot, before sending anything, so a
         // machine on another model never feeds the group.
-        self.catch_up_if_behind(group_id, asked, &labels)?;
+        let mut moved = Moved::default();
+        let count = |caught: Option<CaughtUp>| {
+            caught.map_or(0, |c| {
+                c.applied.memories + c.applied.forgets + c.applied.dropped + c.applied.topics
+            })
+        };
+        moved.read += count(self.catch_up_if_behind(group_id, asked, &labels)?);
         self.check_model(group_id)?;
-        self.push(group_id)?;
+        moved.sent = self.push(group_id)?;
         // Hold the pull only when there is nothing of this machine's waiting.
         let outbox = self
             .store
@@ -1464,7 +1531,7 @@ impl Telepath<'_> {
             Err(problem) if problem.is::<Behind>() => {
                 // Compacted since the ask: ask again for the snapshot.
                 let again = self.relay.ask(Some(&self.key.id()), false)?;
-                self.catch_up_if_behind(group_id, &again, &labels)?;
+                moved.read += count(self.catch_up_if_behind(group_id, &again, &labels)?);
                 self.pull(group_id, 0, &labels)?
             }
             other => other?,
@@ -1478,7 +1545,9 @@ impl Telepath<'_> {
                 warn!("telepathy: the snapshot wasn't taken: {problem:#}");
             }
         }
-        Ok(())
+        moved.read += pulled.changes;
+        moved.more = pulled.more;
+        Ok(moved)
     }
 
     /// Catch up from the group's snapshot if this machine's position is
@@ -1747,32 +1816,297 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 const SOONEST: Duration = Duration::from_secs(5);
 const LATEST: Duration = Duration::from_mins(5);
 
+// -- a sync a person asks for ------------------------------------------------
+//
+// `omnimem telepathy sync` and the panel's Sync now. Neither syncs itself:
+// one thread in one process does all of this machine's syncing (the loop
+// below), because two at once would race over the position and the outbox,
+// and the control plane takes an instance's requests only in order. The
+// command also has no embedder, so what it pulled would not be searchable.
+// So both leave a file the loop looks for each second, `cloud/telepathy.sync`,
+// and read how it went from the store (`meta:telepathy:synced`), which the
+// command's own connection sees. The file says nothing, so two people asking
+// at once ask for the same thing; each takes the first sync that started
+// after it asked.
+
+/// How long the asker waits for the loop to take the request: a pull held
+/// at the relay ([`HOLD_SECONDS`]) and the loop's start both fit in it.
+const TAKEN_WITHIN: Duration = Duration::from_secs(30);
+/// How long it waits for the sync once taken: a first catch-up from a large
+/// snapshot is the slow case.
+const DONE_WITHIN: Duration = Duration::from_mins(10);
+
+pub const NOT_ENROLLED: &str = "this machine isn't enrolled with OmniMem Cloud: `omnimem cloud enrol <code>` first, then `omnimem telepathy join`";
+pub const NOT_JOINED: &str = "this machine hasn't joined telepathy: `omnimem telepathy join` first";
+const NOBODY_SYNCS: &str = "nothing took that up: OmniMem has to be running (the desktop app, or `omnimem serve`), from 7.3 on. It does the syncing, so start it and try again";
+
+fn sync_request_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud").join("telepathy.sync")
+}
+
+/// How the last sync a person asked for went.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedNow {
+    /// When the loop took the request, in milliseconds: an asker takes the
+    /// first one at or after its own asking.
+    pub started_ms: u64,
+    /// When it finished, in seconds.
+    pub at: u64,
+    /// Changes of this machine's sent.
+    pub sent: usize,
+    /// Changes read from the other machines.
+    pub read: usize,
+    /// Why it couldn't, in words.
+    pub problem: Option<String>,
+}
+
+impl SyncedNow {
+    /// How it went, as the command and the page say it.
+    pub fn words(&self) -> String {
+        let changes = |n: usize| if n == 1 { "change" } else { "changes" };
+        match &self.problem {
+            Some(problem) => format!("Telepathy couldn't sync: {problem}."),
+            None => format!(
+                "Synced. Sent {} {} and read {} from your other machines.",
+                self.sent,
+                changes(self.sent),
+                self.read
+            ),
+        }
+    }
+}
+
+/// The last sync a person asked for, if there has been one.
+pub fn synced_now(store: &Store) -> Option<SyncedNow> {
+    store
+        .string_get(SYNCED_KEY)
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// Ask the running OmniMem to sync now, and wait for how it went. An `Err`
+/// is a sync that was never tried (not enrolled, not joined, nothing
+/// running); one that was tried and failed is in [`SyncedNow::problem`].
+pub fn request_sync(data_dir: &Path, store: &Store) -> Result<SyncedNow> {
+    request_sync_within(data_dir, store, TAKEN_WITHIN, DONE_WITHIN)
+}
+
+fn request_sync_within(
+    data_dir: &Path,
+    store: &Store,
+    taken_within: Duration,
+    done_within: Duration,
+) -> Result<SyncedNow> {
+    if enrolment(data_dir)?.is_none() {
+        bail!(NOT_ENROLLED);
+    }
+    if joined(data_dir)?.is_none() {
+        bail!(NOT_JOINED);
+    }
+    let asked_ms = now_ms();
+    let path = sync_request_path(data_dir);
+    keep_private(&path, b"sync")?;
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(done) = synced_now(store).filter(|done| done.started_ms >= asked_ms) {
+            return Ok(done);
+        }
+        let waited = started.elapsed();
+        if waited >= taken_within && path.exists() {
+            let _ = std::fs::remove_file(&path);
+            bail!(NOBODY_SYNCS);
+        }
+        if waited >= taken_within + done_within {
+            bail!(
+                "OmniMem took that up and hasn't said how it went: `omnimem telepathy status` says where it stands, and its log why"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Whether somebody has asked for a sync the loop hasn't taken yet.
+fn sync_asked(data_dir: &Path) -> bool {
+    sync_request_path(data_dir).exists()
+}
+
+/// Take a request for a sync, if one was left: do it, and leave how it went
+/// for whoever asked. Says whether there was one and it worked.
+fn serve_sync(
+    store: &Store,
+    data_dir: &Path,
+    sync: impl FnOnce() -> Result<Moved>,
+) -> Option<bool> {
+    let path = sync_request_path(data_dir);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            // Nobody is answered, and the log says why (the loop slows to
+            // a look a minute while the file is there).
+            warn!(
+                "telepathy: can't take the request to sync in {}: {e}. Run the command as the user OmniMem runs as",
+                path.display()
+            );
+            return None;
+        }
+    }
+    let started_ms = now_ms();
+    let done = sync();
+    let worked = done.is_ok();
+    let done = match done {
+        Ok(moved) => SyncedNow {
+            started_ms,
+            at: now(),
+            sent: moved.sent,
+            read: moved.read,
+            problem: None,
+        },
+        Err(problem) => SyncedNow {
+            started_ms,
+            at: now(),
+            problem: Some(why(&problem)),
+            ..SyncedNow::default()
+        },
+    };
+    match &done.problem {
+        None => info!(
+            sent = done.sent,
+            read = done.read,
+            "telepathy: synced now, as asked"
+        ),
+        Some(problem) => warn!("telepathy: asked to sync now, and couldn't: {problem}"),
+    }
+    match serde_json::to_string(&done) {
+        Ok(text) => {
+            if let Err(problem) = store.string_set(SYNCED_KEY, &text, None) {
+                warn!("telepathy: couldn't say how the sync went: {problem}");
+            }
+        }
+        Err(problem) => warn!("telepathy: couldn't say how the sync went: {problem}"),
+    }
+    Some(worked)
+}
+
+/// Sleep for `total` as [`crate::update::wait`] does, waking early when a
+/// sync is asked for. Returns false once `stop` is set.
+fn wait_or_asked(stop: &AtomicBool, data_dir: &Path, total: Duration) -> bool {
+    let mut left = total;
+    while !left.is_zero() && !sync_asked(data_dir) {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let step = left.min(Duration::from_secs(1));
+        std::thread::sleep(step);
+        left -= step;
+    }
+    !stop.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the loop knows of this machine, which a turn needs.
+struct Here<'a> {
+    store: &'a Store,
+    data_dir: &'a Path,
+    feeds_path: &'a Path,
+    model: &'a str,
+    embedder: &'a dyn TextEmbedder,
+}
+
+impl Here<'_> {
+    /// Do `turn` as this machine: with its key, against the relay.
+    fn as_machine<T>(
+        &self,
+        enrolled: Enrolment,
+        state: &Joined,
+        turn: impl FnOnce(&Telepath) -> Result<T>,
+    ) -> Result<T> {
+        if state.instance_id != enrolled.instance_id {
+            bail!(
+                "this machine joined telepathy as another instance: run `omnimem telepathy leave`, then `join` again"
+            );
+        }
+        // A store restored or replaced since joining is joined again.
+        if self
+            .store
+            .telepathy_state()?
+            .is_none_or(|s| s.origin != state.instance_id)
+        {
+            self.store.telepathy_join(&state.instance_id)?;
+        }
+        let key = sync_key(self.data_dir)?.ok_or_else(|| {
+            anyhow!("this machine has no backup key, which telepathy's key comes from: `omnimem telepathy join --code-stdin`")
+        })?;
+        let relay = CloudRelay {
+            enrolment: enrolled,
+        };
+        turn(&Telepath {
+            store: self.store,
+            relay: &relay,
+            instance_id: state.instance_id.clone(),
+            key,
+            model: self.model.to_owned(),
+            embedder: Some(self.embedder),
+            feeds: Some(self.feeds_path.to_path_buf()),
+            fetches_feeds: feeds::fetches(),
+        })
+    }
+
+    /// The sync a person asked for. Another request to OmniMem Cloud being
+    /// under way (a report, a backup) is waited out, not reported.
+    fn sync_now(&self, enrolled: Enrolment, state: &Joined) -> Result<Moved> {
+        let mut tries = 0;
+        loop {
+            match self.as_machine(enrolled.clone(), state, |me| me.sync_now()) {
+                Err(problem) if problem.is::<Busy>() && tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                done => return done,
+            }
+        }
+    }
+}
+
 /// Keep this machine in step for as long as the services run. Until it is
 /// enrolled and joined this looks for a file once a minute, and nothing
-/// else: no request, no outbox.
+/// else: no request, no outbox. A sync somebody asks for (`serve_sync`) is
+/// done here too, between turns.
 pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
     let data_dir = crate::data_dir(db);
-    if !crate::update::wait(stop, SETTLE) {
+    if !wait_or_asked(stop, &data_dir, SETTLE) {
         return;
     }
     let store = engine.store();
     let model = model_name();
     let feeds_path = crate::services::feeds_path(db);
+    let here = Here {
+        store,
+        data_dir: &data_dir,
+        feeds_path: &feeds_path,
+        model: &model,
+        embedder: engine.embedder().as_ref(),
+    };
     let mut backoff = SOONEST;
     let mut last_said = String::new();
     loop {
-        let next = match (enrolment(&data_dir), joined(&data_dir)) {
+        let found = (enrolment(&data_dir), joined(&data_dir));
+        let asked = serve_sync(store, &data_dir, || match &found {
+            (Ok(Some(enrolled)), Ok(Some(state))) => here.sync_now(enrolled.clone(), state),
+            (Ok(None), _) => bail!(NOT_ENROLLED),
+            (Ok(Some(_)), Ok(None)) => bail!(NOT_JOINED),
+            (Err(problem), _) | (_, Err(problem)) => bail!("{problem:#}"),
+        });
+        if asked == Some(true) {
+            backoff = SOONEST;
+            last_said.clear();
+        }
+        // A request that can't be taken would otherwise be found again at
+        // once, for ever.
+        let stuck = asked.is_none() && sync_asked(&data_dir);
+        let next = match found {
             (Ok(Some(enrolled)), Ok(Some(state))) => {
-                match once(
-                    store,
-                    &data_dir,
-                    &feeds_path,
-                    enrolled,
-                    &state,
-                    &model,
-                    engine.embedder().as_ref(),
-                    stop,
-                ) {
+                match here.as_machine(enrolled, &state, |me| keep_in_step(me, &data_dir, stop)) {
                     Ok(next) => {
                         backoff = SOONEST;
                         last_said.clear();
@@ -1802,59 +2136,31 @@ pub fn run(engine: &Arc<Engine>, db: &Path, stop: &AtomicBool) {
             }
             _ => LOOK_EVERY,
         };
-        if !crate::update::wait(stop, next) {
+        let carry_on = if stuck {
+            crate::update::wait(stop, next.max(LOOK_EVERY))
+        } else {
+            wait_or_asked(stop, &data_dir, next)
+        };
+        if !carry_on {
             return;
         }
     }
 }
 
-/// Ask, push and pull until the relay asks to be asked again.
-#[allow(clippy::too_many_arguments)]
-fn once(
-    store: &Store,
-    data_dir: &Path,
-    feeds_path: &Path,
-    enrolled: Enrolment,
-    state: &Joined,
-    model: &str,
-    embedder: &dyn TextEmbedder,
-    stop: &AtomicBool,
-) -> Result<Duration> {
-    if state.instance_id != enrolled.instance_id {
-        bail!(
-            "this machine joined telepathy as another instance: run `omnimem telepathy leave`, then `join` again"
-        );
-    }
-    // A store restored or replaced since joining is joined again.
-    if store
-        .telepathy_state()?
-        .is_none_or(|s| s.origin != state.instance_id)
-    {
-        store.telepathy_join(&state.instance_id)?;
-    }
-    let key = sync_key(data_dir)?.ok_or_else(|| {
-        anyhow!("this machine has no backup key, which telepathy's key comes from: `omnimem telepathy join --code-stdin`")
-    })?;
-    let relay = CloudRelay {
-        enrolment: enrolled,
-    };
-    let me = Telepath {
-        store,
-        relay: &relay,
-        instance_id: state.instance_id.clone(),
-        key,
-        model: model.to_owned(),
-        embedder: Some(embedder),
-        feeds: Some(feeds_path.to_path_buf()),
-        fetches_feeds: feeds::fetches(),
-    };
+/// Ask, push and pull until the relay asks to be asked again, or somebody
+/// asks for a sync, which the loop does next.
+fn keep_in_step(me: &Telepath, data_dir: &Path, stop: &AtomicBool) -> Result<Duration> {
+    let store = me.store;
     let asked = me.turn(HOLD_SECONDS)?;
     if !asked.on {
         return Ok(asked.again);
     }
     // While on, keep pulling (each one held) until it is time to ask again.
     let started = std::time::Instant::now();
-    while started.elapsed() < asked.again && !stop.load(std::sync::atomic::Ordering::Relaxed) {
+    while started.elapsed() < asked.again
+        && !stop.load(std::sync::atomic::Ordering::Relaxed)
+        && !sync_asked(data_dir)
+    {
         let Some(group) = asked.group_id.as_deref() else {
             break;
         };
@@ -1870,10 +2176,7 @@ fn once(
             // catches up from the snapshot.
             Err(problem) if problem.is::<Behind>() => return Ok(Duration::ZERO),
             Err(problem) => {
-                let mut status = self::status(store).unwrap_or_default();
-                status.stopped = Some(why(&problem));
-                status.at = now();
-                keep_status(store, &status);
+                note_stopped(store, &problem);
                 return Err(problem);
             }
         }

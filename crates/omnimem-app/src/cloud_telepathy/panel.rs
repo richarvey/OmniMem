@@ -15,13 +15,14 @@ use anyhow::{Result, anyhow, bail};
 use omnimem_engine::Engine;
 use omnimem_settings::{
     Telepathy, TelepathyHeard, TelepathyJoined, TelepathyJoinedNow, TelepathyMachine,
-    TelepathyPairing, TelepathyStatus,
+    TelepathyPairing, TelepathyStatus, TelepathySynced,
 };
 use serde_json::{Map, Value};
 
 use super::{
     CloudRelay, Code, Gift, Held, Holder, Joiner, Paired, SyncKey, check_group_model, feeds, gift,
-    group_of, join, joined, keep_gift, leave, position, status, sync_key, sync_key_path,
+    group_of, join, joined, keep_gift, leave, position, request_sync, status, sync_key,
+    sync_key_path, synced_now,
 };
 use crate::cloud::{enrolment, now};
 use crate::cloud_backup::BackupKey;
@@ -99,6 +100,17 @@ fn words<T>(done: Result<T>) -> Result<T, String> {
     done.map_err(|problem| format!("{problem:#}"))
 }
 
+/// A sync that was asked for, as the page shows it.
+fn for_page(done: super::SyncedNow) -> TelepathySynced {
+    TelepathySynced {
+        said: done.words(),
+        at: done.at,
+        sent: done.sent,
+        read: done.read,
+        problem: done.problem,
+    }
+}
+
 /// What a recovery code typed in that can't be read is answered with: never
 /// the code, nor any part of it.
 const NOT_A_CODE: &str = "That isn't a recovery code OmniMem can read. Check it against the one you kept: it is 56 letters and digits, in 14 groups of four.";
@@ -153,6 +165,7 @@ impl Telepathy for ForPanel {
                 nobody_fetches: fetching.nobody(),
                 fetches_here: fetching.here,
                 pairing: self.pairing.lock().ok().and_then(|p| p.clone()),
+                last_sync: synced_now(store).map(for_page),
             })
         })())
     }
@@ -292,6 +305,11 @@ impl Telepathy for ForPanel {
                 .map_err(|e| anyhow!("couldn't wait for the other machine: {e}"))?;
             Ok(shown)
         })())
+    }
+
+    fn sync_now(&self) -> Result<TelepathySynced, String> {
+        // Asked of the loop, as the command asks: it does all the syncing.
+        words(request_sync(&self.data_dir, self.engine.store()).map(for_page))
     }
 
     fn leave(&self) -> Result<bool, String> {

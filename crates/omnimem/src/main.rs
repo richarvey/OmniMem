@@ -109,6 +109,11 @@ enum TelepathyAction {
     /// there, the machines, how far it has got, what is waiting to go, and
     /// the conflicts waiting for you.
     Status,
+    /// Sync now: send what is waiting and read what your other machines
+    /// sent, without waiting for the next turn, and say how many changes
+    /// went each way. The running OmniMem does it (the desktop app or
+    /// `omnimem serve`), so it has to be running.
+    Sync,
     /// Settle a conflict `status` lists, taking one machine's side of it:
     /// the trust it set, or how it resolved a contradiction. It goes to
     /// every machine as a change made after both. (A skill's body is
@@ -1195,6 +1200,24 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                 );
             }
             print_conflicts(&store, &joined.instance_id)?;
+        }
+        TelepathyAction::Sync => {
+            // Asked of the running OmniMem, never done here: one process
+            // does this machine's syncing, and this one has no embedder.
+            let done = telepathy::request_sync(&data, &store)?;
+            if done.problem.is_some() {
+                bail!("{}", done.words());
+            }
+            println!("{}", done.words());
+            let position = telepathy::position(&store);
+            let outbox = store.telepathy_state()?.map_or(0, |state| state.outbox);
+            match telepathy::status(&store) {
+                Some(status) => println!(
+                    "This machine has read to {} of {}. Waiting to go: {outbox}.",
+                    position.after, status.head
+                ),
+                None => println!("Waiting to go: {outbox}."),
+            }
         }
         TelepathyAction::Settle {
             kind,

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use omnimem_settings::{
     CloudBackupRow, CloudBackups, CloudBackupsStatus, CloudRestored, Telepathy, TelepathyHeard,
     TelepathyJoined, TelepathyJoinedNow, TelepathyMachine, TelepathyPairing, TelepathyStatus,
+    TelepathySynced,
 };
 
 use crate::support::{get, panel, post, text};
@@ -24,6 +25,9 @@ struct Stand {
     stopped: Option<String>,
     nobody_fetches: bool,
     left: Mutex<usize>,
+    /// Why a sync asked for can't be done, if it can't.
+    sync_problem: Option<String>,
+    synced: Mutex<Option<TelepathySynced>>,
 }
 
 impl Telepathy for Stand {
@@ -66,7 +70,32 @@ impl Telepathy for Stand {
             nobody_fetches: self.nobody_fetches,
             fetches_here: false,
             pairing: None,
+            last_sync: self.synced.lock().unwrap().clone(),
         })
+    }
+
+    fn sync_now(&self) -> Result<TelepathySynced, String> {
+        if !*self.joined.lock().unwrap() {
+            return Err("this machine hasn't joined telepathy".into());
+        }
+        let done = match &self.sync_problem {
+            Some(problem) => TelepathySynced {
+                said: format!("Telepathy couldn't sync: {problem}."),
+                at: 1_796_000_200,
+                sent: 0,
+                read: 0,
+                problem: Some(problem.clone()),
+            },
+            None => TelepathySynced {
+                said: "Synced. Sent 3 changes and read 1204 from your other machines.".into(),
+                at: 1_796_000_200,
+                sent: 3,
+                read: 1204,
+                problem: None,
+            },
+        };
+        *self.synced.lock().unwrap() = Some(done.clone());
+        Ok(done)
     }
 
     fn join(&self, code: Option<&str>, _sync: bool) -> Result<TelepathyJoinedNow, String> {
@@ -349,4 +378,66 @@ async fn leaving_keeps_every_memory() {
     assert_eq!(*stand.left.lock().unwrap(), 1);
     let page = text(&get(&panel, "/cloud/telepathy").await);
     assert!(page.contains("This machine hasn't joined"));
+}
+
+/// Sync now is a button on a joined machine's page only. It says how many
+/// changes went each way in the answer, and the page keeps showing how the
+/// last one went.
+#[tokio::test]
+async fn sync_now_says_what_was_sent_and_read() {
+    let form = r#"action="/admin/cloud/telepathy/sync""#;
+    let (unjoined, _) = with(Stand::default());
+    let page = text(&get(&unjoined, "/cloud/telepathy").await);
+    assert!(!page.contains(form) && !page.contains("Sync now"), "{page}");
+    let answer = post(&unjoined, "/cloud/telepathy/sync", "").await;
+    assert!(
+        location(&answer).contains("error="),
+        "{}",
+        location(&answer)
+    );
+
+    let (panel, stand) = with(Stand {
+        joined: Mutex::new(true),
+        ..Stand::default()
+    });
+    let page = text(&get(&panel, "/cloud/telepathy").await);
+    assert!(page.contains(form), "{page}");
+    assert!(page.contains(">Sync now</button>"), "{page}");
+    assert!(page.contains("not asked for yet"), "{page}");
+
+    let answer = post(&panel, "/cloud/telepathy/sync", "").await;
+    assert_eq!(answer.status(), 303);
+    let to = location(&answer);
+    assert!(
+        to.starts_with("/admin/cloud/telepathy?message=Synced.%20Sent%203%20changes"),
+        "{to}"
+    );
+    assert!(stand.synced.lock().unwrap().is_some());
+    let page = text(&get(&panel, "/cloud/telepathy").await);
+    assert!(page.contains("sent 3, read 1,204"), "{page}");
+    assert!(!page.contains("not asked for yet"), "{page}");
+}
+
+/// A sync that couldn't is an error on the page, in the words the app gave,
+/// and stays on it as how the last one went.
+#[tokio::test]
+async fn a_sync_that_couldnt_says_why() {
+    let (panel, _) = with(Stand {
+        joined: Mutex::new(true),
+        sync_problem: Some("telepathy is off for this group in OmniMem Cloud".into()),
+        ..Stand::default()
+    });
+    let answer = post(&panel, "/cloud/telepathy/sync", "").await;
+    let to = location(&answer);
+    assert!(
+        to.starts_with("/admin/cloud/telepathy?error=Telepathy%20couldn%27t%20sync"),
+        "{to}"
+    );
+    let page = text(&get(&panel, "/cloud/telepathy").await);
+    assert!(
+        page.contains(
+            r#"<span class="indicator err">Couldn't</span> telepathy is off for this group"#
+        ) || page.contains("Couldn&#x27;t</span> telepathy is off for this group"),
+        "{page}"
+    );
 }
