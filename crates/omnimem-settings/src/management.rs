@@ -342,6 +342,8 @@ pub(crate) async fn contradictions(
                     current_page => "contradictions",
                     pairs,
                     wording,
+                    proposals => pending.iter().filter(|p| p["conflict"] != true).count(),
+                    trust_machines => crate::conflicts::machines_in(&trust_conflicts),
                     pending,
                     trust_conflicts,
                     last_maintenance => last,
@@ -675,6 +677,51 @@ pub(crate) async fn accept_resolution(
                 .map(|accepted| match accepted {
                     Some(_) => "Resolved.".to_owned(),
                     None => "That proposal had already gone.".to_owned(),
+                }),
+        )
+    })
+    .await;
+    state.invalidate_counts();
+    done.map_or_else(|failure| failure, contradictions_notice)
+}
+
+/// POST `/contradictions/accept-all`: write every proposal the page listed
+/// (`pair`, repeated as `key_a|key_b`), each as proposed, in one click. One
+/// an agent proposed after the page was shown isn't among them.
+pub(crate) async fn accept_all_resolutions(
+    State(state): State<PanelState>,
+    Form(form): Form<Vec<(String, String)>>,
+) -> Response {
+    let Some(engine) = state.engine() else {
+        return starting(&state);
+    };
+    let shown: Vec<(String, String)> = form
+        .iter()
+        .filter(|(k, _)| k == "pair")
+        .filter_map(|(_, v)| v.split_once('|'))
+        .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        .collect();
+    let done = blocking(move || {
+        notice(
+            engine
+                .accept_pending_resolutions(&shown, "panel")
+                .map(|done| {
+                    let plural = |n: usize| if n == 1 { "" } else { "s" };
+                    let mut message = format!(
+                        "Accepted {} proposal{}.",
+                        done.accepted,
+                        plural(done.accepted)
+                    );
+                    if done.gone > 0 {
+                        message.push_str(&format!(" {} had already gone.", done.gone));
+                    }
+                    if done.skipped > 0 {
+                        message.push_str(&format!(
+                            " {} no longer fit their pair and were left for a look.",
+                            done.skipped
+                        ));
+                    }
+                    message
                 }),
         )
     })

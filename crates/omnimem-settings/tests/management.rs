@@ -389,6 +389,47 @@ async fn pending_resolutions_are_listed_to_accept_or_discard() {
 }
 
 #[tokio::test]
+async fn every_proposal_shown_is_accepted_in_one_click() {
+    let (panel, engine) = setup();
+    let (a, b) = (
+        remember(&engine, "Always rebase", "omnimem"),
+        remember(&engine, "Never rebase", "omnimem"),
+    );
+    let (c, d) = (
+        remember(&engine, "Always tag releases", "omnimem"),
+        remember(&engine, "Never tag releases", "omnimem"),
+    );
+    link(&engine, &a, &b, omnimem_store::HEURISTIC_LINK_EXPLANATION);
+    link(&engine, &c, &d, omnimem_store::HEURISTIC_LINK_EXPLANATION);
+    for (x, y) in [(&a, &b), (&c, &d)] {
+        let request = ResolveRequest::new(
+            x,
+            y,
+            "false_positive",
+            None,
+            Some("just wording"),
+            Retire::No,
+        )
+        .unwrap();
+        engine.propose_resolution(&request, "mcp").unwrap();
+    }
+    let page = text(&get(&panel, "/contradictions").await);
+    assert!(page.contains("Accept all 2"), "{page}");
+
+    // Only the pair posted is accepted; the other keeps waiting.
+    let form = format!("pair={}", encode(&format!("{a}|{b}")));
+    let response = post(&panel, "/contradictions/accept-all", &form).await;
+    assert_eq!(
+        redirect(&response),
+        "/contradictions?message=Accepted%201%20proposal."
+    );
+    assert_eq!(resolution_of(&engine, &a)["outcome"], "false_positive");
+    let left = engine.pending_resolutions().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["reason"], "just wording");
+}
+
+#[tokio::test]
 async fn topics_are_suppressed_and_released() {
     let (panel, engine) = setup();
     assert!(

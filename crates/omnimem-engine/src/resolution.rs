@@ -40,6 +40,18 @@ pub const PENDING_TTL: Duration = Duration::from_hours(168);
 
 const PENDING_PREFIX: &str = "meta:contradiction:pending:";
 
+/// What accepting a list of proposals in one go did
+/// ([`Engine::accept_pending_resolutions`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BulkAccept {
+    /// Written as proposed.
+    pub accepted: usize,
+    /// No proposal by then: it expired or was already dealt with.
+    pub gone: usize,
+    /// Still proposed but no longer fits its pair, so left alone.
+    pub skipped: usize,
+}
+
 /// The explanation on a link made by hand, for a pair no scan had flagged.
 const RECORDED_BY_HAND: &str = "Recorded by a person.";
 
@@ -733,6 +745,33 @@ impl Engine {
             return Ok(None);
         };
         self.resolve_contradiction(&request, by).map(Some)
+    }
+
+    /// Accept every pending proposal among `shown`, the pairs a person was
+    /// listed, each written exactly as proposed. Only those pairs: one an
+    /// agent proposed after the list was shown is never accepted unseen. A
+    /// telepathy conflict isn't a proposal (it needs a side chosen), so it is
+    /// never accepted here.
+    pub fn accept_pending_resolutions(
+        &self,
+        shown: &[(String, String)],
+        by: &str,
+    ) -> Result<BulkAccept> {
+        let mut outcome = BulkAccept::default();
+        for (key_a, key_b) in shown {
+            match self.accept_pending_resolution(key_a, key_b, by) {
+                Ok(Some(_)) => outcome.accepted += 1,
+                Ok(None) => outcome.gone += 1,
+                // The pair moved on since the proposal (a memory went, or
+                // it was settled another way): leave it for a look.
+                Err(EngineError::Invalid(problem)) => {
+                    tracing::warn!(problem, key_a, key_b, "could not accept a proposal");
+                    outcome.skipped += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(outcome)
     }
 
     /// Throw a pending proposal away. True if there was one.

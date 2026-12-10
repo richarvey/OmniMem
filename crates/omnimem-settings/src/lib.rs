@@ -368,6 +368,7 @@ impl Panel {
             .route("/duplicates/keep", post(management::keep_duplicate))
             .route("/contradictions", get(management::contradictions))
             .route("/telepathy/settle", post(conflicts::settle))
+            .route("/telepathy/settle-trust", post(conflicts::settle_trust_all))
             .route("/nav-counts", get(management::nav_counts))
             .route(
                 "/contradictions/dismiss-wording",
@@ -380,6 +381,10 @@ impl Panel {
             .route(
                 "/contradictions/accept",
                 post(management::accept_resolution),
+            )
+            .route(
+                "/contradictions/accept-all",
+                post(management::accept_all_resolutions),
             )
             .route(
                 "/contradictions/discard",

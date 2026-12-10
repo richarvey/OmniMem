@@ -19,6 +19,7 @@ pub mod classification;
 mod compiler;
 mod config;
 mod conflicts;
+pub use conflicts::BulkSettle;
 mod contradiction;
 pub mod daydream;
 mod dedup;
@@ -81,7 +82,7 @@ pub use lifecycle::MemoryState;
 pub use omnimem_store::AuditLevel;
 pub use options::{DocumentOptions, RecallOptions, RememberOptions};
 pub use recall::{RecallResult, compute_experience_weight};
-pub use resolution::{Outcome, PENDING_TTL, ResolutionReview, ResolveRequest, Retire};
+pub use resolution::{BulkAccept, Outcome, PENDING_TTL, ResolutionReview, ResolveRequest, Retire};
 pub use tools::DomainFilter;
 pub use validity::AsOf;
 

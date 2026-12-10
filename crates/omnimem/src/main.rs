@@ -131,6 +131,17 @@ enum TelepathyAction {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Settle every trust conflict `status` lists by keeping one machine's
+    /// trust, confirmed once by typing how many. For the pile a join can
+    /// leave when two machines held the same memories at different trust.
+    SettleTrust {
+        /// The machine whose trust stands: its name as `status` lists it
+        /// (`this machine` for this one), or its instance id.
+        #[arg(long)]
+        keep: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Stop syncing. Every memory here stays as it is.
     Leave,
 }
@@ -478,8 +489,18 @@ enum ContradictionAction {
         )]
         retire_loser: Option<String>,
     },
-    /// Write a resolution an agent proposed, as it was proposed.
-    Accept { key_a: String, key_b: String },
+    /// Write a resolution an agent proposed, as it was proposed. With
+    /// `--all`, every one waiting, confirmed once by typing how many.
+    Accept {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        key_a: Option<String>,
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        key_b: Option<String>,
+        /// Accept every proposed resolution: they're listed, then you type
+        /// the count once. Telepathy conflicts need a side chosen and are left.
+        #[arg(long)]
+        all: bool,
+    },
     /// Throw a proposed resolution away.
     Discard { key_a: String, key_b: String },
 }
@@ -1244,6 +1265,74 @@ fn telepathy(db: &Path, action: TelepathyAction) -> Result<()> {
                 )
                 .map_err(|e| anyhow!("{e}"))?;
             println!("Settled. Your other machines take it as they next sync.");
+        }
+        TelepathyAction::SettleTrust { keep, reason } => {
+            drop(store);
+            let engine = hook::open_engine_without_embedder(db)?;
+            let conflicts = engine.telepathy_conflicts().map_err(|e| anyhow!("{e}"))?;
+            // A machine by the name it was paired under too, which this
+            // one's own sides are listed as "this machine" rather than.
+            let named: Vec<String> = engine
+                .store()
+                .telepathy_labels()?
+                .into_iter()
+                .filter(|(_, name)| *name == keep)
+                .map(|(id, _)| id)
+                .collect();
+            // The ones `keep` has a side in, which is what would be settled.
+            let mut shown = Vec::new();
+            let mut changes = std::collections::BTreeMap::<String, usize>::new();
+            for c in conflicts.iter().filter(|c| c["kind"] == "trust") {
+                let sides = c["sides"].as_array().cloned().unwrap_or_default();
+                let Some(kept) = sides.iter().find(|s| {
+                    let id = s["machine"].as_str().unwrap_or("");
+                    id == keep || s["label"] == keep.as_str() || named.iter().any(|n| n == id)
+                }) else {
+                    continue;
+                };
+                let others: Vec<String> = sides
+                    .iter()
+                    .filter(|s| *s != kept)
+                    .map(|s| s["trust"].as_str().unwrap_or("").to_owned())
+                    .collect();
+                *changes
+                    .entry(format!(
+                        "{} over {}",
+                        kept["trust"].as_str().unwrap_or(""),
+                        others.join(", ")
+                    ))
+                    .or_default() += 1;
+                shown.push(c["key"].as_str().unwrap_or("").to_owned());
+            }
+            if shown.is_empty() {
+                println!(
+                    "No trust conflict has a side from {keep}. `omnimem telepathy status` names the machines."
+                );
+                return Ok(());
+            }
+            for (change, n) in &changes {
+                println!("{n:>6}  {change}");
+            }
+            in_person::confirm_batch(
+                &format!("keep {keep}'s trust on these {} memories", shown.len()),
+                shown.len(),
+            )?;
+            let done = engine
+                .settle_trust_conflicts(&keep, &shown, reason.as_deref())
+                .map_err(|e| anyhow!("{e}"))?;
+            println!(
+                "Settled {}. Your other machines take it as they next sync.",
+                done.settled
+            );
+            if done.gone > 0 {
+                println!("{} were no longer in conflict.", done.gone);
+            }
+            if done.no_side > 0 {
+                println!(
+                    "{} were left: {keep} had no side in them by then.",
+                    done.no_side
+                );
+            }
         }
         TelepathyAction::Pair { sync_key_only } => pair_as_holder(&data, sync_key_only)?,
         TelepathyAction::Leave => {
@@ -2029,7 +2118,67 @@ fn contradictions(db: &Path, action: Option<ContradictionAction>, json: bool) ->
                 .map_err(|e| anyhow!("{e}"))?);
             Ok(())
         }
-        Some(ContradictionAction::Accept { key_a, key_b }) => {
+        Some(ContradictionAction::Accept { all: true, .. }) => {
+            // Proposals only: a telepathy conflict needs a side chosen.
+            let shown: Vec<(String, String)> = engine
+                .pending_resolutions()
+                .map_err(|e| anyhow!("{e}"))?
+                .iter()
+                .filter(|p| p["conflict"] != true)
+                .map(|p| {
+                    println!(
+                        "{}  {}  {}",
+                        p["key_a"].as_str().unwrap_or(""),
+                        p["key_b"].as_str().unwrap_or(""),
+                        p["outcome"].as_str().unwrap_or(""),
+                    );
+                    (
+                        p["key_a"].as_str().unwrap_or("").to_owned(),
+                        p["key_b"].as_str().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect();
+            if shown.is_empty() {
+                eprintln!("no proposed resolutions are waiting");
+                return Ok(());
+            }
+            let plural = if shown.len() == 1 { "" } else { "s" };
+            in_person::confirm_batch(
+                &format!("accept these {} resolution{plural}", shown.len()),
+                shown.len(),
+            )?;
+            let done = engine
+                .accept_pending_resolutions(&shown, "cli")
+                .map_err(|e| anyhow!("{e}"))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "accepted",
+                        "accepted": done.accepted,
+                        "gone": done.gone,
+                        "skipped": done.skipped,
+                    })
+                );
+            } else {
+                println!("accepted {}", done.accepted);
+                if done.gone > 0 {
+                    println!("{} had already gone", done.gone);
+                }
+                if done.skipped > 0 {
+                    println!(
+                        "{} no longer fit their pair and were left: `omnimem contradictions` lists them",
+                        done.skipped
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some(ContradictionAction::Accept { key_a, key_b, .. }) => {
+            // clap requires both unless --all, handled above.
+            let (Some(key_a), Some(key_b)) = (key_a, key_b) else {
+                bail!("name the pair, or pass --all");
+            };
             in_person::confirm("accept this resolution", &key_a)?;
             match engine
                 .accept_pending_resolution(&key_a, &key_b, "cli")

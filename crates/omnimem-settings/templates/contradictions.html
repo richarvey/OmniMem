@@ -59,6 +59,12 @@
 <section class="group" aria-labelledby="pending-h">
   <h2 id="pending-h" class="section-heading">Proposed by an agent <span class="count-chip">{{ pending|length }}</span></h2>
   <p class="field-help">An agent proposed these resolutions when no one could be asked. Nothing changes until you accept. They're dropped after a week.</p>
+  {% if proposals > 1 %}
+  <form method="POST" action="{{ admin }}/contradictions/accept-all" class="group-action" data-confirm="Accept all {{ proposals }} proposals as the agent wrote them?">
+    {% for p in pending %}{% if not p.conflict %}<input type="hidden" name="pair" value="{{ p.key_a }}|{{ p.key_b }}">{% endif %}{% endfor %}
+    <button type="submit" class="btn btn-secondary btn-sm">Accept all {{ proposals }}</button>
+  </form>
+  {% endif %}
   {% for p in pending %}
   {% if p.conflict %}
   <div class="callout callout-accent pending-card">
@@ -105,6 +111,21 @@
 <section class="group" aria-labelledby="trust-conflicts-h">
   <h2 id="trust-conflicts-h" class="section-heading">Trust set differently on two machines <span class="count-chip">{{ trust_conflicts|length }}</span></h2>
   <p class="field-help">Your machines changed whether OmniMem believes these without seeing each other's change, so each is back in dispute. Choose which stands, and every machine takes it.</p>
+  {% if trust_conflicts|length > 1 %}
+  <div class="action-bar">
+  {% for m in trust_machines %}
+  <form method="POST" action="{{ admin }}/telepathy/settle-trust" class="group-action" data-confirm="Keep {{ m.label }}'s trust on all {{ m.count }} of these memories? Every machine takes it as it next syncs.">
+    <input type="hidden" name="machine" value="{{ m.label }}">
+    {% for c in trust_conflicts %}<input type="hidden" name="key" value="{{ c.key }}">{% endfor %}
+    <button type="submit" class="btn btn-secondary btn-sm">Keep {{ m.label }}'s trust for all {{ m.count }}</button>
+  </form>
+  {% endfor %}
+  </div>
+  {% endif %}
+  {% if trust_conflicts|length > 10 %}
+  <details class="fold">
+    <summary class="fold-summary"><span class="when-closed">Show</span><span class="when-open">Hide</span> the {{ trust_conflicts|length }} memories</summary>
+  {% endif %}
   {% for c in trust_conflicts %}
   <div class="callout callout-accent pending-card">
     <p><a href="{{ admin }}/memory/{{ c.key|urlsegment }}?back={{ here|urlquote }}" class="mono key-link">{{ c.key }}</a></p>
@@ -119,6 +140,7 @@
     {% endfor %}
   </div>
   {% endfor %}
+  {% if trust_conflicts|length > 10 %}</details>{% endif %}
 </section>
 {% endif %}
 

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use omnimem_core::{EmbeddingError, TextEmbedder, VECTOR_DIM};
 use omnimem_engine::{
-    AuditLevel, Engine, EngineConfig, EngineError, RecallOptions, RememberOptions, ResolveRequest,
-    Retire,
+    AuditLevel, BulkAccept, Engine, EngineConfig, EngineError, RecallOptions, RememberOptions,
+    ResolveRequest, Retire,
 };
 use omnimem_store::{Actor, AuditQuery, Fields, Store, enter};
 use serde_json::{Value, json};
@@ -496,6 +496,40 @@ fn a_chain_of_supersessions_keeps_each_link() {
     assert_eq!(row(&b)["superseded_by"], c);
     assert_eq!(row(&b)["supersedes"], format!("[\"{a}\"]"));
     assert_eq!(row(&c)["supersedes"], format!("[\"{b}\"]"));
+}
+
+#[test]
+fn accepting_in_bulk_takes_only_the_pairs_shown() {
+    let e = engine();
+    let (a, b) = linked(&e);
+    let proposal = request(&a, &b, "both_valid", None, Retire::No);
+    e.propose_resolution(&proposal, "mcp").unwrap();
+    let pair = |x: &str, y: &str| (x.to_owned(), y.to_owned());
+
+    // A list that doesn't name the proposal leaves it waiting.
+    let missing = pair("mem:episodic:01NOTHERE", "mem:episodic:01NORHERE");
+    let done = e
+        .accept_pending_resolutions(std::slice::from_ref(&missing), "cli")
+        .unwrap();
+    assert_eq!(
+        done,
+        BulkAccept {
+            accepted: 0,
+            gone: 1,
+            skipped: 0
+        }
+    );
+    assert_eq!(e.pending_resolutions().unwrap().len(), 1);
+
+    // Named, either way round, it is written as proposed and cleared.
+    let done = e
+        .accept_pending_resolutions(&[pair(&b, &a), missing], "cli")
+        .unwrap();
+    assert_eq!(done.accepted, 1);
+    assert_eq!(done.gone, 1);
+    assert_eq!(links(&e, &a)[0]["resolution"]["outcome"], "both_valid");
+    assert_eq!(links(&e, &a)[0]["resolution"]["resolved_by"], "cli");
+    assert!(e.pending_resolutions().unwrap().is_empty());
 }
 
 #[test]

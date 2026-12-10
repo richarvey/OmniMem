@@ -44,6 +44,26 @@ pub(crate) fn confirm(what: &str, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Go on only if a person at a terminal confirms `what`, a batch of `count`
+/// they have just been shown, by typing the count. One deliberate step for
+/// the whole list, with the same terminal rule as [`confirm`].
+pub(crate) fn confirm_batch(what: &str, count: usize) -> Result<()> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        bail!(
+            "{what} is a person's decision, so it runs only from a terminal, where you'll be \
+             asked to type how many there are. Run it yourself, or use the settings panel."
+        );
+    }
+    print!("To {what}, type {count}: ");
+    std::io::stdout().flush()?;
+    let mut typed = String::new();
+    std::io::stdin().lock().read_line(&mut typed)?;
+    if typed.trim() != count.to_string() {
+        bail!("that wasn't {count}, so nothing was changed");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

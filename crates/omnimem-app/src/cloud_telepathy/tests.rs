@@ -1969,6 +1969,85 @@ fn a_trust_change_made_after_seeing_the_last_applies_and_two_made_apart_ask_a_pe
     );
 }
 
+/// A pile of trust conflicts (what a join leaves when two machines held the
+/// same memories at different trust) is settled in one go by keeping one
+/// machine's side, named as the panel lists it, and only for the memories
+/// the person was shown.
+#[test]
+fn many_trust_conflicts_settle_at_once_keeping_one_machines_side() {
+    let (_cloud, engines, relays) = three();
+    let keys = [
+        "mem:knowledge:01ONE",
+        "mem:knowledge:01TWO",
+        "mem:knowledge:01NOTSHOWN",
+    ];
+    for key in keys {
+        engines[0]
+            .store()
+            .set_fields(
+                key,
+                &fields(&[("content", key), ("enriched_from", "mem:episodic:01SRC")]),
+            )
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    let person = enter(Actor::Panel, "");
+    // Apart: A rejects each extracted fact, B confirms each.
+    for key in keys {
+        engines[0]
+            .set_trust(key, TrustAction::Reject, None)
+            .unwrap();
+        engines[1]
+            .set_trust(key, TrustAction::Confirm, None)
+            .unwrap();
+    }
+    settle_engines(&engines, &relays);
+    assert_eq!(conflicts_of(&engines[2], "trust").len(), 3);
+
+    // On C, keep B's side for the two shown; the third waits.
+    let shown = vec![
+        keys[0].to_owned(),
+        keys[1].to_owned(),
+        "mem:knowledge:01GONE".to_owned(),
+    ];
+    let done = engines[2]
+        .settle_trust_conflicts("inst_b-laptop", &shown, Some("B was right"))
+        .unwrap();
+    assert_eq!(
+        done,
+        omnimem_engine::BulkSettle {
+            settled: 2,
+            gone: 1,
+            no_side: 0
+        }
+    );
+    drop(person);
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, keys[0]), "accepted");
+        assert_eq!(trust_here(engine, keys[1]), "accepted");
+        assert_eq!(
+            trust_here(engine, keys[2]),
+            "disputed",
+            "not shown, not settled"
+        );
+        assert_eq!(conflicts_of(engine, "trust").len(), 1);
+    }
+
+    // On A, its own side is "this machine".
+    let _person = enter(Actor::Panel, "");
+    let done = engines[0]
+        .settle_trust_conflicts("this machine", &[keys[2].to_owned()], None)
+        .unwrap();
+    assert_eq!(done.settled, 1);
+    assert_eq!(trust_here(&engines[0], keys[2]), "rejected");
+    assert!(
+        engines[0]
+            .settle_trust_conflicts("", &[keys[2].to_owned()], None)
+            .is_err()
+    );
+}
+
 /// An incoming change never raises trust where this machine's person hasn't:
 /// not an extraction another machine accepted on its own setting
 /// (`TRUST_ENRICHMENT=accepted`), nor an agent's change out of `rejected`.

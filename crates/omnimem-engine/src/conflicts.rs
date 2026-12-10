@@ -18,6 +18,18 @@ use crate::pyfmt::take_chars;
 use crate::resolution::{ResolveRequest, Retire};
 use crate::{Engine, Result};
 
+/// What settling trust conflicts in one go did
+/// ([`Engine::settle_trust_conflicts`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BulkSettle {
+    /// Settled with the chosen machine's trust.
+    pub settled: usize,
+    /// Shown but no longer in conflict (settled elsewhere, or gone).
+    pub gone: usize,
+    /// Still in conflict, but the chosen machine has no side in it.
+    pub no_side: usize,
+}
+
 /// The label a side's machine is shown with.
 fn label_of(
     machine: &str,
@@ -143,6 +155,53 @@ impl Engine {
                 self.settle_resolution_conflict(&conflict, &chosen, side, reason, by)
             }
         }
+    }
+
+    /// A person settles many trust conflicts at once, taking `machine`'s
+    /// side of each (its instance id, or the name it is listed under).
+    /// Only the memories in `shown`, the ones the person was listed, so a
+    /// conflict that arrived after the list is never settled unseen. One
+    /// pass over the conflicts, so a join's thousands don't cost a listing
+    /// each.
+    pub fn settle_trust_conflicts(
+        &self,
+        machine: &str,
+        shown: &[String],
+        reason: Option<&str>,
+    ) -> Result<BulkSettle> {
+        let machine = machine.trim();
+        if machine.is_empty() {
+            return Err(invalid("Say which machine's trust stands."));
+        }
+        let labels = self.store.telepathy_labels()?;
+        let me = self.store.telepathy_origin()?;
+        // By id, by the name it was paired under, or as the panel lists it
+        // ("this machine" for the one running this).
+        let is_machine = |id: &str| {
+            id == machine
+                || labels.get(id).is_some_and(|l| l == machine)
+                || label_of(id, me.as_deref(), &labels) == machine
+        };
+        let shown: std::collections::BTreeSet<&str> = shown.iter().map(String::as_str).collect();
+        let mut outcome = BulkSettle::default();
+        let mut found = 0;
+        for conflict in self.store.telepathy_conflicts()? {
+            if conflict.kind != ConflictKind::Trust || !shown.contains(conflict.key.as_str()) {
+                continue;
+            }
+            found += 1;
+            let Some(side) = conflict.sides.iter().find(|s| is_machine(&s.machine)) else {
+                outcome.no_side += 1;
+                continue;
+            };
+            match self.settle_trust_conflict(&conflict.key, side, reason) {
+                Ok(_) => outcome.settled += 1,
+                Err(crate::EngineError::Invalid(_)) => outcome.no_side += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        outcome.gone = shown.len().saturating_sub(found);
+        Ok(outcome)
     }
 
     /// Write the skill body a person chose, as a change after every side.
