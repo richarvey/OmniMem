@@ -48,6 +48,10 @@ On your own computer, the desktop app is the least work: macOS or Windows below.
 
 For everything else, start with the [quick start](../docs/quick-start.md).
 
+## OmniMem Cloud
+
+[Connecting to OmniMem Cloud](omnimem-cloud.md) enrols any OmniMem with the optional service: a dashboard that shows it's healthy, a public HTTPS address for claude.ai and Mistral without opening a port, and backups sealed on your machine.
+
 ## More than one machine
 
 Run OmniMem on several machines and want them to share one memory? [Telepathy](telepathy.md) keeps them in step through OmniMem Cloud, sealed so the relay can't read it, with a hosted instance for claude.ai and Mistral if you want one.
