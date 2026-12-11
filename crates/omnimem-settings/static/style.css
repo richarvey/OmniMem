@@ -284,13 +284,38 @@ code, pre, kbd { font-family: var(--font-mono); }
   border-color: var(--accent);
 }
 
-html.sidebar-collapsed .sidebar { display: none; }
-html.sidebar-collapsed .sidebar-expand { display: inline-flex; }
-
-html.sidebar-collapsed .content {
-  margin-left: 0;
-  max-width: 1400px;
-  padding-left: 3.5rem;
+/* Folded, on a wide screen: a rail of icons in the logo's green. The
+   sidebar narrows, its ground turns green, and the words fade out as the
+   icons fade in. The same green in both themes, with dark icons on it
+   (8.5:1). */
+.sidebar { transition: width 0.25s ease, background-color 0.25s ease, border-color 0.25s ease; overflow-x: hidden; }
+.content { transition: margin-left 0.25s ease; }
+.nav-icon { width: 0; height: 15px; flex: none; fill: currentColor; opacity: 0; transition: opacity 0.2s ease 0.05s, width 0.2s ease; }
+.toggle-icon { width: 14px; height: 14px; fill: currentColor; display: block; }
+.toggle-show { display: none; }
+.logo, .sidebar-version, .nav-label, .nav-section-label, .sidebar-foot, .nav-badge { transition: opacity 0.15s ease; }
+.sidebar-expand { display: none !important; }
+@media (min-width: 768.02px) {
+  html.sidebar-collapsed .sidebar { width: 56px; background: #63bd85; border-right-color: #63bd85; }
+  html.sidebar-collapsed .content { margin-left: 56px; max-width: 1400px; }
+  html.sidebar-collapsed .sidebar-header { padding: 0.2rem 0 0.8rem; justify-content: center; flex-wrap: nowrap; border-bottom-color: rgba(11, 12, 14, 0.15); }
+  html.sidebar-collapsed .logo, html.sidebar-collapsed .sidebar-version { width: 0; flex-basis: 0; opacity: 0; overflow: hidden; }
+  html.sidebar-collapsed .sidebar-toggle { margin: 0; color: #0b0c0e; }
+  html.sidebar-collapsed .sidebar-toggle:hover { background: rgba(11, 12, 14, 0.12); color: #0b0c0e; }
+  html.sidebar-collapsed .toggle-hide { display: none; }
+  html.sidebar-collapsed .toggle-show { display: block; }
+  html.sidebar-collapsed .nav-icon { width: 16px; opacity: 1; }
+  html.sidebar-collapsed .nav-link { justify-content: center; gap: 0; margin: 2px 8px; padding: 0; min-height: 36px; color: #0b0c0e; }
+  html.sidebar-collapsed .nav-link:hover { background: rgba(11, 12, 14, 0.12); color: #0b0c0e; }
+  html.sidebar-collapsed .nav-link.active, html.sidebar-collapsed[data-theme] .nav-link.active { background: rgba(11, 12, 14, 0.22); box-shadow: none; color: #0b0c0e; }
+  html.sidebar-collapsed .nav-label, html.sidebar-collapsed .nav-badge { opacity: 0; width: 0; overflow: hidden; white-space: nowrap; flex: none; }
+  html.sidebar-collapsed .nav-section-label { opacity: 0; height: 0; margin: 6px 12px; padding: 0; border-top: 1px solid rgba(11, 12, 14, 0.15); overflow: hidden; }
+  html.sidebar-collapsed .sidebar-foot { opacity: 0; visibility: hidden; }
+  html.sidebar-collapsed .nav-create { width: 40px; height: 36px; margin: 0.6rem auto 0.25rem; padding: 0; font-size: 0; gap: 0; background: #0b0c0e; color: #63bd85; }
+  html.sidebar-collapsed .nav-create .nav-icon { width: 16px; height: 16px; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .content, .nav-icon, .logo, .sidebar-version, .nav-label, .nav-section-label, .sidebar-foot, .nav-badge { transition: none; }
 }
 
 .version-badge {
