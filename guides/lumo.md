@@ -4,6 +4,10 @@ Lumo is Proton's privacy-first AI assistant, and its desktop app can use remote 
 
 I've connected it over HTTPS with OAuth 2.1, so that's what this guide covers. There's one catch, and it's one you could miss: the server URL needs a trailing slash, `/mcp/` rather than `/mcp`.
 
+> **The easy way to that address is OmniMem Cloud.** [Enrol your OmniMem](omnimem-cloud.md) and switch a tunnel on in the dashboard, and within a minute it answers at an address such as `https://brave-otter-t.omnimem.cloud`, wherever it runs, a laptop included. Switch OAuth on with `OAUTH_BASE_URL` left empty and it takes that address by itself, so the steps below work the same with it in place of the example address. It's €7, £6 or $8 a month.
+>
+> If you'd rather use systems of your own, [Tailscale Funnel](omnimem-setup-linux-tailscale.md) or [a Cloudflare Tunnel on your own domain](omnimem-setup-linux-cloudflare.md) gets you the address, and the rest of this guide is the self-hosted way.
+
 ## The quick way
 
 With OmniMem already on an HTTPS address:

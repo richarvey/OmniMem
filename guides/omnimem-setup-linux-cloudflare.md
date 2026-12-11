@@ -8,6 +8,10 @@ This isn't a quick tunnel. Those hand out a new `trycloudflare.com` name every t
 
 The plan: install the OmniMem `.deb`, create a tunnel, give it a hostname, switch on OAuth.
 
+> **The easy way is OmniMem Cloud.** [Enrol this machine](omnimem-cloud.md) and switch a tunnel on in the dashboard, and within a minute it answers at a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with no domain, no certificate and no port to open. OAuth picks the address up by itself. It's €7, £6 or $8 a month.
+>
+> If you'd rather keep it all on systems of your own, this guide is the self-hosted way.
+
 ## Why a Cloudflare Tunnel?
 
 - **Your own domain.** Funnel only does `ts.net` names. Here you choose the name.

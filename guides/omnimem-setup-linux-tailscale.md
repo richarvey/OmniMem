@@ -6,6 +6,10 @@ Funnel routes that address to a local port. Tailscale terminates TLS for you, so
 
 The plan: install the OmniMem `.deb`, switch on OAuth, and point a Funnel at it.
 
+> **The easy way is OmniMem Cloud.** [Enrol this machine](omnimem-cloud.md) and switch a tunnel on in the dashboard, and within a minute it answers at a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with no domain, no certificate and no port to open. OAuth picks the address up by itself. It's €7, £6 or $8 a month.
+>
+> If you'd rather keep it all on systems of your own, this guide is the self-hosted way.
+
 ## Before you start
 
 You need:

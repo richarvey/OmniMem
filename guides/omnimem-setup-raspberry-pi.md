@@ -4,6 +4,10 @@ A Raspberry Pi under the desk is a lovely home for OmniMem. It's on all the time
 
 In 6.x this meant four containers and a vector database squeezed onto a Pi. Now it's a `.deb` and a systemd service.
 
+> **The easy way is OmniMem Cloud.** Once OmniMem is running, [enrol it](omnimem-cloud.md) and the dashboard can give it a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with no domain, certificate or open port, for €7, £6 or $8 a month. It can also keep a sealed backup a day for two months, for €1.50, £1.25 or $1.75 a month.
+>
+> If you'd rather run it all on systems of your own, this guide is the self-hosted way.
+
 ## Before you start
 
 - **Raspberry Pi 4 or Pi 5** with 2 GB of RAM or more. OmniMem itself uses a few hundred MB, most of which is the embedding model

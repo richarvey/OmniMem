@@ -35,6 +35,8 @@ Pick your client. Each guide starts with the quickest way in, then covers access
 
 On your own computer, the desktop app is the least work: macOS or Windows below. On a server, pick the guide that matches how you want to reach it from outside.
 
+The easy way to reach any of them from outside is [OmniMem Cloud](omnimem-cloud.md): enrol the machine, switch a tunnel on in the dashboard, and it has a public HTTPS address with nothing to set up. The guides below are the self-hosted way, for when you'd rather use systems of your own.
+
 | Where | What it uses |
 |-------|--------------|
 | [macOS](omnimem-setup-macos.md) | The menu bar app, from Homebrew or the DMG |

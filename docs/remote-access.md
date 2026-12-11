@@ -10,6 +10,10 @@ Out of the box OmniMem only listens on `127.0.0.1:8765`, so nothing else can rea
 
 This page covers the first two, the `421` and `403` errors you meet on the way, and the ways to reach a machine that should open nothing at all.
 
+> **The easy way is OmniMem Cloud.** [Enrol OmniMem](../guides/omnimem-cloud.md) and switch a tunnel on in the dashboard, and it's reachable at a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with its token or OAuth in front and nothing opened on the machine. It's €7, £6 or $8 a month. And if each machine should keep its own OmniMem rather than share one, [telepathy](../guides/telepathy.md) keeps them in step.
+>
+> If you have systems of your own to do it with, this page is the self-hosted way.
+
 ## Listening beyond this machine
 
 Set `MCP_HOST` to the address to listen on (`0.0.0.0` for everything). OmniMem fails closed: a non-loopback address with no `MCP_AUTH_TOKEN` and no OAuth refuses to start, with a message saying so:

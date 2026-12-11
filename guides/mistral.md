@@ -4,6 +4,10 @@ Mistral's chat (Le Chat, which Mistral's newer docs call Work) can use remote MC
 
 Like claude.ai, Mistral connects from its own servers and from its own web page, not from your laptop. OmniMem needs a public HTTPS address, OAuth switched on, and Mistral's origin allowed.
 
+> **The easy way to that address is OmniMem Cloud.** [Enrol your OmniMem](omnimem-cloud.md) and switch a tunnel on in the dashboard, and within a minute it answers at an address such as `https://brave-otter-t.omnimem.cloud`, wherever it runs, a laptop included. Switch OAuth on with `OAUTH_BASE_URL` left empty and it takes that address by itself, so the steps below work the same with it in place of the example address. It's €7, £6 or $8 a month.
+>
+> If you'd rather use systems of your own, [a Cloudflare Tunnel on your own domain](omnimem-setup-linux-cloudflare.md) gets you the address, and the rest of this guide is the self-hosted way.
+
 ## The quick way
 
 With OmniMem already on a public HTTPS address (not a Tailscale Funnel one, which Mistral can't reach):

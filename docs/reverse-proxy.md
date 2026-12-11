@@ -6,6 +6,10 @@ OmniMem serves everything on port 8765: the MCP endpoint, the OAuth routes when 
 
 [Using it from multiple machines](remote-access.md) covers OAuth for claude.ai and the 421 and 403 errors.
 
+> **The easy way is OmniMem Cloud.** [Enrol OmniMem](../guides/omnimem-cloud.md) and switch a tunnel on in the dashboard, and it's reachable at a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with its token or OAuth in front and nothing opened on the machine. It's €7, £6 or $8 a month.
+>
+> If you have systems of your own to do it with, this page is the self-hosted way.
+
 ## The bearer token
 
 Set `MCP_AUTH_TOKEN` and every request to `/mcp` has to carry `Authorization: Bearer <token>`. Leave it unset and `/mcp` is open, which is fine on `127.0.0.1` and refused anywhere else (unless OAuth is on).

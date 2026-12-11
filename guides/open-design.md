@@ -4,6 +4,10 @@
 
 Unlike claude.ai, Open Design is a native desktop client, so it signs in as a public OAuth client: PKCE with no client secret, a fresh registration every time it connects. OmniMem 7 handles all of that without any extra settings. [How it works](#how-it-works) has the detail.
 
+> **The easy way to that address is OmniMem Cloud.** [Enrol your OmniMem](omnimem-cloud.md) and switch a tunnel on in the dashboard, and within a minute it answers at an address such as `https://brave-otter-t.omnimem.cloud`, wherever it runs, a laptop included. Switch OAuth on with `OAUTH_BASE_URL` left empty and it takes that address by itself, so the steps below work the same with it in place of the example address. It's €7, £6 or $8 a month.
+>
+> If you'd rather use systems of your own, [Tailscale Funnel](omnimem-setup-linux-tailscale.md) or [a Cloudflare Tunnel on your own domain](omnimem-setup-linux-cloudflare.md) gets you the address, and the rest of this guide is the self-hosted way.
+
 ## The quick way
 
 With OmniMem already on an HTTPS address:

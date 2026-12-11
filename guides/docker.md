@@ -4,6 +4,10 @@ OmniMem 7 is one binary, so the Docker setup is one container. No Valkey, no web
 
 The image is `richarvey/omnimem`, built for amd64 and arm64, and it runs `omnimem serve`: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at `/admin` on the same port. At the end of the quick start you'll have it running with an access token, its data on a volume, and an address to give your AI client.
 
+> **The easy way is OmniMem Cloud.** Once OmniMem is running, [enrol it](omnimem-cloud.md) and the dashboard can give it a public HTTPS address such as `https://brave-otter-t.omnimem.cloud`, with no domain, certificate or open port, for €7, £6 or $8 a month. It can also keep a sealed backup a day for two months, for €1.50, £1.25 or $1.75 a month.
+>
+> If you'd rather run it all on systems of your own, this guide is the self-hosted way.
+
 ## Before you start
 
 - A machine with Docker, amd64 or arm64
