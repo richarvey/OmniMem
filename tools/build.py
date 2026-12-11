@@ -58,6 +58,7 @@ DESCRIPTIONS = {
     "gcp-linux": "Set up OmniMem on a Google Cloud Compute Engine VM: firewall, the .deb, configuration, HTTPS with Caddy, connecting your agent and RSS feeds.",
     "linux-tailscale": "Give OmniMem a public HTTPS address with Tailscale Funnel, so claude.ai and other OAuth clients can reach it. No domain, certificates or port forwarding.",
     "linux-cloudflare": "Put OmniMem on a permanent hostname on your own domain with a named Cloudflare Tunnel: no open ports, OAuth for claude.ai and Mistral, and the Cloudflare settings to avoid.",
+    "omnimem-cloud": "Connect OmniMem to OmniMem Cloud: enrol any install with a one-time code, then add a public HTTPS address for claude.ai, sealed backups or telepathy.",
     "mistral": "Connect Mistral's Le Chat to OmniMem as a custom MCP connector: OAuth 2.1, the allowed origin it needs, why Tailscale Funnel won't work, and troubleshooting.",
 }
 
