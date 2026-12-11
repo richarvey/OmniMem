@@ -74,7 +74,9 @@
     'lightbulb': ['0 0 384 512', 'M272 384c9.6-31.9 29.5-59.1 49.2-86.2c0 0 0 0 0 0c5.2-7.1 10.4-14.2 15.4-21.4c19.8-28.5 31.4-63 31.4-100.3C368 78.8 289.2 0 192 0S16 78.8 16 176c0 37.3 11.6 71.9 31.4 100.3c5 7.2 10.2 14.3 15.4 21.4c0 0 0 0 0 0c19.8 27.1 39.7 54.4 49.2 86.2l160 0zM192 512c44.2 0 80-35.8 80-80l0-16-160 0 0 16c0 44.2 35.8 80 80 80zM112 176c0 8.8-7.2 16-16 16s-16-7.2-16-16c0-61.9 50.1-112 112-112c8.8 0 16 7.2 16 16s-7.2 16-16 16c-44.2 0-80 35.8-80 80z'],
     'list-check': ['0 0 512 512', 'M152.1 38.2c9.9 8.9 10.7 24 1.8 33.9l-72 80c-4.4 4.9-10.6 7.8-17.2 7.9s-12.9-2.4-17.6-7L7 113C-2.3 103.6-2.3 88.4 7 79s24.6-9.4 33.9 0l22.1 22.1 55.1-61.2c8.9-9.9 24-10.7 33.9-1.8zm0 160c9.9 8.9 10.7 24 1.8 33.9l-72 80c-4.4 4.9-10.6 7.8-17.2 7.9s-12.9-2.4-17.6-7L7 273c-9.4-9.4-9.4-24.6 0-33.9s24.6-9.4 33.9 0l22.1 22.1 55.1-61.2c8.9-9.9 24-10.7 33.9-1.8zM224 96c0-17.7 14.3-32 32-32l224 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-224 0c-17.7 0-32-14.3-32-32zm0 160c0-17.7 14.3-32 32-32l224 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-224 0c-17.7 0-32-14.3-32-32zM160 416c0-17.7 14.3-32 32-32l288 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-288 0c-17.7 0-32-14.3-32-32zM48 368a48 48 0 1 1 0 96 48 48 0 1 1 0-96z'],
     'magnifying-glass': ['0 0 512 512', 'M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352a144 144 0 1 0 0-288 144 144 0 1 0 0 288z'],
-    'newspaper': ['0 0 512 512', 'M96 96c0-35.3 28.7-64 64-64l288 0c35.3 0 64 28.7 64 64l0 320c0 35.3-28.7 64-64 64L80 480c-44.2 0-80-35.8-80-80L0 128c0-17.7 14.3-32 32-32s32 14.3 32 32l0 272c0 8.8 7.2 16 16 16s16-7.2 16-16L96 96zm64 24l0 80c0 13.3 10.7 24 24 24l112 0c13.3 0 24-10.7 24-24l0-80c0-13.3-10.7-24-24-24L184 96c-13.3 0-24 10.7-24 24zm208-8c0 8.8 7.2 16 16 16l48 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-48 0c-8.8 0-16 7.2-16 16zm0 96c0 8.8 7.2 16 16 16l48 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-48 0c-8.8 0-16 7.2-16 16zM160 304c0 8.8 7.2 16 16 16l256 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-256 0c-8.8 0-16 7.2-16 16zm0 96c0 8.8 7.2 16 16 16l256 0c8.8 0 16-7.2 16-16s-7.2-16-16-16l-256 0c-8.8 0-16 7.2-16 16z'],
+    // Drawn for OmniMem rather than taken from Font Awesome, whose newspaper
+    // reads as a phone at this size: a page with a headline and two columns.
+    'newspaper': ['0 0 512 512', 'M64 48h384c17.7 0 32 14.3 32 32v352c0 17.7-14.3 32-32 32H64c-17.7 0-32-14.3-32-32V80c0-17.7 14.3-32 32-32zm24 56v304h336V104H88zm40 40h256v64H128v-64zm0 104h112v32H128v-32zm144 0h112v32H272v-32zm-144 64h112v32H128v-32zm144 0h112v32H272v-32z'],
     'plus': ['0 0 448 512', 'M256 80c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 144L48 224c-17.7 0-32 14.3-32 32s14.3 32 32 32l144 0 0 144c0 17.7 14.3 32 32 32s32-14.3 32-32l0-144 144 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-144 0 0-144z'],
     'road-barrier': ['0 0 640 512', 'M32 32C14.3 32 0 46.3 0 64L0 448c0 17.7 14.3 32 32 32s32-14.3 32-32l0-181.7L149.2 96 64 96l0-32c0-17.7-14.3-32-32-32zM405.2 96l-74.3 0-5.4 10.7L234.8 288l74.3 0 5.4-10.7L405.2 96zM362.8 288l74.3 0 5.4-10.7L533.2 96l-74.3 0-5.4 10.7L362.8 288zM202.8 96l-5.4 10.7L106.8 288l74.3 0 5.4-10.7L277.2 96l-74.3 0zm288 192l85.2 0 0 160c0 17.7 14.3 32 32 32s32-14.3 32-32l0-384c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 53.7L490.8 288z'],
     'route': ['0 0 512 512', 'M512 96c0 50.2-59.1 125.1-84.6 155c-3.8 4.4-9.4 6.1-14.5 5L320 256c-17.7 0-32 14.3-32 32s14.3 32 32 32l96 0c53 0 96 43 96 96s-43 96-96 96l-276.4 0c8.7-9.9 19.3-22.6 30-36.8c6.3-8.4 12.8-17.6 19-27.2L416 448c17.7 0 32-14.3 32-32s-14.3-32-32-32l-96 0c-53 0-96-43-96-96s43-96 96-96l39.8 0c-21-31.5-39.8-67.7-39.8-96c0-53 43-96 96-96s96 43 96 96zM117.1 489.1c-3.8 4.3-7.2 8.1-10.1 11.3l-1.8 2-.2-.2c-6 4.6-14.6 4-20-1.8C59.8 473 0 402.5 0 352c0-53 43-96 96-96s96 43 96 96c0 30-21.1 67-43.5 97.9c-10.7 14.7-21.7 28-30.8 38.5l-.6 .7zM128 352a32 32 0 1 0 -64 0 32 32 0 1 0 64 0zM416 128a32 32 0 1 0 0-64 32 32 0 1 0 0 64z'],
@@ -130,15 +132,51 @@
       var name = link.target === '_blank' ? 'cloud' : BY_PATH[href.indexOf(base) === 0 ? href.slice(base.length) || '/' : href];
       if (!name || !ICONS[name]) return;
       link.insertBefore(svg(name, 'nav-icon'), link.firstChild);
-      // A name to hover over in the rail.
+      // A name to show beside the icon in the rail (see the tooltip below).
       var label = link.querySelector('.nav-label');
-      if (!link.title) link.title = (label ? label.textContent : link.textContent).replace(/^\s*\+\s*/, '').trim();
+      link.setAttribute('data-tip', (label ? label.textContent : link.textContent).replace(/^\s*\+\s*/, '').replace(/\u2197|\(opens in a new tab\)/g, '').trim());
     });
     document.querySelectorAll('.sidebar-toggle').forEach(function (button) {
       button.textContent = '';
       button.appendChild(svg('angles-left', 'toggle-icon toggle-hide'));
       button.appendChild(svg('angles-right', 'toggle-icon toggle-show'));
     });
+  })();
+
+  // In the folded rail the words are hidden, so each icon names itself in a
+  // tooltip beside it, on hover and on keyboard focus. One element, fixed to
+  // the window, because the rail clips anything that pokes out of it.
+  (function () {
+    var tip = null;
+    function folded() {
+      return root.classList.contains('sidebar-collapsed') && window.matchMedia('(min-width: 768.02px)').matches;
+    }
+    function show(target) {
+      var text = target.getAttribute('data-tip');
+      if (!text || !folded()) return;
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.className = 'rail-tip';
+        tip.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(tip);
+      }
+      var box = target.getBoundingClientRect();
+      tip.textContent = text;
+      tip.style.left = (box.right + 10) + 'px';
+      tip.style.top = (box.top + box.height / 2) + 'px';
+      tip.classList.add('is-shown');
+    }
+    function hide() { if (tip) tip.classList.remove('is-shown'); }
+    function owner(event) {
+      return event.target.closest ? event.target.closest('.sidebar [data-tip]') : null;
+    }
+    document.addEventListener('mouseover', function (event) { var t = owner(event); if (t) show(t); else hide(); });
+    document.addEventListener('focusin', function (event) { var t = owner(event); if (t) show(t); else hide(); });
+    document.addEventListener('focusout', hide);
+    document.addEventListener('keydown', function (event) { if (event.key === 'Escape') hide(); });
+    document.addEventListener('click', hide);
+    var sidebar = document.querySelector('.sidebar');
+    if (sidebar) sidebar.addEventListener('scroll', hide);
   })();
 
   // Sidebar collapse, remembered per browser.
@@ -151,7 +189,8 @@
         btn.setAttribute('aria-expanded', String(!collapsed));
         if (btn.classList.contains('sidebar-toggle')) {
           btn.setAttribute('aria-label', collapsed ? 'Show the menu' : 'Hide the menu');
-          btn.title = collapsed ? 'Show the menu' : 'Hide the menu';
+          btn.setAttribute('data-tip', collapsed ? 'Show the menu' : 'Hide the menu');
+          btn.removeAttribute('title');
         }
       });
     }
