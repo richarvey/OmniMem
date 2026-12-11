@@ -96,7 +96,7 @@ A tunnel is €7, £6 or $8 a month, or eleven times that for a year.
 
 ## Backups
 
-For €1.50, £1.25 or $1.75 a month, with 500 MB included, OmniMem Cloud keeps a backup a day for two months. Each one is sealed on your machine before it leaves, with a key that never leaves, so we can't read any of them.
+For €1.50, £1.25 or $1.75 a month, with 1 GB included, OmniMem Cloud keeps a backup a day for two months. Each one is sealed on your machine before it leaves, with a key that never leaves, so we can't read any of them.
 
 Switch backups on for the instance in the dashboard, then make the key, either from **Cloud backups** in the panel (**Make the backup key**) or with:
 
