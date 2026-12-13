@@ -2,9 +2,9 @@
 All notable changes to omnimem are documented here.
 Format: [version] - date - description
 
-## [7.3.0] - unreleased
+## [7.3.1] - unreleased
 
-The next feature line, branched from 7.2.0-rc2. Its plan is telepathy, syncing each person's OmniMems through OmniMem Cloud: `docs/telepathy-spec.md`.
+The next feature line, branched from 7.2.0-rc2. It was 7.3.0 while in development; that number was never released, so the first 7.3 is 7.3.1. Its plan is telepathy, syncing each person's OmniMems through OmniMem Cloud: `docs/telepathy-spec.md`.
 
 The store moves to schema version 8 (telepathy's four tables), which 7.2 refuses, so back up before upgrading.
 
