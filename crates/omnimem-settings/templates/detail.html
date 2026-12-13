@@ -220,6 +220,9 @@
         {% endif %}
         {% if memory.trust_prior and memory.trust != 'accepted' %}<span class="text-dim">It goes back to <strong>{{ memory.trust_prior }}</strong> if that is undone.</span>{% endif %}
       </p>
+      {% if trust_origin and not trust_origin.here %}
+      <p class="section-text text-dim" data-trust-origin="{{ trust_origin.machine }}">Telepathy brought this trust from <strong>{{ trust_origin.label }}</strong>{% if trust_origin.at %}, where it was set on {{ trust_origin.at }}{% endif %}{% if trust_origin.person %} by a person{% endif %}.</p>
+      {% endif %}
       <div class="action-bar">
         {% if memory.trust == 'candidate' %}
         <form method="POST" action="{{ admin }}/memory/{{ memory.key|urlsegment }}/trust">

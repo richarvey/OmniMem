@@ -2048,12 +2048,13 @@ fn many_trust_conflicts_settle_at_once_keeping_one_machines_side() {
     );
 }
 
-/// An incoming change never raises trust where this machine's person hasn't:
-/// not an extraction another machine accepted on its own setting
-/// (`TRUST_ENRICHMENT=accepted`), nor an agent's change out of `rejected`.
-/// A person's confirm on another machine does. Lowering always travels.
+/// The trust a memory has on the machine that set it is the trust it has on
+/// every other, raised or lowered, whoever set it there: a person, a
+/// person's setting (`TRUST_ENRICHMENT=accepted`) or an agent's change. So
+/// nothing has to be confirmed again on each machine, and each audit row
+/// says which machine set the trust.
 #[test]
-fn trust_is_never_raised_from_another_machine_except_by_a_persons_confirm() {
+fn trust_travels_as_the_machine_that_set_it_holds_it_and_the_log_names_that_machine() {
     let (_cloud, engines, relays) = three();
     let (a, b) = (&engines[0], &engines[1]);
     let fact = "mem:knowledge:01ACCEPTEDHERE";
@@ -2081,8 +2082,43 @@ fn trust_is_never_raised_from_another_machine_except_by_a_persons_confirm() {
         )
         .unwrap();
     settle_engines(&engines, &relays);
-    assert_eq!(trust_here(a, fact), "accepted");
-    assert_eq!(trust_here(b, fact), "candidate", "its setting, not B's");
+    for engine in &engines {
+        assert_eq!(
+            trust_here(engine, fact),
+            "accepted",
+            "A's setting holds everywhere"
+        );
+        assert_eq!(trust_here(engine, other), "candidate");
+    }
+
+    {
+        let _person = enter(Actor::Panel, "");
+        a.set_trust(other, TrustAction::Confirm, None).unwrap();
+    }
+    settle_engines(&engines, &relays);
+    for engine in &engines {
+        assert_eq!(trust_here(engine, other), "accepted", "a person's confirm");
+    }
+    // The row on B says the trust came from A, and that a person set it.
+    let rows = b
+        .store()
+        .audit_entries(&AuditQuery {
+            key: Some(other.to_owned()),
+            ..AuditQuery::default()
+        })
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.to["trust"] == "accepted")
+        .expect("B logs the trust it took");
+    assert_eq!(row.actor, "telepathy");
+    assert_eq!(row.to["trusted_on"], "inst_a");
+    assert_eq!(row.to["trusted_by_person"], true);
+    assert!(
+        row.to["trusted_at"]
+            .as_str()
+            .is_some_and(|t| t.ends_with('Z'))
+    );
 
     {
         let _person = enter(Actor::Panel, "");
@@ -2097,39 +2133,125 @@ fn trust_is_never_raised_from_another_machine_except_by_a_persons_confirm() {
             .unwrap();
     }
     settle_engines(&engines, &relays);
-    assert_eq!(trust_here(b, other), "rejected", "an agent can't raise it");
-    // A person on A takes it back to rejected and restores it: a person's
-    // raise, which every machine takes.
+    assert_eq!(trust_here(b, other), "accepted", "as A holds it");
+    let rows = b
+        .store()
+        .audit_entries(&AuditQuery {
+            key: Some(other.to_owned()),
+            ..AuditQuery::default()
+        })
+        .unwrap();
+    assert_eq!(rows[0].to["trusted_on"], "inst_a");
+    assert_eq!(
+        rows[0].to["trusted_by_person"], false,
+        "an agent, not a person"
+    );
+    // The origin is kept when the memory is forgotten: it names a machine,
+    // never what the memory said.
     {
         let _person = enter(Actor::Panel, "");
-        a.set_trust(other, TrustAction::Reject, None).unwrap();
-        a.set_trust(other, TrustAction::Restore, None).unwrap();
+        b.store().delete_many(&[other.to_owned()]).unwrap();
     }
-    settle_engines(&engines, &relays);
-    for engine in &engines {
-        assert_eq!(trust_here(engine, other), "accepted", "a person's restore");
-    }
-    // And a person's confirm of a candidate.
-    let third = "mem:knowledge:01CANDIDATE";
-    a.store()
+    let rows = b
+        .store()
+        .audit_entries(&AuditQuery {
+            key: Some(other.to_owned()),
+            ..AuditQuery::default()
+        })
+        .unwrap();
+    assert!(rows.iter().any(|r| r.to["trusted_on"] == "inst_a"));
+}
+
+/// What a machine confirmed before it joined arrives confirmed on the
+/// others, so joining a second machine doesn't mean confirming everything
+/// again there.
+#[test]
+fn trust_set_before_joining_arrives_as_it_was() {
+    let cloud = Cloud::default();
+    let first = Store::open_in_memory().unwrap();
+    let key = "mem:knowledge:01BEFORE";
+    first
         .set_fields(
-            third,
+            key,
             &fields(&[
-                ("content", "tests run in CI"),
+                ("content", "the cluster runs on arm64"),
                 ("enriched_from", "mem:episodic:01SRC"),
             ]),
         )
         .unwrap();
-    settle_engines(&engines, &relays);
-    assert_eq!(trust_here(b, third), "candidate");
     {
         let _person = enter(Actor::Panel, "");
-        a.set_trust(third, TrustAction::Confirm, None).unwrap();
+        first
+            .set_fields(key, &fields(&[("trust", "accepted")]))
+            .unwrap();
+    }
+    first.telepathy_join("inst_a").unwrap();
+    let second = machine("inst_b");
+    let relays = [cloud.relay("inst_a"), cloud.relay("inst_b")];
+    settle(&[&first, &second], &[&relays[0], &relays[1]]);
+    assert_eq!(trust_of(&second.get(key).unwrap().unwrap()), "accepted");
+}
+
+/// An earlier 7.3 build kept another machine's trust in the register but
+/// held the memory back at candidate. The first turn after the upgrade
+/// gives it that trust, logs which machine set it, and doesn't do it twice
+/// or send anything.
+#[test]
+fn trust_an_earlier_build_held_back_is_taken_once() {
+    let (_cloud, engines, relays) = three();
+    let (a, b) = (&engines[0], &engines[1]);
+    let key = "mem:knowledge:01HELDBACK";
+    a.store()
+        .set_fields(
+            key,
+            &fields(&[
+                ("content", "releases are cut on the version branch"),
+                ("enriched_from", "mem:episodic:01SRC"),
+            ]),
+        )
+        .unwrap();
+    {
+        let _person = enter(Actor::Panel, "");
+        a.set_trust(key, TrustAction::Confirm, None).unwrap();
     }
     settle_engines(&engines, &relays);
-    for engine in &engines {
-        assert_eq!(trust_here(engine, third), "accepted", "a person's confirm");
+    // What the old build left: the register says accepted, the memory
+    // says candidate.
+    {
+        let _old = enter(Actor::Telepathy, "inst_a");
+        b.store()
+            .set_fields(key, &fields(&[("trust", "candidate")]))
+            .unwrap();
     }
+    assert_eq!(trust_here(b, key), "candidate");
+    // A store upgraded from that build hasn't run the repair yet (syncing
+    // here already has).
+    b.store().kv_delete("meta:telepathy:trust-taken").unwrap();
+    let waiting = b.store().telepathy_pending(100).unwrap().len();
+    assert_eq!(b.store().telepathy_take_held_trust().unwrap(), 1);
+    assert_eq!(trust_here(b, key), "accepted");
+    assert_eq!(
+        b.store().telepathy_pending(100).unwrap().len(),
+        waiting,
+        "nothing to send"
+    );
+    let rows = b
+        .store()
+        .audit_entries(&AuditQuery {
+            key: Some(key.to_owned()),
+            ..AuditQuery::default()
+        })
+        .unwrap();
+    assert_eq!(rows[0].to["trusted_on"], "inst_a");
+    assert_eq!(rows[0].to["trusted_by_person"], true);
+    // Once a store.
+    {
+        let _old = enter(Actor::Telepathy, "inst_a");
+        b.store()
+            .set_fields(key, &fields(&[("trust", "candidate")]))
+            .unwrap();
+    }
+    assert_eq!(b.store().telepathy_take_held_trust().unwrap(), 0);
 }
 
 /// Links are only added to, so however machines add them and reach the

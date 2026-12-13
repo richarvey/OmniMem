@@ -49,7 +49,7 @@ pub use store::{
 };
 pub use telepathy::{
     Applied, CatchUp, Conflict, ConflictKind, ConflictSide, Hlc, NOT_SYNCED, Pending,
-    RECORD_VERSION, SyncRecord, TOMBSTONE_MS, TOPICS_KEY, TelepathyState, field_syncs,
+    RECORD_VERSION, SyncRecord, TOMBSTONE_MS, TOPICS_KEY, TelepathyState, TrustOrigin, field_syncs,
     field_travels, is_feed_url, is_node, key_syncs, reads_version,
 };
 pub use transcripts::{

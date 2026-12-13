@@ -867,6 +867,104 @@ impl Store {
         Ok(seeded)
     }
 
+    /// Which machine set the trust a memory has now, as its register holds
+    /// it: none when this store hasn't joined, the memory has no register,
+    /// or two machines' trusts are in dispute.
+    pub fn telepathy_trust_origin(&self, key: &str) -> Result<Option<TrustOrigin>> {
+        if is_skill(key) {
+            return Ok(None);
+        }
+        let conn = self.conn();
+        let Some(local) = load_fields(&conn, key)? else {
+            return Ok(None);
+        };
+        let sides = register_of(&conn, key, TRUST)?;
+        if merge::effective_trust(&local, &sides).1 {
+            return Ok(None);
+        }
+        Ok(merge::latest(&sides).map(|side| TrustOrigin {
+            machine: side.machine.clone(),
+            at: Hlc::parse(&side.at).map(|h| h.wall as f64 / 1000.0),
+            person: side.person,
+        }))
+    }
+
+    /// Give each memory the trust its register says another machine set,
+    /// where this store held it back. Before 7.3 was released an incoming
+    /// change could raise trust only when a person made it, so a memory
+    /// confirmed on one machine (or confirmed there before it joined)
+    /// arrived elsewhere as a candidate even though its register held the
+    /// confirmation. Now that trust is taken as sent, this applies what is
+    /// already held, once a store (`meta:telepathy:trust-taken`), audited
+    /// as telepathy's with the machine that set it. Nothing goes in the
+    /// outbox: every machine works this out from the registers it holds.
+    /// Returns how many memories changed.
+    pub fn telepathy_take_held_trust(&self) -> Result<usize> {
+        if self.string_get(TRUST_TAKEN_KEY)?.is_some() {
+            return Ok(0);
+        }
+        let Some(me) = self.telepathy_origin()? else {
+            return Ok(0);
+        };
+        let labels = self.telepathy_labels()?;
+        let _as = enter(Actor::Telepathy, "");
+        let mut changed = 0;
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let keys: Vec<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT key FROM telepathy_registers WHERE name = ?1 ORDER BY key")?;
+                stmt.query_map([TRUST], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            let mut audit = self.recorder();
+            for key in keys {
+                if is_skill(&key) {
+                    continue;
+                }
+                let Some(local) = load_fields(&tx, &key)? else {
+                    continue;
+                };
+                let sides = register_of(&tx, &key, TRUST)?;
+                let (effective, disputed) = merge::effective_trust(&local, &sides);
+                let Some(side) = merge::latest(&sides) else {
+                    continue;
+                };
+                if disputed || side.machine == me {
+                    continue;
+                }
+                let mut merged = local.clone();
+                for name in TRUST_FIELDS {
+                    merged.remove(name);
+                }
+                merged.extend(effective);
+                if trust_fields(&merged) == trust_fields(&local) {
+                    continue;
+                }
+                let namespace = memory_namespace(&key)?;
+                let json =
+                    serde_json::to_string(&merged).map_err(|source| StoreError::CorruptRecord {
+                        key: key.clone(),
+                        source,
+                    })?;
+                tx.prepare_cached(
+                    "INSERT INTO memories (key, namespace, fields) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (key) DO UPDATE SET fields = excluded.fields",
+                )?
+                .execute(params![key, namespace.as_str(), json])?;
+                if crate::store::trust_of(&local) != crate::store::trust_of(&merged) {
+                    audit.trust_from = Some(origin_detail(side, &labels));
+                }
+                audit.memory(&tx, &key, Some(&local), Some(&merged))?;
+                changed += 1;
+            }
+            tx.commit()?;
+        }
+        self.string_set(TRUST_TAKEN_KEY, "1", None)?;
+        Ok(changed)
+    }
+
     /// Stop recording, and empty the outbox and the stamps. Every memory
     /// stays; tombstones and the batches applied stay too, so joining again
     /// still drops what was forgotten and still skips what was applied.
@@ -1099,6 +1197,7 @@ impl Store {
         embedder: Option<&dyn TextEmbedder>,
     ) -> Result<Applied> {
         let _as = enter(Actor::Telepathy, from);
+        let labels = self.telepathy_labels()?;
         let mut applied = Applied::default();
         let mut to_embed: Vec<String> = Vec::new();
         {
@@ -1139,6 +1238,7 @@ impl Store {
                             registers,
                         },
                         &self.origin_id,
+                        &labels,
                         &mut to_embed,
                     )?,
                     SyncRecord::Forget { key, hlc } => {
@@ -1291,9 +1391,9 @@ fn memory_record(conn: &Connection, key: &str, fields: Fields) -> Result<SyncRec
 /// - A stamped field takes whichever side changed it later, except a list
 ///   that is only added to ([`UNION_FIELDS`]), which takes the union.
 /// - Trust merges as a register. A change made after seeing this machine's
-///   applies; two made apart put the memory in dispute. Either way it never
-///   raises trust here unless a person on another machine made it, as a
-///   restore never does.
+///   applies, whoever made it, so what one machine confirmed is confirmed
+///   on all of them; two made apart put the memory in dispute. The audit
+///   row says which machine set the trust ([`origin_detail`]).
 /// - A skill merges as a register too, and its body is written only when it
 ///   is the body already here or a person accepted it: otherwise it waits
 ///   here for a person ([`Store::telepathy_conflicts`]).
@@ -1302,8 +1402,10 @@ fn apply_memory(
     audit: &mut Recorder,
     record: Incoming<'_>,
     origin_id: &str,
+    labels: &BTreeMap<String, String>,
     to_embed: &mut Vec<String>,
 ) -> Result<bool> {
+    let mut trust_origin: Option<Map<String, Value>> = None;
     let Incoming {
         key,
         stamps,
@@ -1367,20 +1469,17 @@ fn apply_memory(
         if sides != held {
             save_register(conn, key, TRUST, &sides)?;
             moved = true;
-            let (effective, _) = merge::effective_trust(&merged, &sides);
-            let mut offered = merged.clone();
+            let (effective, disputed) = merge::effective_trust(&merged, &sides);
             for name in TRUST_FIELDS {
-                offered.remove(name);
+                merged.remove(name);
             }
-            offered.extend(effective);
-            let by_person = sides.iter().any(|s| s.person && !held.contains(s));
-            if by_person
-                || !merge::raises_trust(
-                    crate::store::trust_of(&merged),
-                    crate::store::trust_of(&offered),
-                )
-            {
-                merged = offered;
+            merged.extend(effective);
+            // The trust the originating machine holds is taken as it is,
+            // raised or lowered, so a memory confirmed on one machine needn't
+            // be confirmed again on each of the others. Which machine set it
+            // goes in the audit row.
+            if !disputed && let Some(side) = merge::latest(&sides).filter(|s| !held.contains(s)) {
+                trust_origin = Some(origin_detail(side, labels));
             }
         }
     }
@@ -1445,11 +1544,36 @@ fn apply_memory(
          ON CONFLICT (key) DO UPDATE SET fields = excluded.fields",
     )?
     .execute(params![key, namespace.as_str(), json])?;
+    let trust_moved = local
+        .as_ref()
+        .is_none_or(|l| crate::store::trust_of(l) != crate::store::trust_of(&merged));
+    audit.trust_from = trust_origin.filter(|_| trust_moved);
     audit.memory(conn, key, local.as_ref(), Some(&merged))?;
     if created || content_moved || is_skill(key) {
         to_embed.push(key.to_owned());
     }
     Ok(true)
+}
+
+/// What the audit row of a trust telepathy brought records about where it
+/// came from: the machine that set it (`trusted_on`, its instance id, which
+/// never changes, and the label OmniMem Cloud gave it then), when, and
+/// whether a person set it there. A side from before that machine joined
+/// has no person to name, and says so with `false`.
+fn origin_detail(side: &Side, labels: &BTreeMap<String, String>) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("trusted_on".into(), side.machine.clone().into());
+    if let Some(label) = labels.get(&side.machine) {
+        out.insert("trusted_on_label".into(), label.clone().into());
+    }
+    if let Some(at) = Hlc::parse(&side.at) {
+        out.insert(
+            "trusted_at".into(),
+            crate::time::iso8601_utc(at.wall as f64 / 1000.0).into(),
+        );
+    }
+    out.insert("trusted_by_person".into(), side.person.into());
+    out
 }
 
 /// Suppress or unsuppress a topic, if the change is later than the last one
@@ -1710,6 +1834,9 @@ impl Store {
 /// ask: instance id to label.
 const LABELS_KEY: &str = "meta:telepathy:machines";
 
+/// Set once [`Store::telepathy_take_held_trust`] has run on this store.
+const TRUST_TAKEN_KEY: &str = "meta:telepathy:trust-taken";
+
 /// What a conflict is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
@@ -1755,6 +1882,18 @@ pub struct ConflictSide {
     pub person: bool,
     /// This is what the memory holds here now.
     pub current: bool,
+}
+
+/// Where a memory's trust was set ([`Store::telepathy_trust_origin`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrustOrigin {
+    /// The instance id of the machine that set it.
+    pub machine: String,
+    /// When, in Unix seconds.
+    pub at: Option<f64>,
+    /// Whether a person set it there (the panel, the CLI, an approval). A
+    /// trust held before that machine joined says `false`.
+    pub person: bool,
 }
 
 /// A question telepathy leaves for a person: the sides, and nothing chosen.

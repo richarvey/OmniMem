@@ -49,6 +49,24 @@ fn label_of(
 }
 
 impl Engine {
+    /// Which machine set a memory's trust, for its page: the machine's
+    /// label, its instance id, when, and whether a person set it there.
+    /// None when telepathy holds no trust for it here.
+    pub fn trust_origin(&self, key: &str) -> Result<Option<Value>> {
+        let Some(origin) = self.store.telepathy_trust_origin(key)? else {
+            return Ok(None);
+        };
+        let labels = self.store.telepathy_labels()?;
+        let me = self.store.telepathy_origin()?;
+        Ok(Some(serde_json::json!({
+            "machine": origin.machine,
+            "label": label_of(&origin.machine, me.as_deref(), &labels),
+            "here": me.as_deref() == Some(origin.machine.as_str()),
+            "at": origin.at,
+            "person": origin.person,
+        })))
+    }
+
     /// Every conflict telepathy left for a person, with each side labelled
     /// by the machine that said it and enough of each memory to decide on.
     pub fn telepathy_conflicts(&self) -> Result<Vec<Value>> {

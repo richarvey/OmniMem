@@ -400,7 +400,7 @@ fn wanted(name: &str, full: bool) -> bool {
 // facts that moved, a suppression, a contradiction link's other side, a
 // resolution's choice, a project and the scrub count itself. Everything
 // else in a row that isn't in `KEPT` is a field only `full` records.
-const BOOKKEEPING: [&str; 18] = [
+const BOOKKEEPING: [&str; 22] = [
     "namespace",
     "trust_action",
     "other_fields",
@@ -420,6 +420,12 @@ const BOOKKEEPING: [&str; 18] = [
     "sessions",
     // Which machine's side of a telepathy conflict a person chose.
     "chosen",
+    // Which machine set the trust telepathy brought here, when, and whether
+    // a person did: the compliance record, kept after a forget.
+    "trusted_on",
+    "trusted_on_label",
+    "trusted_at",
+    "trusted_by_person",
 ];
 
 /// Empty what earlier rows said about `key`, keeping who, when, the action
@@ -626,6 +632,12 @@ pub(crate) struct Recorder {
     pub(crate) person_now: bool,
     /// Whether this call settles a telepathy conflict ([`Op::settles`]).
     pub(crate) settles_now: bool,
+    /// Where the trust the next memory row writes came from, when telepathy
+    /// applied it from another machine: `trusted_on` (the instance id),
+    /// `trusted_on_label`, `trusted_at` and `trusted_by_person`, merged into
+    /// that row's `to`. Taken by the next [`Recorder::memory`], whatever
+    /// the level, so it never lands on another memory's row.
+    pub(crate) trust_from: Option<Map<String, Value>>,
 }
 
 impl Store {
@@ -658,6 +670,7 @@ impl Store {
             sync: crate::telepathy::Sync::Unknown,
             person_now: person || matches!(actor_now, Actor::Panel | Actor::Cli),
             settles_now: settles,
+            trust_from: None,
         }
     }
 
@@ -725,6 +738,7 @@ impl Recorder {
         new: Option<&Fields>,
     ) -> Result<()> {
         self.sync_memory(conn, key, old, new)?;
+        let trust_from = self.trust_from.take();
         if !self.enabled() {
             return Ok(());
         }
@@ -768,6 +782,9 @@ impl Recorder {
         }
         if let Some(detail) = self.op.as_ref().and_then(|o| o.detail.clone()) {
             to.extend(detail);
+        }
+        if let Some(origin) = trust_from {
+            to.extend(origin);
         }
         let action = match self.op.as_ref().map(|o| o.action).filter(|a| !a.is_empty()) {
             Some(action) => action,

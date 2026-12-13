@@ -1457,6 +1457,14 @@ impl Telepath<'_> {
         if !asked.machines.is_empty() {
             let _ = self.store.telepathy_keep_labels(&labels_of(&asked));
         }
+        // Trust an earlier 7.3 build held back is taken now, once.
+        match self.store.telepathy_take_held_trust() {
+            Ok(0) => {}
+            Ok(n) => info!("telepathy: took the trust other machines set on {n} memories"),
+            Err(problem) => {
+                warn!("telepathy: couldn't take the trust other machines set: {problem}")
+            }
+        }
         let result = self.turn_with(&asked, wait);
         if let Err(problem) = &result {
             status.stopped = Some(why(problem));

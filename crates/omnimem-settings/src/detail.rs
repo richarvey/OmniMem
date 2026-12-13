@@ -136,6 +136,7 @@ pub(crate) async fn handler(
     // was switched off still show, so the section stays while any exist.
     let engine = state.engine();
     let history_key = key.clone();
+    let history_key2 = key.clone();
     let history = match engine {
         Some(engine) => match blocking(move || {
             let rows = engine.store().audit_entries(&omnimem_store::AuditQuery {
@@ -144,16 +145,23 @@ pub(crate) async fn handler(
                 ..Default::default()
             })?;
             let on = engine.audit_level() != omnimem_engine::AuditLevel::Off;
-            Ok((on || !rows.is_empty(), rows))
+            let origin = engine.trust_origin(&history_key2)?;
+            Ok((on || !rows.is_empty(), rows, origin))
         })
         .await
         {
             Ok(found) => found,
             Err(failure) => return failure,
         },
-        None => (false, Vec::new()),
+        None => (false, Vec::new(), None),
     };
-    let (history_on, history_rows) = history;
+    let (history_on, history_rows, trust_origin) = history;
+    // Which machine set this trust, when telepathy brought it.
+    let trust_origin = trust_origin.map(|mut origin| {
+        let at = origin["at"].as_f64().map(fmt_secs);
+        origin["at"] = at.map_or(Value::Null, Value::from);
+        origin
+    });
     // Where daydream saw it, for a memory it suggested.
     let daydreamed = match state.engine() {
         Some(engine) => {
@@ -177,6 +185,7 @@ pub(crate) async fn handler(
         "detail.html",
         context! {
             memory,
+            trust_origin,
             daydreamed,
             history_on,
             history,
