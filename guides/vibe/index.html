@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-11-11",
-      "dateModified": "2026-11-11",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -147,21 +147,90 @@
 <h1 id="connecting-omnimem-to-mistral-vibe">Connecting OmniMem to Mistral Vibe</h1>
 <p>Vibe is Mistral's terminal coding agent (the <code>vibe</code> command, from Mistral Vibe Code). It talks to MCP servers over streamable HTTP, so it connects straight to OmniMem's <code>/mcp</code> endpoint, and since 3.0 it has hooks, so OmniMem can put its memory in the way of a known dead end, the same as it does in Claude Code.</p>
 <p>This is the CLI on your own machine. Mistral's chat (Le Chat) is a different thing, connecting from Mistral's servers: see <a href="/guides/mistral/">the Mistral guide</a> for that.</p>
-<h2 id="quick-setup">Quick setup</h2>
-<p>On the desktop, the tray or menu bar menu does both halves for you once Vibe is installed:</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>On the desktop app, the tray or menu bar menu does both halves for you once Vibe is installed:</p>
 <ul>
 <li><strong>Add to Mistral Vibe</strong> writes OmniMem's entry into <code>~/.vibe/config.toml</code>, with your access token if one is set</li>
 <li><strong>Add hooks to Mistral Vibe</strong> writes OmniMem's two hooks into <code>~/.vibe/hooks.toml</code></li>
 </ul>
-<p>Both keep a copy of the file as it was beside it (<code>config.toml.omnimem-backup</code>, <code>hooks.toml.omnimem-backup</code>) and leave the rest of the file alone, comments included. Restart Vibe afterwards.</p>
+<p>Restart Vibe afterwards.</p>
+<p>Without the menu, put this in <code>~/.vibe/config.toml</code>:</p>
+<pre class="toml"><code>[[mcp_servers]]
+name = &quot;omnimem&quot;
+transport = &quot;streamable-http&quot;
+url = &quot;http://127.0.0.1:8765/mcp&quot;</code></pre>
+<p>Then add the hooks:</p>
+<pre class="bash"><code>omnimem install-hooks --vibe</code></pre>
+<p>The rest of this page says what each step does and what your choices are.</p>
+<h2 id="what-you-get">What you get</h2>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it does</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Memory</td>
+<td>Gives Vibe OmniMem's tools, named <code>omnimem_recall</code>, <code>omnimem_briefing</code> and so on</td>
+<td>An <code>[[mcp_servers]]</code> entry in <code>config.toml</code></td>
+</tr>
+<tr>
+<td>Dead-end guard</td>
+<td>Stops an edit or a command that repeats an approach this project abandoned, and tells the model what worked instead</td>
+<td><code>omnimem-guard</code>, a <code>pre_tool</code> hook, from Vibe 3.0</td>
+</tr>
+<tr>
+<td>Briefing</td>
+<td>Starts a conversation with where the project stands and what has been abandoned</td>
+<td><code>omnimem-briefing</code>, a <code>session_start</code> hook, from Vibe 3.1.1</td>
+</tr>
+<tr>
+<td>Daydream</td>
+<td>Reads your past Vibe sessions and suggests what's worth remembering, for you to accept</td>
+<td><code>omnimem logs import</code>, whenever you like</td>
+</tr>
+</tbody>
+</table></div>
+<p>The connection and the hooks are separate, and you can have either without the other.</p>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-add-omnimem-to-vibe">1. Add OmniMem to Vibe</h3>
+<p><strong>From the menu.</strong> Choose <strong>Add to Mistral Vibe</strong>. It keeps a copy of <code>config.toml</code> as it was beside it, as <code>config.toml.omnimem-backup</code>, and leaves the rest of the file alone, comments included.</p>
 <p>The menu finds Vibe by its <code>vibe</code> command (where <code>uv tool install mistral-vibe</code> and the install script put it, <code>~/.local/bin</code>, or anywhere on your <code>PATH</code>) or by the <code>~/.vibe</code> folder it makes the first time it runs. If you've moved that folder with <code>VIBE_HOME</code>, the menu follows it, as long as <code>VIBE_HOME</code> is set where OmniMem starts too.</p>
-<h2 id="adding-omnimem-by-hand">Adding OmniMem by hand</h2>
-<p>In <code>~/.vibe/config.toml</code> (or <code>$VIBE_HOME/config.toml</code>):</p>
+<p><strong>By hand.</strong> In <code>~/.vibe/config.toml</code> (or <code>$VIBE_HOME/config.toml</code>):</p>
 <pre class="toml"><code>[[mcp_servers]]
 name = &quot;omnimem&quot;
 transport = &quot;streamable-http&quot;
 url = &quot;http://127.0.0.1:8765/mcp&quot;</code></pre>
 <p><strong>Copy MCP URL</strong> in the tray or menu bar menu gives you the address.</p>
+<h3 id="2-add-the-hooks">2. Add the hooks</h3>
+<p>From the tray or menu bar menu, choose <strong>Add hooks to Mistral Vibe</strong>. Or from a terminal:</p>
+<pre class="bash"><code>omnimem install-hooks --vibe            # every project: ~/.vibe/hooks.toml
+omnimem install-hooks --vibe --project  # this project only: .vibe/hooks.toml</code></pre>
+<p>Vibe only reads a project's <code>.vibe/hooks.toml</code> once you've trusted the folder.</p>
+<p>Add <code>--dry-run</code> first if you'd like to see what it would do without anything being written:</p>
+<pre><code>/home/alex/.vibe/hooks.toml
+  would add    session_start  /usr/bin/omnimem hook session-start --agent vibe
+  would add    pre_tool       /usr/bin/omnimem hook pre-tool-use --agent vibe
+Nothing written (--dry-run).</code></pre>
+<p>The path in each command is OmniMem's own, wherever it's installed. As with the config, a copy of the file as it was is kept beside it (<code>hooks.toml.omnimem-backup</code>) and the rest of the file is left alone, comments included.</p>
+<h3 id="3-restart-vibe-and-check-it-works">3. Restart Vibe and check it works</h3>
+<p>Start Vibe and type <code>/mcp</code>: OmniMem should be listed with its tools. Then ask:</p>
+<blockquote>
+<p>Call the OmniMem health tool to check the connection</p>
+</blockquote>
+<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
+<p>To check the hooks, start a new session in a project OmniMem knows: the conversation should show the <code>omnimem-briefing</code> line before your first answer.</p>
+<h3 id="4-optional-stop-vibe-asking-before-it-reads">4. Optional: stop Vibe asking before it reads</h3>
+<p>Vibe names the tools <code>omnimem_recall</code>, <code>omnimem_briefing</code> and so on. To stop it asking before the read-only ones, give them <code>permission = "always"</code>:</p>
+<pre class="toml"><code>[tools.omnimem_recall]
+permission = &quot;always&quot;
+
+[tools.omnimem_briefing]
+permission = &quot;always&quot;</code></pre>
+<h2 id="if-omnimem-has-an-access-token">If OmniMem has an access token</h2>
 <p>If OmniMem has an access token set (<code>MCP_AUTH_TOKEN</code>, or <strong>Access token</strong> on the Configuration page), Vibe sends it as a header:</p>
 <pre class="toml"><code>[[mcp_servers]]
 name = &quot;omnimem&quot;
@@ -172,13 +241,11 @@ url = &quot;http://127.0.0.1:8765/mcp&quot;
 type = &quot;static&quot;
 api_key_env = &quot;OMNIMEM_TOKEN&quot;</code></pre>
 <p>With <code>api_key_env</code>, Vibe reads the token from that environment variable (or from <code>~/.vibe/.env</code>) and sends <code>Authorization: Bearer &lt;token&gt;</code>. The menu writes the token itself instead, as <code>headers = { Authorization = "Bearer ..." }</code> in the same table, since an app can't set your shell's environment.</p>
-<p>For a remote OmniMem with OAuth switched on, leave the <code>auth</code> table out and run <code>vibe mcp add omnimem --url https://mcp.example.com/mcp</code>, which signs in through OmniMem's login page in your browser and keeps the token in your keychain.</p>
-<p>Vibe names the tools <code>omnimem_recall</code>, <code>omnimem_briefing</code> and so on. To stop it asking before the read-only ones, give them <code>permission = "always"</code>:</p>
-<pre class="toml"><code>[tools.omnimem_recall]
-permission = &quot;always&quot;
-
-[tools.omnimem_briefing]
-permission = &quot;always&quot;</code></pre>
+<h2 id="omnimem-on-another-machine">OmniMem on another machine</h2>
+<p>For a remote OmniMem with OAuth switched on, leave the <code>auth</code> table out and run:</p>
+<pre class="bash"><code>vibe mcp add omnimem --url https://mcp.example.com/mcp</code></pre>
+<p>That signs in through OmniMem's login page in your browser and keeps the token in your keychain.</p>
+<p>The hooks are a different matter: they read OmniMem's database directly, so they only work with OmniMem on the same machine as Vibe.</p>
 <h2 id="hooks-stopping-known-dead-ends">Hooks: stopping known dead ends</h2>
 <p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked straight into a failure the project had already recorded. What worked was putting the memory in the way of the action. Vibe's hooks are shell commands, like Claude Code's, so OmniMem's are the same <code>omnimem hook</code> command, answering in Vibe's terms:</p>
 <ul>
@@ -186,11 +253,10 @@ permission = &quot;always&quot;</code></pre>
 <li><strong><code>omnimem-briefing</code></strong>, a <code>session_start</code> hook, hands a new conversation the project's briefing: where the work stands and what's been tried and abandoned. Vibe adds it to your first message, out of sight, and shows <code>✓ [omnimem-briefing] Briefed on &lt;project&gt;</code> in the conversation. It runs for a new session or after <code>/clear</code>, not for a resumed one, which already has it</li>
 </ul>
 <p>Both fail open: if OmniMem's database can't be read, or anything else goes wrong, the call goes ahead as if the hook weren't there.</p>
+<p><img src="/guides/images/panel/panel-graveyard.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Graveyard page in OmniMem&#39;s settings panel, listing one abandoned approach, kestrel-rs, with its reason" /></p>
+<p><em>The <strong>Graveyard</strong> in the settings panel: the abandoned approaches the guard checks a call against.</em></p>
 <h3 id="installing-the-hooks">Installing the hooks</h3>
-<p>From the tray or menu bar menu, choose <strong>Add hooks to Mistral Vibe</strong>. Or from a terminal:</p>
-<pre class="bash"><code>omnimem install-hooks --vibe            # every project: ~/.vibe/hooks.toml
-omnimem install-hooks --vibe --project  # this project only: .vibe/hooks.toml</code></pre>
-<p><code>--dry-run</code> says what it would do. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the hooks at another database. Vibe only reads a project's <code>.vibe/hooks.toml</code> once you've trusted the folder.</p>
+<p>Step 2 above is the whole of it: <strong>Add hooks to Mistral Vibe</strong> in the menu, or <code>omnimem install-hooks --vibe</code>. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the hooks at another database.</p>
 <p>What lands in <code>hooks.toml</code> looks like this:</p>
 <pre class="toml"><code>[[hooks]]
 name = &quot;omnimem-briefing&quot;
@@ -217,21 +283,24 @@ description = &quot;OmniMem: stop an approach this project already abandoned&quo
 <li><strong>On Windows</strong>, Vibe runs hooks in Git Bash when it's installed and PowerShell otherwise. OmniMem writes its path with forward slashes, which both read, but PowerShell can't run a command whose path is in quotes, so if OmniMem's path has a space in it and you don't have Git Bash, put <code>&amp; </code> in front of the <code>command</code></li>
 <li>Not available in the Flatpak, whose sandbox can't reach <code>~/.vibe</code></li>
 </ul>
-<h2 id="verifying-the-connection">Verifying the connection</h2>
-<p>Start Vibe and type <code>/mcp</code>: OmniMem should be listed with its tools. Then ask:</p>
-<blockquote>
-<p>Call the OmniMem health tool to check the connection</p>
-</blockquote>
-<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
-<p>To check the hooks, start a new session in a project OmniMem knows: the conversation should show the <code>omnimem-briefing</code> line before your first answer.</p>
-<h2 id="notes">Notes</h2>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can learn from your Vibe sessions as well as from what the agent chooses to remember (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). It reads the sessions Vibe keeps in <code>~/.vibe/logs/session</code> (or <code>VIBE_HOME</code>, or <code>session_logging.save_dir</code>), in all three of the formats Vibe has used. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.</p>
+<pre class="bash"><code>omnimem logs scan --client vibe ~/.vibe/logs/session   # a dry run: what the gate would take out
+omnimem logs import --client vibe        # read them</code></pre>
+<p>Vibe has no hook for a session ending, so there is nothing to set up: read them when you like.</p>
+<p>The adapter is built from Vibe's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <ul>
-<li>If OmniMem isn't answering, <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running</li>
-<li>Vibe's MCP and hook settings are documented at <a href="https://docs.mistral.ai/vibe/code/cli/mcp-servers">docs.mistral.ai/vibe/code/cli/mcp-servers</a> and <a href="https://docs.mistral.ai/vibe/code/cli/hooks">docs.mistral.ai/vibe/code/cli/hooks</a></li>
+<li><strong>OmniMem isn't answering.</strong> <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running.</li>
+<li><strong>OmniMem isn't listed under <code>/mcp</code>.</strong> Restart Vibe after changing <code>config.toml</code>, and check the entry is <code>[[mcp_servers]]</code> with <code>name = "omnimem"</code>.</li>
+<li><strong>Vibe reports the briefing hook as a config problem.</strong> Your Vibe is older than 3.1.1. The guard still works; update Vibe for the briefing.</li>
+<li><strong>The menu doesn't offer Mistral Vibe.</strong> It looks for the <code>vibe</code> command or the <code>~/.vibe</code> folder. If you've moved the folder with <code>VIBE_HOME</code>, set <code>VIBE_HOME</code> where OmniMem starts too.</li>
+<li><strong>A hook fails on Windows without Git Bash.</strong> If OmniMem's path has a space in it, put <code>&amp; </code> in front of the hook's <code>command</code> so PowerShell can run it.</li>
+<li><strong>An option here doesn't match your Vibe.</strong> Vibe's MCP and hook settings are documented at <a href="https://docs.mistral.ai/vibe/code/cli/mcp-servers">docs.mistral.ai/vibe/code/cli/mcp-servers</a> and <a href="https://docs.mistral.ai/vibe/code/cli/hooks">docs.mistral.ai/vibe/code/cli/hooks</a>.</li>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-11">11 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/vibe.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/vibe.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-07-17",
-      "dateModified": "2026-11-06",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,38 +145,37 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="setting-up-omnimem-on-linux-with-tailscale-funnel">Setting Up OmniMem on Linux with Tailscale Funnel</h1>
-<p>This is the easy route to connecting OmniMem to claude.ai and other OAuth clients that need a public HTTPS address. Tailscale Funnel gives you one with no domain, no port forwarding, no firewall rules and no certificates to renew. It works from a cloud VM, a home server behind NAT, or a Raspberry Pi under your desk.</p>
+<p>At the end of this guide OmniMem has a stable public address, <code>https://your-machine.tailnet-name.ts.net</code>, with OAuth for claude.ai and an access token for everything else. This is the route with the least to set up for claude.ai and other OAuth clients that need a public HTTPS address: Tailscale Funnel gives you one with no domain, no port forwarding, no firewall rules and no certificates to renew. It works from a cloud VM, a home server behind NAT, or a Raspberry Pi under your desk.</p>
+<p>Funnel routes that address to a local port. Tailscale terminates TLS for you, so traffic arrives at OmniMem over plain http on localhost. OmniMem is happy with that. It trusts the host and origin of <code>OAUTH_BASE_URL</code>, and it accepts a browser origin matching its own host whatever the scheme, so the login page isn't refused because TLS stopped at Tailscale.</p>
 <p>The plan: install the OmniMem <code>.deb</code>, switch on OAuth, and point a Funnel at it.</p>
-<hr />
-<h2 id="why-tailscale-funnel">Why Tailscale Funnel?</h2>
-<p>Funnel gives you a stable <code>https://your-machine.tailnet-name.ts.net</code> address that routes to a local port. Tailscale terminates TLS for you, so traffic arrives at OmniMem over plain http on localhost.</p>
-<p>OmniMem is happy with that. It trusts the host and origin of <code>OAUTH_BASE_URL</code>, and it accepts a browser origin matching its own host whatever the scheme, so the login page isn't refused just because TLS stopped at Tailscale.</p>
-<hr />
-<h2 id="what-you-need">What you need</h2>
+<h2 id="before-you-start">Before you start</h2>
+<p>You need:</p>
 <ul>
 <li>A Linux machine running Debian, Ubuntu, Raspberry Pi OS (64-bit), Fedora or similar</li>
 <li>A couple of GB of RAM. OmniMem uses a few hundred MB, mostly the embedding model</li>
-<li>A Tailscale account; the free tier is fine (<a href="https://tailscale.com">tailscale.com</a>)</li>
+<li>A Tailscale account (the free tier is fine) from <a href="https://tailscale.com">tailscale.com</a></li>
 <li>An Anthropic API key if you want the Claude-powered extras (optional)</li>
 </ul>
-<hr />
 <h2 id="step-1-install-omnimem">Step 1: Install OmniMem</h2>
 <p>Download the package for your machine from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a>. On Debian, Ubuntu or Raspberry Pi OS:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;version&gt;_amd64.deb     # or _arm64.deb</code></pre>
 <p>On Fedora and friends:</p>
 <pre class="bash"><code>sudo dnf install ./omnimem-&lt;version&gt;.x86_64.rpm    # or .aarch64.rpm</code></pre>
-<p>You get a systemd service (<code>omnimem.service</code>, running <code>omnimem serve</code> as the <code>omnimem</code> user), configuration in <code>/etc/omnimem/omnimem.env</code>, and data in <code>/var/lib/omnimem</code>.</p>
-<p>Don't start it yet, it needs the Tailscale address first.</p>
-<hr />
+<p>You now have:</p>
+<ul>
+<li>a systemd service, <code>omnimem.service</code>, running <code>omnimem serve</code> as the <code>omnimem</code> system user</li>
+<li>configuration in <code>/etc/omnimem/omnimem.env</code>, which is a link to the service's own file, <code>/var/lib/omnimem/settings/omnimem.env</code></li>
+<li>the database, <code>feeds.yml</code>, backups and the model cache in <code>/var/lib/omnimem</code></li>
+</ul>
+<p>The package starts the service straight away, on localhost with nothing configured. That's harmless: you'll restart it once it knows its Tailscale address.</p>
 <h2 id="step-2-install-tailscale">Step 2: Install Tailscale</h2>
 <pre class="bash"><code>curl -fsSL https://tailscale.com/install.sh | sh
 sudo tailscale up</code></pre>
-<p><code>tailscale up</code> prints a URL; open it to log in and add the machine to your tailnet. Check it worked:</p>
+<p><code>tailscale up</code> prints a URL. Open it to log in and add the machine to your tailnet. Check it worked:</p>
 <pre class="bash"><code>tailscale status</code></pre>
-<h3 id="note-your-tailscale-hostname">Note your Tailscale hostname</h3>
+<h3 id="find-your-tailscale-hostname">Find your Tailscale hostname</h3>
 <pre class="bash"><code>tailscale status --self --json | jq -r &#39;.Self.DNSName&#39; | sed &#39;s/\.$//&#39;</code></pre>
-<p>Something like <code>my-server.tail12345.ts.net</code>. You'll need it in step 4.</p>
-<hr />
+<p>You should see something like <code>my-server.tail12345.ts.net</code>. You'll need it in step 4.</p>
 <h2 id="step-3-enable-funnel">Step 3: Enable Funnel</h2>
 <p>Funnel has to be allowed in your tailnet policy. In the admin console at <a href="https://login.tailscale.com/admin/acls">login.tailscale.com/admin/acls</a>, make sure there's a <code>nodeAttrs</code> entry like this:</p>
 <pre class="json"><code>{
@@ -191,42 +190,59 @@ sudo tailscale up</code></pre>
 <p>Then point Funnel at OmniMem's port, in the background so it survives reboots:</p>
 <pre class="bash"><code>sudo tailscale funnel --bg 8765
 tailscale funnel status</code></pre>
-<p>You should see <code>https://your-machine.tailnet-name.ts.net</code> forwarding to <code>127.0.0.1:8765</code>. The public address has no port number; Funnel serves it on 443.</p>
-<hr />
+<p>You should see <code>https://your-machine.tailnet-name.ts.net</code> forwarding to <code>127.0.0.1:8765</code>. The public address has no port number. Funnel serves it on 443.</p>
 <h2 id="step-4-configure-omnimem">Step 4: Configure OmniMem</h2>
-<pre class="bash"><code>sudo nano /etc/omnimem/omnimem.env</code></pre>
+<p>Open the settings file:</p>
+<pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env</code></pre>
 <h3 id="oauth-for-claudeai">OAuth, for claude.ai</h3>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://your-machine.tailnet-name.ts.net
 OAUTH_ADMIN_USER=admin
 OAUTH_ADMIN_PASSWORD=pick-a-strong-password-here</code></pre>
-<p>Use your real Tailscale hostname from step 2, with no trailing slash and no port.</p>
+<p>The base URL is <code>https://</code>, your real Tailscale hostname from step 2, no trailing slash, no port.</p>
 <h3 id="an-access-token-for-everything-else">An access token, for everything else</h3>
 <p>Claude Code, Cursor and the other local agents are simpler with a token:</p>
 <pre class="bash"><code>MCP_AUTH_TOKEN=paste-a-long-random-token-here</code></pre>
 <p>Generate one with <code>openssl rand -hex 32</code>. <code>/mcp</code> accepts the token or an OAuth sign-in, whichever the client sends.</p>
 <h3 id="the-rest">The rest</h3>
 <pre class="bash"><code>ANTHROPIC_API_KEY=sk-ant-your-key-here    # optional</code></pre>
-<p>Leave <code>MCP_HOST</code> at <code>127.0.0.1</code>. Funnel connects over localhost, so OmniMem never needs to listen anywhere else.</p>
+<p>Leave <code>MCP_HOST</code> at its default, <code>127.0.0.1</code>. Funnel connects over localhost, so OmniMem never needs to listen anywhere else.</p>
 <p>Optional OAuth tuning, with the defaults:</p>
 <pre class="bash"><code># OAUTH_REFRESH_MAX_DAYS=30          # how long before you sign in again (at most 90)
 # OAUTH_REFRESH_GRACE_SECONDS=120    # how long a replaced refresh token keeps working
 # OAUTH_LOGIN_MAX_ATTEMPTS=10        # failed logins from one address before it&#39;s refused
 # OAUTH_LOGIN_WINDOW_SECONDS=900     # for this long</code></pre>
-<p>One thing about that login limit: through Funnel every request reaches OmniMem from localhost, so the limit applies to everyone at once rather than per visitor. Fine for a personal server; just don't fat-finger your password ten times in a row.</p>
-<hr />
+<p>About that login limit: through Funnel every request reaches OmniMem from localhost, so the limit counts everyone together rather than per visitor. Fine for a personal server, but don't fat-finger your password ten times in a row.</p>
 <h2 id="step-5-start-it">Step 5: Start it</h2>
-<pre class="bash"><code>sudo systemctl enable --now omnimem
+<p>The package started OmniMem when you installed it, with none of the settings above. Restart it so it reads them:</p>
+<pre class="bash"><code>sudo systemctl restart omnimem
 journalctl -u omnimem -f</code></pre>
-<p>The first start downloads the embedding model. If OAuth is on but a setting is missing, OmniMem refuses to start and the log names the culprit, which beats finding out later from a vague claude.ai error.</p>
-<hr />
-<h2 id="step-6-check-the-funnel-end-to-end">Step 6: Check the Funnel end to end</h2>
-<p>From any machine, not just the server:</p>
+<p>The first start downloads the embedding model, about 90 MB. If OAuth is on but a setting is missing, OmniMem refuses to start and the log says which, which beats finding out later from a vague claude.ai error.</p>
+<h2 id="step-6-check-it-from-outside">Step 6: Check it from outside</h2>
+<p>From any machine, not only the server:</p>
 <pre class="bash"><code>curl https://your-machine.tailnet-name.ts.net/healthz
 curl https://your-machine.tailnet-name.ts.net/.well-known/oauth-authorization-server</code></pre>
-<p>The first should answer <code>{"status": "ok"}</code>, the second a JSON document listing the OAuth endpoints on your <code>ts.net</code> address.</p>
-<hr />
-<h2 id="step-7-connect-claudeai">Step 7: Connect claude.ai</h2>
+<p>You should see two things:</p>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th>Request</th>
+<th>What comes back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/healthz</code></td>
+<td><code>{"status": "ok"}</code></td>
+</tr>
+<tr>
+<td><code>/.well-known/oauth-authorization-server</code></td>
+<td>A JSON document listing the OAuth endpoints on your <code>ts.net</code> address</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="connect-your-ai-client">Connect your AI client</h2>
+<h3 id="claudeai">claude.ai</h3>
 <p>The whole reason we're here.</p>
 <ol type="1">
 <li>Go to <a href="https://claude.ai">claude.ai</a></li>
@@ -238,9 +254,8 @@ curl https://your-machine.tailnet-name.ts.net/.well-known/oauth-authorization-se
 <li>claude.ai sends you to OmniMem's login page. Sign in with the admin username and password from step 4</li>
 <li>You land back in claude.ai with OmniMem connected</li>
 </ol>
-<p>Tokens refresh on their own; after 30 days (<code>OAUTH_REFRESH_MAX_DAYS</code>) you sign in again. The full story is in <a href="/guides/claude-ai/">the claude.ai guide</a>.</p>
-<hr />
-<h2 id="step-8-connect-claude-code-optional">Step 8: Connect Claude Code (optional)</h2>
+<p>Tokens refresh on their own. After 30 days (<code>OAUTH_REFRESH_MAX_DAYS</code>) you sign in again. The full story is in <a href="/guides/claude-ai/">the claude.ai guide</a>.</p>
+<h3 id="claude-code-optional">Claude Code (optional)</h3>
 <p>OmniMem only listens on localhost in this setup, so the server's <code>100.x.x.x</code> tailnet address won't reach it directly. You've got two options:</p>
 <ul>
 <li><p><strong>Use the Funnel address</strong>, which works from anywhere:</p>
@@ -251,7 +266,7 @@ curl https://your-machine.tailnet-name.ts.net/.well-known/oauth-authorization-se
 <pre class="bash"><code>sudo tailscale serve --bg --https=8443 http://127.0.0.1:8765</code></pre>
 <p>and connect to <code>https://your-machine.tailnet-name.ts.net:8443/mcp</code>.</p></li>
 </ul>
-<p>Either way, allow the tools in <code>~/.claude/settings.json</code>:</p>
+<p>Either way, so you aren't asked on every call, allow the OmniMem tools in <code>~/.claude/settings.json</code>:</p>
 <pre class="json"><code>{
   &quot;permissions&quot;: {
     &quot;allow&quot;: [
@@ -259,8 +274,16 @@ curl https://your-machine.tailnet-name.ts.net/.well-known/oauth-authorization-se
     ]
   }
 }</code></pre>
-<hr />
-<h2 id="step-9-rss-feeds-optional">Step 9: RSS feeds (optional)</h2>
+<p>The <a href="/guides/">connection guides</a> cover the other agents.</p>
+<h2 id="funnel-vs-serve">Funnel vs Serve</h2>
+<p>The two get mixed up a lot:</p>
+<ul>
+<li><strong>Tailscale Serve</strong> exposes a local port to devices on your tailnet only. Your laptop and phone can reach it. The internet can't.</li>
+<li><strong>Tailscale Funnel</strong> exposes a local port to the whole internet on a <code>ts.net</code> HTTPS address. claude.ai's servers need this, because they aren't on your tailnet.</li>
+</ul>
+<p>With OmniMem 7 there's only one port to think about. The settings panel is at <code>/admin</code> on that same port, behind its own sign-in, so there's no separate dashboard to hide behind Serve any more.</p>
+<h2 id="rss-feeds-optional">RSS feeds (optional)</h2>
+<p>OmniMem can read feeds into its knowledge. List them in <code>feeds.yml</code>:</p>
 <pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/feeds.yml</code></pre>
 <pre class="yaml"><code>feeds:
   - name: &quot;Rust Blog&quot;
@@ -269,44 +292,38 @@ curl https://your-machine.tailnet-name.ts.net/.well-known/oauth-authorization-se
   - name: &quot;Tailscale Blog&quot;
     url: &quot;https://tailscale.com/blog/index.xml&quot;
     topics: [&quot;networking&quot;, &quot;tailscale&quot;]</code></pre>
-<p>OmniMem notices the change. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/rss-knowledge.md">RSS and knowledge</a>.</p>
-<hr />
-<h2 id="backups-and-updates">Backups and updates</h2>
+<p>OmniMem picks up the change on its own. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/rss-knowledge.md">RSS and knowledge</a> for the rest of the format.</p>
+<h2 id="backing-up">Backing up</h2>
 <p>Back up nightly with the CLI:</p>
 <pre class="bash"><code>sudo crontab -u omnimem -e</code></pre>
 <pre><code>0 2 * * * /usr/bin/omnimem --db /var/lib/omnimem/omnimem.db export /var/lib/omnimem/backups/omnimem-$(date +\%Y\%m\%d).json</code></pre>
-<p>Copy them somewhere off the machine. To update, install the new package over the old one and restart; the database migrates itself:</p>
+<p>Copy them somewhere off the machine.</p>
+<h2 id="upgrading">Upgrading</h2>
+<p>Download the new package and install it over the old one:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;new-version&gt;_amd64.deb
 sudo systemctl restart omnimem</code></pre>
-<hr />
-<h2 id="funnel-vs-serve">Funnel vs Serve</h2>
-<p>They're easy to mix up:</p>
-<ul>
-<li><strong>Tailscale Serve</strong> exposes a local port to devices on your tailnet only. Your laptop and phone can reach it; the internet can't.</li>
-<li><strong>Tailscale Funnel</strong> exposes a local port to the whole internet on a <code>ts.net</code> HTTPS address. claude.ai's servers need this, because they aren't on your tailnet.</li>
-</ul>
-<p>With OmniMem 7 there's only one port to think about. The settings panel lives in the desktop app, not on a port, so there's no dashboard to hide behind Serve any more.</p>
-<hr />
+<p>The database migrates itself on start. Take a backup first anyway.</p>
 <h2 id="coming-from-6x">Coming from 6.x</h2>
 <ol type="1">
-<li>On 6.x, call <code>dump_to_file</code> and copy the JSON file across</li>
-<li>Import it:</li>
+<li>On the 6.x server, call <code>dump_to_file</code> and copy the JSON file across.</li>
+<li>Import it on the new machine:</li>
 </ol>
 <pre class="bash"><code>sudo -u omnimem omnimem --db /var/lib/omnimem/omnimem.db import backup.json
 sudo systemctl restart omnimem</code></pre>
-<p>The import re-embeds every memory at roughly 8 ms each. OAuth clients registered with 6.x aren't carried across, so remove the claude.ai connector and add it again. Drop <code>MCP_TRANSPORT</code> and <code>WEB_UI_AUTH_TOKEN</code> from your old settings; neither exists any more.</p>
-<hr />
-<h2 id="troubleshooting">Troubleshooting</h2>
-<p><strong>"Funnel not available"</strong>: Funnel isn't allowed in your tailnet policy. Add the <code>funnel</code> nodeAttr (step 3).</p>
-<p><strong>OmniMem won't start after switching on OAuth</strong>: <code>journalctl -u omnimem -e</code>. A missing <code>OAUTH_BASE_URL</code>, username or password is named in the log, as is a base URL that isn't https.</p>
-<p><strong>The login page shows 421 Misdirected Request</strong>: <code>OAUTH_BASE_URL</code> doesn't match the address you're using. It must be exactly <code>https://your-machine.tailnet-name.ts.net</code>, no trailing slash, no port.</p>
-<p><strong>The login page shows 403 Forbidden Origin</strong>: you're reaching OmniMem under a hostname it doesn't know, a custom domain for instance. Add it to <code>MCP_ALLOWED_HOSTS</code> and <code>MCP_ALLOWED_ORIGINS</code>.</p>
-<p><strong>claude.ai says the connection failed after signing in</strong>: check OmniMem is running (<code>systemctl status omnimem</code>) and the Funnel is up (<code>tailscale funnel status</code>), and that the connector URL ends in <code>/mcp</code>.</p>
-<p><strong>Signed out after a month</strong>: that's <code>OAUTH_REFRESH_MAX_DAYS</code> doing its job. Raise it, up to 90, if you'd rather sign in less often.</p>
-<p><strong>Want a custom domain instead of ts.net?</strong> Funnel only does TLS for <code>ts.net</code> names, so you'd need something else in front. A <a href="/guides/linux-cloudflare/">Cloudflare Tunnel</a> gives you a custom domain with no open ports, or the <a href="/guides/aws-linux/">AWS guide</a>'s Caddy section does it on your own box.</p>
+<p>The import re-embeds every memory at roughly 8 ms each. OAuth clients registered with 6.x aren't carried across, so remove the claude.ai connector and add it again. Drop <code>MCP_TRANSPORT</code> and <code>WEB_UI_AUTH_TOKEN</code> from your old settings. Neither exists any more.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>"Funnel not available".</strong> Funnel isn't allowed in your tailnet policy. Add the <code>funnel</code> nodeAttr (step 3).</li>
+<li><strong>OmniMem won't start after switching on OAuth.</strong> Run <code>journalctl -u omnimem -e</code>. A missing <code>OAUTH_BASE_URL</code>, username or password is named in the log, as is a base URL that isn't https.</li>
+<li><strong>The login page shows 421 Misdirected Request.</strong> <code>OAUTH_BASE_URL</code> doesn't match the address you're using. It must be exactly <code>https://your-machine.tailnet-name.ts.net</code>, no trailing slash, no port.</li>
+<li><strong>The login page shows 403 Forbidden Origin.</strong> You're reaching OmniMem under a hostname it doesn't know, a custom domain for instance. Add it to <code>MCP_ALLOWED_HOSTS</code> and <code>MCP_ALLOWED_ORIGINS</code>.</li>
+<li><strong>claude.ai says the connection failed after signing in.</strong> Check OmniMem is running (<code>systemctl status omnimem</code>) and the Funnel is up (<code>tailscale funnel status</code>), and that the connector URL ends in <code>/mcp</code>.</li>
+<li><strong>Signed out after a month.</strong> That's <code>OAUTH_REFRESH_MAX_DAYS</code> doing its job. Raise it, up to 90, if you'd rather sign in less often.</li>
+<li><strong>You want a custom domain instead of <code>ts.net</code>.</strong> Funnel only does TLS for <code>ts.net</code> names, so you'd need something else in front. A <a href="/guides/linux-cloudflare/">Cloudflare Tunnel</a> gives you a custom domain with no open ports, or the <a href="/guides/aws-linux/#step-5-https-with-caddy">AWS guide</a>'s Caddy section does it on your own box.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-06">6 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-linux-tailscale.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/omnimem-setup-linux-tailscale.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

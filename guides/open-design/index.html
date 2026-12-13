@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-07-09",
-      "dateModified": "2026-10-26",
+      "dateModified": "2026-12-06",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -146,14 +146,23 @@
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="connecting-omnimem-to-open-design">Connecting OmniMem to Open Design</h1>
 <p><a href="https://open-design.ai">Open Design</a> is a desktop app that can use remote MCP servers over OAuth 2.1. Connect it to OmniMem and its agent shares the same memories, project context and graveyard as the rest of your tools.</p>
-<p>Unlike claude.ai, Open Design is a <strong>native desktop client</strong>, so it signs in as a <em>public</em> OAuth client. It uses PKCE with no client secret, registers a loopback redirect (<code>http://127.0.0.1:&lt;port&gt;/api/mcp/oauth/callback</code>) on a random port, and registers itself afresh every time it connects. OmniMem 7 handles all of that out of the box: public clients get no secret and prove themselves with PKCE alone.</p>
-<h2 id="prerequisites">Prerequisites</h2>
+<p>Unlike claude.ai, Open Design is a native desktop client, so it signs in as a public OAuth client: PKCE with no client secret, a fresh registration every time it connects. OmniMem 7 handles all of that without any extra settings. <a href="#how-it-works">How it works</a> has the detail.</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>With OmniMem already on an HTTPS address:</p>
+<ol type="1">
+<li>Switch on OmniMem's OAuth (<code>OAUTH_ENABLED</code>, <code>OAUTH_BASE_URL</code>, <code>OAUTH_ADMIN_USER</code>, <code>OAUTH_ADMIN_PASSWORD</code>) and restart it</li>
+<li>In Open Design's <strong>Settings</strong>, add a remote MCP server with the URL <code>https://mcp.yourdomain.com/mcp</code></li>
+<li>Sign in on OmniMem's login page when your browser opens it</li>
+</ol>
+<p>The rest of this page takes those one at a time.</p>
+<h2 id="before-you-start">Before you start</h2>
 <ul>
 <li><strong>OmniMem 7</strong> reachable over HTTPS from wherever Open Design runs, through a reverse proxy or a tunnel</li>
-<li><strong>OAuth switched on</strong> (below)</li>
+<li><strong>OAuth switched on</strong> (step 1 below)</li>
 <li><strong>Open Design</strong> installed</li>
 </ul>
-<h2 id="step-1-switch-on-oauth">Step 1: Switch on OAuth</h2>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-switch-on-oauth">1. Switch on OAuth</h3>
 <p>On a headless install, put this in <code>/etc/omnimem/omnimem.env</code> (or pass it to the Docker image as environment variables):</p>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://mcp.yourdomain.com
@@ -182,17 +191,18 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 </tr>
 </tbody>
 </table></div>
-<p>Restart OmniMem (<code>sudo systemctl restart omnimem</code> on a server) and check discovery answers:</p>
-<pre class="bash"><code>curl https://mcp.yourdomain.com/.well-known/oauth-authorization-server</code></pre>
-<p>You should get JSON with <code>authorization_endpoint</code>, <code>token_endpoint</code> and <code>registration_endpoint</code>. A <code>421</code> means the hostname isn't trusted, see <a href="#troubleshooting">Troubleshooting</a>.</p>
-<h2 id="step-2-put-it-behind-https">Step 2: Put it behind HTTPS</h2>
+<p>Restart OmniMem (<code>sudo systemctl restart omnimem</code> on a server).</p>
+<h3 id="2-put-it-behind-https">2. Put it behind HTTPS</h3>
 <p>A minimal Caddy config does it:</p>
 <pre><code>mcp.yourdomain.com {
     reverse_proxy localhost:8765
 }</code></pre>
-<p>A Tailscale Funnel works too. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/reverse-proxy.md">the reverse proxy docs</a> for more.</p>
+<p>A Tailscale Funnel works too. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/reverse-proxy.md">the reverse proxy docs</a> for more.</p>
 <p>Most proxies and tunnels terminate TLS and forward to OmniMem over plain http. That's fine: OmniMem accepts a browser origin that matches its own host whatever the scheme, so the login form isn't refused. If you serve under an extra hostname, add it with <code>MCP_ALLOWED_HOSTS</code> and <code>MCP_ALLOWED_ORIGINS</code>.</p>
-<h2 id="step-3-add-omnimem-in-open-design">Step 3: Add OmniMem in Open Design</h2>
+<h3 id="3-check-discovery-answers">3. Check discovery answers</h3>
+<pre class="bash"><code>curl https://mcp.yourdomain.com/.well-known/oauth-authorization-server</code></pre>
+<p>You should get JSON with <code>authorization_endpoint</code>, <code>token_endpoint</code> and <code>registration_endpoint</code>. A <code>421</code> means the hostname isn't trusted: see <a href="#if-something-isnt-working">If something isn't working</a>.</p>
+<h3 id="4-add-omnimem-in-open-design">4. Add OmniMem in Open Design</h3>
 <ol type="1">
 <li><p>Open <strong>Open Design</strong> and go to its <strong>Settings</strong> (the MCP section's label depends on your version)</p></li>
 <li><p>Add a <strong>remote MCP server</strong> or <strong>custom connector</strong></p></li>
@@ -201,15 +211,38 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 <li><p>Connect</p></li>
 </ol>
 <p>Open Design takes it from there: it discovers the endpoints, registers as a public client, opens the OmniMem login page in your browser, and finishes the PKCE token exchange.</p>
-<h2 id="step-4-sign-in">Step 4: Sign in</h2>
+<h3 id="5-sign-in">5. Sign in</h3>
 <ol type="1">
 <li>Enter your admin username and password</li>
 <li>Click <strong>Sign in</strong></li>
 <li>Your browser is sent back to Open Design's local callback and the connection completes</li>
 </ol>
 <p>The OmniMem tools are now available to the Open Design agent.</p>
+<h2 id="oauth-and-access-tokens-together">OAuth and access tokens together</h2>
+<p>If you also set <code>MCP_AUTH_TOKEN</code>, local clients like Claude Code keep using the access token while Open Design uses OAuth. <code>/mcp</code> accepts either.</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). There are two ways, and which one depends on where OmniMem runs.</p>
+<p>Either way OmniMem takes the secrets out before anything is stored and keeps an index of the session, not the conversation. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while <code>DAYDREAM=off</code>.</p>
+<h3 id="omnimem-on-the-same-machine-as-open-design">OmniMem on the same machine as Open Design</h3>
+<p>This is the desktop app, say. Open Design keeps its conversations in a database of its own, <code>app.sqlite</code> in its data folder, and OmniMem reads it there, read-only, writing nothing to it or beside it.</p>
+<pre class="bash"><code>omnimem logs scan --client open-design &quot;$HOME/.config/Open Design/namespaces/default/data&quot;   # a dry run
+omnimem logs import --client open-design                                                    # read them</code></pre>
+<p>Two things to know.</p>
+<p>Open Design drives other agents for you (Claude Code, Codex, OpenCode and more), and those keep their own logs, which say more: exit codes, whole output. So a conversation answered by one of the agents OmniMem already reads is left to that agent's own log, and only the rest are read from Open Design's database, its bundled agent's among them.</p>
+<p>And the adapter is built from Open Design's source and hasn't been checked against a real install yet, including where the data folder is. If it reads your sessions wrongly, or not at all, please open an issue.</p>
+<p>A project's <code>.transcript.jsonl</code>, which Open Design writes when you finalise or hand off a design, can be uploaded on the settings panel's <strong>Daydream</strong> page instead.</p>
+<p><img src="/guides/images/panel/panel-daydream.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Daydream page in OmniMem&#39;s settings panel, with its Overview, Sessions, Sources, Upload and Scrub rules tabs" /></p>
+<p><em>The <strong>Daydream</strong> page. A <code>.transcript.jsonl</code> goes in on the <strong>Upload</strong> tab.</em></p>
+<h3 id="omnimem-on-another-machine">OmniMem on another machine</h3>
+<p>This is a server Open Design reaches over HTTPS. It can't see Open Design's files, so the agent sends the session itself, with the <code>submit_session_log</code> tool. Add this to the instructions you give your Open Design agent:</p>
+<pre><code>At the end of a session, or when I ask, call OmniMem&#39;s submit_session_log with
+client &quot;open-design&quot; and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.</code></pre>
+<p>A session the agent reported is treated as its own account, which counts for half of what a log read from disk does.</p>
 <h2 id="how-it-works">How it works</h2>
-<p>The OAuth 2.1 authorisation code flow with PKCE, as a public client with <strong>no client secret</strong>:</p>
+<p>Open Design is a native desktop client, so it signs in as a public OAuth client. It uses PKCE with no client secret, registers a loopback redirect (<code>http://127.0.0.1:&lt;port&gt;/api/mcp/oauth/callback</code>) on a random port, and registers itself afresh every time it connects. On OmniMem's side, public clients get no secret and prove themselves with PKCE alone.</p>
+<p>The flow is the OAuth 2.1 authorisation code flow with PKCE:</p>
 <pre><code>Open Design                  OmniMem
    |                            |
    |  GET /.well-known/oauth-   |
@@ -253,50 +286,19 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
    |  &lt;tool results&gt;            |
    |&lt;---------------------------|</code></pre>
 <p>Because it's a public client, OmniMem neither issues nor asks for a <code>client_secret</code>. The <code>code_verifier</code> is what proves the token request came from whoever started the flow. Access tokens last an hour and refresh automatically; a refresh chain lasts 30 days by default (<code>OAUTH_REFRESH_MAX_DAYS</code>), with the same rotation grace window claude.ai relies on.</p>
-<h2 id="oauth-and-access-tokens-together">OAuth and access tokens together</h2>
-<p>If you also set <code>MCP_AUTH_TOKEN</code>, local clients like Claude Code keep using the access token while Open Design uses OAuth. <code>/mcp</code> accepts either.</p>
-<h2 id="troubleshooting">Troubleshooting</h2>
-<div class="omm-table"><table>
-<thead>
-<tr>
-<th>Problem</th>
-<th>Fix</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Every request gets <code>421 Misdirected Request</code></td>
-<td>Your public hostname isn't trusted. Check <code>OAUTH_BASE_URL</code> matches it, or add extra names to <code>MCP_ALLOWED_HOSTS</code></td>
-</tr>
-<tr>
-<td><code>403 Forbidden Origin</code> when submitting the login form</td>
-<td>You're serving under an origin OmniMem doesn't know about. Add it to <code>MCP_ALLOWED_ORIGINS</code></td>
-</tr>
-<tr>
-<td>Discovery returns 404</td>
-<td>OAuth isn't on. Set <code>OAUTH_ENABLED=true</code> and restart OmniMem</td>
-</tr>
-<tr>
-<td>OmniMem refuses to start after switching on OAuth</td>
-<td>The base URL, username or password is missing, or the base URL isn't https. The error says which</td>
-</tr>
-<tr>
-<td>The browser can't reach <code>127.0.0.1:&lt;port&gt;</code> after signing in</td>
-<td>Open Design's local callback listener wasn't there. Make sure the app is still running and nothing blocks loopback, then connect again</td>
-</tr>
-<tr>
-<td>"Invalid or expired session" on the login page</td>
-<td>The sign-in took more than five minutes. Reconnect from Open Design</td>
-</tr>
-<tr>
-<td>"Too many failed attempts" on the login page</td>
-<td>The login rate limit tripped (<code>OAUTH_LOGIN_MAX_ATTEMPTS</code> within <code>OAUTH_LOGIN_WINDOW_SECONDS</code>). Wait out the window</td>
-</tr>
-</tbody>
-</table></div>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>Every request gets <code>421 Misdirected Request</code>.</strong> Your public hostname isn't trusted. Check <code>OAUTH_BASE_URL</code> matches it, or add extra names to <code>MCP_ALLOWED_HOSTS</code>.</li>
+<li><strong><code>403 Forbidden Origin</code> when submitting the login form.</strong> You're serving under an origin OmniMem doesn't know about. Add it to <code>MCP_ALLOWED_ORIGINS</code>.</li>
+<li><strong>Discovery returns 404.</strong> OAuth isn't on. Set <code>OAUTH_ENABLED=true</code> and restart OmniMem.</li>
+<li><strong>OmniMem refuses to start after switching on OAuth.</strong> The base URL, username or password is missing, or the base URL isn't https. The error says which.</li>
+<li><strong>The browser can't reach <code>127.0.0.1:&lt;port&gt;</code> after signing in.</strong> Open Design's local callback listener wasn't there. Make sure the app is still running and nothing blocks loopback, then connect again.</li>
+<li><strong>"Invalid or expired session" on the login page.</strong> The sign-in took more than five minutes. Reconnect from Open Design.</li>
+<li><strong>"Too many failed attempts" on the login page.</strong> The login rate limit tripped (<code>OAUTH_LOGIN_MAX_ATTEMPTS</code> within <code>OAUTH_LOGIN_WINDOW_SECONDS</code>). Wait out the window.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>This needs OmniMem on a public HTTPS address. <a href="/guides/linux-tailscale/">Tailscale Funnel</a> is the easiest route, or a <a href="/guides/linux-cloudflare/">Cloudflare Tunnel</a> on your own domain.</p><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-10-26">26 October 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/open-design.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-06">6 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/open-design.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

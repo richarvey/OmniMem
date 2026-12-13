@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-07-17",
-      "dateModified": "2026-10-21",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,27 +145,28 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="setting-up-omnimem-on-google-cloud-platform-linux">Setting Up OmniMem on Google Cloud Platform (Linux)</h1>
-<p>This guide puts OmniMem on a Compute Engine VM. The GCP-specific parts are clearly marked, and the Linux parts work anywhere.</p>
+<p>At the end of this guide OmniMem runs as a systemd service on a Compute Engine VM, answers on <code>https://omnimem.yourdomain.com/mcp</code> through Caddy with an access token in front of it, and backs itself up every night. The GCP-specific parts are clearly marked, and the Linux parts work anywhere.</p>
 <p>OmniMem 7 is one binary with a SQLite file, so a small VM does the job. No Docker, no Valkey, no container sizing.</p>
-<hr />
-<h2 id="what-you-need">What you need</h2>
+<h2 id="before-you-start">Before you start</h2>
+<p>You need:</p>
 <ul>
 <li>A GCP account with a project and billing switched on</li>
 <li>The <code>gcloud</code> CLI installed locally, or Cloud Shell</li>
 <li>To be comfortable with SSH and a terminal</li>
+<li>A domain you can point at the VM, for example <code>omnimem.yourdomain.com</code>, for HTTPS in step 6</li>
 <li>An Anthropic API key if you want the Claude-powered extras (optional)</li>
 </ul>
-<hr />
 <h2 id="step-1-create-a-vm">Step 1: Create a VM</h2>
 <h3 id="with-gcloud">With gcloud</h3>
 <pre class="bash"><code>gcloud compute instances create omnimem \
   --zone=europe-west2-a \
   --machine-type=e2-small \
-  --image-family=debian-12 \
+  --image-family=debian-13 \
   --image-project=debian-cloud \
   --boot-disk-size=10GB \
   --boot-disk-type=pd-balanced \
   --tags=omnimem</code></pre>
+<p>Pick a zone near where you work. The example uses <code>europe-west2-a</code>, London, because that's where I am.</p>
 <h3 id="picking-a-machine-type">Picking a machine type</h3>
 <p>OmniMem needs a few hundred MB of RAM, mostly for the embedding model:</p>
 <div class="omm-table"><table>
@@ -198,18 +199,16 @@
 </tr>
 </tbody>
 </table></div>
-<p>For arm64, use <code>--machine-type=t2a-standard-1</code> and <code>--image-family=debian-12-arm64</code>.</p>
-<p>Pick a zone near where you work. The example uses <code>europe-west2-a</code>, London, because that's where I am.</p>
+<p>For arm64, use <code>--machine-type=t2a-standard-1</code> and <code>--image-family=debian-13-arm64</code>.</p>
 <h3 id="or-in-the-console">Or in the Console</h3>
 <ol type="1">
 <li><strong>Compute Engine → VM instances → Create instance</strong></li>
 <li>Set the name, region and machine type</li>
-<li><strong>Boot disk → Change</strong>: Debian 12 (or Ubuntu 24.04), 10 GB balanced persistent disk</li>
+<li><strong>Boot disk → Change</strong>: Debian 13 (or Ubuntu 24.04), 10 GB balanced persistent disk</li>
 <li>Add the network tag <code>omnimem</code></li>
 <li><strong>Create</strong></li>
 </ol>
-<hr />
-<h2 id="step-2-firewall">Step 2: Firewall</h2>
+<h2 id="step-2-open-the-firewall">Step 2: Open the firewall</h2>
 <p>You'll put OmniMem behind Caddy for HTTPS (step 6), so open 80 and 443 and keep 8765 closed:</p>
 <pre class="bash"><code>gcloud compute firewall-rules create allow-omnimem-https \
   --allow tcp:80,tcp:443 \
@@ -217,96 +216,43 @@
   --target-tags=omnimem \
   --description=&quot;HTTPS for OmniMem through Caddy&quot;</code></pre>
 <p>If you'd rather reach OmniMem directly from a VPN instead, allow <code>tcp:8765</code> from your VPN range only. Never from <code>0.0.0.0/0</code>.</p>
-<hr />
 <h2 id="step-3-install-omnimem">Step 3: Install OmniMem</h2>
 <p>SSH in:</p>
 <pre class="bash"><code>gcloud compute ssh omnimem --zone=europe-west2-a</code></pre>
 <p>Download the <code>.deb</code> for your architecture from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a> and install it:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;version&gt;_amd64.deb</code></pre>
-<p>(On a T2A VM it's <code>omnimem_&lt;version&gt;_arm64.deb</code>.)</p>
+<p>On a T2A VM it's <code>omnimem_&lt;version&gt;_arm64.deb</code>.</p>
 <p>You now have:</p>
 <ul>
 <li>a systemd service, <code>omnimem.service</code>, running <code>omnimem serve</code> as the <code>omnimem</code> system user</li>
-<li>configuration in <code>/etc/omnimem/omnimem.env</code></li>
+<li>configuration in <code>/etc/omnimem/omnimem.env</code>, which is a link to the service's own file, <code>/var/lib/omnimem/settings/omnimem.env</code></li>
 <li>the database, <code>feeds.yml</code>, backups and the model cache in <code>/var/lib/omnimem</code></li>
 </ul>
-<hr />
 <h2 id="step-4-configure-it">Step 4: Configure it</h2>
-<pre class="bash"><code>sudo nano /etc/omnimem/omnimem.env</code></pre>
-<p>Generate an access token and add it, plus your Anthropic key if you have one:</p>
+<p>Generate an access token:</p>
 <pre class="bash"><code>openssl rand -hex 32</code></pre>
+<p>Open the settings file:</p>
+<pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env</code></pre>
+<p>Add the token, and your Anthropic key if you have one:</p>
 <pre class="bash"><code>MCP_AUTH_TOKEN=paste-the-token-here
 ANTHROPIC_API_KEY=sk-ant-your-key-here    # optional</code></pre>
-<p>Leave <code>MCP_HOST</code> at <code>127.0.0.1</code>. Caddy reaches OmniMem over localhost, so it never has to listen anywhere else. If you do set <code>0.0.0.0</code> for the VPN route, OmniMem won't start without the token or OAuth.</p>
-<p>Everything else is in the <a href="https://github.com/richarvey/OmniMem/blob/main/docs/configuration.md">configuration reference</a>.</p>
-<hr />
+<p>Leave <code>MCP_HOST</code> at its default, <code>127.0.0.1</code>. Caddy is going to talk to OmniMem over localhost, so it never needs to listen anywhere else.</p>
+<p>If you do change <code>MCP_HOST</code> to <code>0.0.0.0</code> (the VPN route), OmniMem won't start without the token or OAuth.</p>
+<p>The <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/configuration.md">configuration reference</a> has everything else.</p>
 <h2 id="step-5-start-it">Step 5: Start it</h2>
-<pre class="bash"><code>sudo systemctl enable --now omnimem
+<p>The package started OmniMem when you installed it, with none of the settings above. Restart it so it reads them:</p>
+<pre class="bash"><code>sudo systemctl restart omnimem
 journalctl -u omnimem -f</code></pre>
-<p>The first start downloads the embedding model. Once the log says the MCP server is listening on <code>/mcp</code>:</p>
+<p>The first start downloads the embedding model, about 90 MB. You're in business when the log says the MCP server is listening on <code>/mcp</code>:</p>
+<pre><code>… INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=127.0.0.1:8765 auth=&quot;bearer&quot; scheme=&quot;http&quot;</code></pre>
+<p>Check it:</p>
 <pre class="bash"><code>curl http://127.0.0.1:8765/healthz</code></pre>
-<p>should answer <code>{"status": "ok"}</code>.</p>
-<hr />
+<p>You should see:</p>
+<pre><code>{&quot;status&quot;: &quot;ok&quot;}</code></pre>
 <h2 id="step-6-https-with-caddy">Step 6: HTTPS with Caddy</h2>
-<p>You'll need a domain pointing at the VM's external IP (see <a href="#using-a-static-external-ip">static IP</a> below, or your DNS will point at the wrong thing after a restart).</p>
-<pre class="bash"><code>sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
-curl -1sLf &#39;https://dl.cloudsmith.io/public/caddy/stable/gpg.key&#39; | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf &#39;https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt&#39; | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt update
-sudo apt install caddy</code></pre>
-<p><code>/etc/caddy/Caddyfile</code>:</p>
-<pre><code>omnimem.yourdomain.com {
-    reverse_proxy localhost:8765
-}</code></pre>
-<p>One port, one line. <code>/mcp</code>, the OAuth routes and <code>/healthz</code> all come from OmniMem on 8765.</p>
-<p>Tell OmniMem its public address in <code>/etc/omnimem/omnimem.env</code>, so it trusts the hostname:</p>
-<pre class="bash"><code>MCP_PUBLIC_URL=https://omnimem.yourdomain.com</code></pre>
-<pre class="bash"><code>sudo systemctl restart omnimem caddy</code></pre>
-<h3 id="want-claudeai-too">Want claude.ai too?</h3>
-<p>Add OAuth to the environment file and restart:</p>
-<pre class="bash"><code>OAUTH_ENABLED=true
-OAUTH_BASE_URL=https://omnimem.yourdomain.com
-OAUTH_ADMIN_USER=admin
-OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
-<p>Then follow <a href="/guides/claude-ai/">the claude.ai guide</a>. Token-based clients keep working.</p>
-<hr />
-<h2 id="step-7-connect-your-agent">Step 7: Connect your agent</h2>
-<p>On the machine where you run Claude Code:</p>
-<pre class="bash"><code>claude mcp add --transport http omnimem https://omnimem.yourdomain.com/mcp \
-  --header &quot;Authorization: Bearer your-token-here&quot; \
-  --scope user</code></pre>
-<p>And in <code>~/.claude/settings.json</code>, so you're not asked every call:</p>
-<pre class="json"><code>{
-  &quot;permissions&quot;: {
-    &quot;allow&quot;: [
-      &quot;mcp__omnimem__*&quot;
-    ]
-  }
-}</code></pre>
-<p>The <a href="/guides/">connection guides</a> cover the other agents.</p>
-<hr />
-<h2 id="step-8-rss-feeds-optional">Step 8: RSS feeds (optional)</h2>
-<pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/feeds.yml</code></pre>
-<pre class="yaml"><code>feeds:
-  - name: &quot;Google Cloud Blog&quot;
-    url: &quot;https://cloud.google.com/blog/rss&quot;
-    topics: [&quot;gcp&quot;, &quot;cloud&quot;]
-  - name: &quot;Go Blog&quot;
-    url: &quot;https://go.dev/blog/feed.atom&quot;
-    topics: [&quot;go&quot;, &quot;programming&quot;]</code></pre>
-<p>OmniMem notices the change by itself. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/rss-knowledge.md">RSS and knowledge</a>.</p>
-<hr />
-<h2 id="backups">Backups</h2>
-<p>The database is one SQLite file in <code>/var/lib/omnimem</code>. Don't copy it live, take a backup.</p>
-<h3 id="nightly-backups">Nightly backups</h3>
-<pre class="bash"><code>sudo crontab -u omnimem -e</code></pre>
-<pre><code>0 2 * * * /usr/bin/omnimem --db /var/lib/omnimem/omnimem.db export /var/lib/omnimem/backups/omnimem-$(date +\%Y\%m\%d).json</code></pre>
-<h3 id="off-to-cloud-storage">Off to Cloud Storage</h3>
-<pre class="bash"><code>gcloud storage cp /var/lib/omnimem/backups/omnimem-$(date +%Y%m%d).json gs://your-backup-bucket/omnimem/</code></pre>
-<p>Give the VM's service account write access to the bucket and add the copy to the cron job.</p>
-<hr />
-<h2 id="using-a-static-external-ip">Using a static external IP</h2>
-<p>VMs get an ephemeral external IP by default, and it can change when the VM restarts. Reserve one:</p>
+<p>Caddy gets a Let's Encrypt certificate for your domain on its own, as long as the domain points at the VM's external IP. Sort the IP out first.</p>
+<h3 id="using-a-static-external-ip">Using a static external IP</h3>
+<p>VMs get an ephemeral external IP by default, and it can change when the VM restarts. Then your DNS points at the wrong thing. Reserve one:</p>
 <pre class="bash"><code>gcloud compute addresses create omnimem-ip --region=europe-west2
 
 gcloud compute instances delete-access-config omnimem \
@@ -316,41 +262,104 @@ gcloud compute instances delete-access-config omnimem \
 gcloud compute instances add-access-config omnimem \
   --zone=europe-west2-a \
   --address=$(gcloud compute addresses describe omnimem-ip --region=europe-west2 --format=&#39;get(address)&#39;)</code></pre>
-<hr />
-<h2 id="updating">Updating</h2>
+<p>Point your domain (<code>omnimem.yourdomain.com</code> here) at that address.</p>
+<h3 id="install-caddy">Install Caddy</h3>
+<p>On the VM:</p>
+<pre class="bash"><code>sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf &#39;https://dl.cloudsmith.io/public/caddy/stable/gpg.key&#39; | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf &#39;https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt&#39; | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt update
+sudo apt install caddy</code></pre>
+<h3 id="configure-caddy">Configure Caddy</h3>
+<p>Put this in <code>/etc/caddy/Caddyfile</code>:</p>
+<pre><code>omnimem.yourdomain.com {
+    reverse_proxy localhost:8765
+}</code></pre>
+<p>One port, one line. <code>/mcp</code>, the OAuth routes and <code>/healthz</code> all come from OmniMem on 8765.</p>
+<h3 id="tell-omnimem-its-public-address">Tell OmniMem its public address</h3>
+<p>OmniMem only answers to hostnames it trusts. Add yours to <code>/etc/omnimem/omnimem.env</code>:</p>
+<pre class="bash"><code>MCP_PUBLIC_URL=https://omnimem.yourdomain.com</code></pre>
+<p>Then restart both:</p>
+<pre class="bash"><code>sudo systemctl restart omnimem caddy</code></pre>
+<h3 id="check-it-from-outside">Check it from outside</h3>
+<p>From your own machine, not the VM:</p>
+<pre class="bash"><code>curl https://omnimem.yourdomain.com/healthz</code></pre>
+<p>The same <code>{"status": "ok"}</code> means Caddy has its certificate and is forwarding to OmniMem.</p>
+<h2 id="connect-your-ai-client">Connect your AI client</h2>
+<h3 id="claude-code">Claude Code</h3>
+<p>On the machine where you run Claude Code:</p>
+<pre class="bash"><code>claude mcp add --transport http omnimem https://omnimem.yourdomain.com/mcp \
+  --header &quot;Authorization: Bearer your-token-here&quot; \
+  --scope user</code></pre>
+<p>So you aren't asked on every call, allow the OmniMem tools in <code>~/.claude/settings.json</code>:</p>
+<pre class="json"><code>{
+  &quot;permissions&quot;: {
+    &quot;allow&quot;: [
+      &quot;mcp__omnimem__*&quot;
+    ]
+  }
+}</code></pre>
+<p>The <a href="/guides/">connection guides</a> cover the other agents.</p>
+<h3 id="claudeai">claude.ai</h3>
+<p>claude.ai connects with OAuth rather than a token. Add these to the environment file and restart OmniMem:</p>
+<pre class="bash"><code>OAUTH_ENABLED=true
+OAUTH_BASE_URL=https://omnimem.yourdomain.com
+OAUTH_ADMIN_USER=admin
+OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
+<p>Then follow <a href="/guides/claude-ai/">the claude.ai guide</a>. Your token-based clients keep working alongside it.</p>
+<h2 id="rss-feeds-optional">RSS feeds (optional)</h2>
+<p>OmniMem can read feeds into its knowledge. List them in <code>feeds.yml</code>:</p>
+<pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/feeds.yml</code></pre>
+<pre class="yaml"><code>feeds:
+  - name: &quot;Google Cloud Blog&quot;
+    url: &quot;https://cloud.google.com/blog/rss&quot;
+    topics: [&quot;gcp&quot;, &quot;cloud&quot;]
+  - name: &quot;Go Blog&quot;
+    url: &quot;https://go.dev/blog/feed.atom&quot;
+    topics: [&quot;go&quot;, &quot;programming&quot;]</code></pre>
+<p>OmniMem picks up the change on its own. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/rss-knowledge.md">RSS and knowledge</a> for the rest of the format.</p>
+<h2 id="backing-up">Backing up</h2>
+<p>Everything lives in <code>/var/lib/omnimem</code>, and the database is one SQLite file. Don't copy it while OmniMem is running. Take a proper backup instead.</p>
+<h3 id="nightly-backups">Nightly backups</h3>
+<pre class="bash"><code>sudo crontab -u omnimem -e</code></pre>
+<pre><code>0 2 * * * /usr/bin/omnimem --db /var/lib/omnimem/omnimem.db export /var/lib/omnimem/backups/omnimem-$(date +\%Y\%m\%d).json</code></pre>
+<h3 id="off-to-cloud-storage">Off to Cloud Storage</h3>
+<p>A backup on the same disk isn't much of a backup. Ship them off the VM:</p>
+<pre class="bash"><code>gcloud storage cp /var/lib/omnimem/backups/omnimem-$(date +%Y%m%d).json gs://your-backup-bucket/omnimem/</code></pre>
+<p>Give the VM's service account write access to the bucket and add the copy to the cron job.</p>
+<h2 id="upgrading">Upgrading</h2>
+<p>Download the new package and install it over the old one:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;new-version&gt;_amd64.deb
 sudo systemctl restart omnimem</code></pre>
-<p>The database migrates itself on start. Back up first anyway.</p>
-<hr />
+<p>The database migrates itself on start. Take a backup first anyway.</p>
 <h2 id="saving-money">Saving money</h2>
 <h3 id="stop-it-when-youre-not-using-it">Stop it when you're not using it</h3>
 <pre class="bash"><code>gcloud compute instances stop omnimem --zone=europe-west2-a
 gcloud compute instances start omnimem --zone=europe-west2-a</code></pre>
 <p>A stopped VM only costs its disk. Your memories are on that disk, so nothing's lost.</p>
 <h3 id="spot-vms">Spot VMs</h3>
-<p>For personal use, <code>--provisioning-model=SPOT</code> saves a lot, with the catch that GCP can take the VM back at short notice. OmniMem writes every change to disk as it goes, so a reclaimed VM just needs starting again.</p>
-<hr />
+<p>For personal use, <code>--provisioning-model=SPOT</code> saves a lot, with the catch that GCP can take the VM back at short notice. OmniMem writes every change to disk as it goes, so a reclaimed VM only needs starting again.</p>
 <h2 id="docker-instead">Docker instead</h2>
 <p>If you'd rather run containers, the <code>richarvey/omnimem</code> image works on any VM. The firewall and Caddy steps still apply. See <a href="/guides/docker/">Running OmniMem in Docker</a>.</p>
-<hr />
 <h2 id="coming-from-6x">Coming from 6.x</h2>
 <ol type="1">
-<li>On the 6.x server, call <code>dump_to_file</code> and copy the JSON file across</li>
-<li>Import it:</li>
+<li>On the 6.x server, call <code>dump_to_file</code> and copy the JSON file across.</li>
+<li>Import it on the new VM:</li>
 </ol>
 <pre class="bash"><code>sudo -u omnimem omnimem --db /var/lib/omnimem/omnimem.db import backup.json
 sudo systemctl restart omnimem</code></pre>
-<p>The import re-embeds every memory at roughly 8 ms each. Then switch your clients from <code>/sse</code> to <code>/mcp</code> and delete the old firewall rule for port 8080.</p>
-<hr />
-<h2 id="troubleshooting">Troubleshooting</h2>
-<p><strong>Can't SSH in</strong>: the default network allows port 22, but custom networks might not.</p>
-<p><strong>The service won't start</strong>: <code>journalctl -u omnimem -e</code>. A non-local <code>MCP_HOST</code> without a token or OAuth is refused on purpose, and a half-configured OAuth setup names the missing setting.</p>
-<p><strong>421 Misdirected Request through Caddy</strong>: set <code>MCP_PUBLIC_URL</code> (or <code>OAUTH_BASE_URL</code>) to the address clients use, and restart OmniMem.</p>
-<p><strong>External IP changed after a restart</strong>: reserve a static IP (above) and update DNS.</p>
-<p><strong>Let's Encrypt won't issue a certificate</strong>: ports 80 and 443 have to be open and your DNS A record has to point at the VM. <code>journalctl -u caddy</code> explains.</p>
+<p>The import re-embeds every memory at roughly 8 ms each. Then change your clients from <code>/sse</code> to <code>/mcp</code>, and delete the old firewall rule for port 8080.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>Can't SSH in.</strong> The default network allows port 22, but custom networks might not.</li>
+<li><strong>The service won't start.</strong> Run <code>journalctl -u omnimem -e</code>. If <code>MCP_HOST</code> isn't local and there's no token or OAuth, OmniMem refuses on purpose and says so. If OAuth is on with a setting missing, the log names it.</li>
+<li><strong>421 Misdirected Request through Caddy.</strong> OmniMem doesn't trust the hostname. Set <code>MCP_PUBLIC_URL</code> (or <code>OAUTH_BASE_URL</code>) to the address clients use, and restart OmniMem.</li>
+<li><strong>External IP changed after a restart.</strong> Reserve a <a href="#using-a-static-external-ip">static IP</a> and update DNS.</li>
+<li><strong>Caddy can't get a certificate.</strong> Ports 80 and 443 must be open and your DNS A record must point at the VM. <code>journalctl -u caddy</code> says what went wrong.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-10-21">21 October 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-gcp-linux.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/omnimem-setup-gcp-linux.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

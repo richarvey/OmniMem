@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-09-15",
-      "dateModified": "2026-12-01",
+      "dateModified": "2026-12-13",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -146,8 +146,13 @@
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="running-omnimem-in-docker">Running OmniMem in Docker</h1>
 <p>OmniMem 7 is one binary, so the Docker setup is one container. No Valkey, no web UI container, no RSS worker, no Compose file with four services and a health check dance. One image, one volume, one port.</p>
-<p>The image is <code>richarvey/omnimem</code>, built for amd64 and arm64, and it runs <code>omnimem serve</code>: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at <code>/admin</code> on the same port. To sign in, run <code>docker exec &lt;container&gt; omnimem admin-link</code> and open the link it prints within five minutes, or set <code>OAUTH_ADMIN_USER</code> and <code>OAUTH_ADMIN_PASSWORD</code>. The panel only opens over HTTPS or from the same machine, and a published container port arrives from Docker's bridge, so for <code>http://localhost:8765/admin</code> straight to the container set <code>ADMIN_ALLOW_HTTP=true</code> and publish the port to localhost only (<code>-p 127.0.0.1:8765:8765</code>). The Configuration page can't change the image's settings file, so settings stay in the environment. <code>ADMIN_PANEL=false</code> turns the panel off.</p>
-<p>Inside, it's the same <code>.deb</code> the Linux server packages ship, installed on Debian 13. Every v7 tag publishes <code>richarvey/omnimem:&lt;version&gt;</code>; <code>latest</code> is the newest release and never moves for a <code>-dev</code> tag, so pin a version (<code>7.1.8</code>) when you want upgrades to be your decision. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.</p>
+<p>The image is <code>richarvey/omnimem</code>, built for amd64 and arm64, and it runs <code>omnimem serve</code>: the MCP server, the RSS scheduler and the background enrichment worker, all in the one process. It's the headless build, configured with environment variables, and it serves the settings panel at <code>/admin</code> on the same port. At the end of the quick start you'll have it running with an access token, its data on a volume, and an address to give your AI client.</p>
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+<li>A machine with Docker, amd64 or arm64</li>
+<li><code>openssl</code> to generate the access token</li>
+<li>An Anthropic API key if you want the Claude-powered extras (optional)</li>
+</ul>
 <h2 id="quick-start">Quick start</h2>
 <pre class="bash"><code>docker run -d --name omnimem \
   --restart unless-stopped \
@@ -157,8 +162,15 @@
   -e HF_HOME=/data/hf-cache \
   -e MCP_HOST=0.0.0.0 \
   -e MCP_AUTH_TOKEN=&quot;$(openssl rand -hex 32)&quot; \
-  richarvey/omnimem:7.1.8</code></pre>
-<p>A few things are going on there:</p>
+  richarvey/omnimem:7.2.0</code></pre>
+<p>Grab the token you generated, you'll need it for your clients:</p>
+<pre class="bash"><code>docker exec omnimem printenv MCP_AUTH_TOKEN</code></pre>
+<p>Check it's up:</p>
+<pre class="bash"><code>curl http://127.0.0.1:8765/healthz</code></pre>
+<p>That should answer <code>{"status": "ok"}</code>, no token needed. The image checks the same thing itself, so <code>docker ps</code> shows the container as healthy once the model has loaded, and Compose can wait on <code>condition: service_healthy</code>.</p>
+<p><code>docker logs omnimem</code> shows it starting. The line to look for:</p>
+<pre class="text"><code>… INFO omnimem_mcp::http: OmniMem MCP server listening on /mcp address=… auth=&quot;bearer&quot; scheme=&quot;http&quot;</code></pre>
+<h3 id="what-the-options-do">What the options do</h3>
 <ul>
 <li><strong><code>/data</code></strong> holds everything that matters: the SQLite database, <code>feeds.yml</code>, and the <code>backups</code> folder, which all live beside the database.</li>
 <li><strong><code>HF_HOME=/data/hf-cache</code></strong> keeps the embedding model on the volume. The first start downloads it from Hugging Face; after that it's read from the cache and nothing touches the network.</li>
@@ -167,16 +179,11 @@
 <li>It runs as uid 1000, like the 6.x images. A named volume sorts out ownership itself; if you bind mount a folder instead, <code>chown 1000:1000</code> it first.</li>
 <li><strong><code>-p 127.0.0.1:8765:8765</code></strong> publishes the port on the host's loopback only. Drop the <code>127.0.0.1:</code> part if other machines should reach it directly.</li>
 </ul>
-<p>Grab the token you generated, you'll need it for your clients:</p>
-<pre class="bash"><code>docker exec omnimem printenv MCP_AUTH_TOKEN</code></pre>
-<p>Check it's up:</p>
-<pre class="bash"><code>curl http://127.0.0.1:8765/healthz</code></pre>
-<p>That should answer <code>{"status": "ok"}</code>, no token needed. The image checks the same thing itself, so <code>docker ps</code> shows the container as healthy once the model has loaded, and Compose can wait on <code>condition: service_healthy</code>.</p>
 <h2 id="with-compose">With Compose</h2>
-<p>If you'd rather keep it in a file:</p>
+<p>For plain HTTP, copy <code>packaging/docker/docker-compose.yml</code> from the repository:</p>
 <pre class="yaml"><code>services:
   omnimem:
-    image: richarvey/omnimem:7.1.8
+    image: richarvey/omnimem:7.2.0
     restart: unless-stopped
     ports:
       - &quot;127.0.0.1:8765:8765&quot;
@@ -193,31 +200,72 @@ HF_HOME=/data/hf-cache
 MCP_HOST=0.0.0.0
 MCP_AUTH_TOKEN=paste-a-long-random-token-here
 # ANTHROPIC_API_KEY=sk-ant-...   # fact extraction, query expansion, contradiction checks, RSS summaries</code></pre>
-<p>Then <code>docker compose up -d</code>. Generate the token with <code>openssl rand -hex 32</code>.</p>
-<p>Without <code>ANTHROPIC_API_KEY</code> everything still works: RSS summaries fall back to truncation and the Claude-powered extras switch off. The <a href="https://github.com/richarvey/OmniMem/blob/main/docs/configuration.md">configuration reference</a> has every other setting.</p>
-<h2 id="connecting-your-agent">Connecting your agent</h2>
+<p>Generate the token with <code>openssl rand -hex 32</code>, then <code>docker compose up -d</code>.</p>
+<p>Without <code>ANTHROPIC_API_KEY</code> everything still works: RSS summaries fall back to truncation and the Claude-powered extras switch off. The <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/configuration.md">configuration reference</a> has every other setting.</p>
+<h2 id="connect-your-ai-client">Connect your AI client</h2>
 <p>Point your client at <code>http://127.0.0.1:8765/mcp</code> and send the token as a bearer header. For Claude Code:</p>
 <pre class="bash"><code>claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp \
   --header &quot;Authorization: Bearer your-token-here&quot; \
   --scope user</code></pre>
 <p>The <a href="/guides/">connection guides</a> cover the other agents.</p>
+<h2 id="the-settings-panel">The settings panel</h2>
+<p>The panel is at <code>/admin</code> on the same port. To sign in, ask the container for a link:</p>
+<pre class="bash"><code>docker exec &lt;container&gt; omnimem admin-link</code></pre>
+<pre class="text"><code>http://127.0.0.1:8765/admin/sign-in?code=Jq7…
+Open it within 5 minutes; it works once.</code></pre>
+<p>Or set <code>OAUTH_ADMIN_USER</code> and <code>OAUTH_ADMIN_PASSWORD</code>, and <code>/admin</code> asks for those.</p>
+<p>The panel only opens over HTTPS or from the same machine, and a published container port arrives from Docker's bridge. So for <code>http://localhost:8765/admin</code> straight to the container, set <code>ADMIN_ALLOW_HTTP=true</code> and publish the port to localhost only (<code>-p 127.0.0.1:8765:8765</code>).</p>
+<p>The Configuration page can't change the image's settings file, so settings stay in the environment. <code>ADMIN_PANEL=false</code> turns the panel off.</p>
+<h2 id="a-client-that-starts-the-container-itself">A client that starts the container itself</h2>
+<p>Some clients and catalogues don't connect to a URL: they run an MCP server as a process and talk to it over standard input and output. From 7.2 the image does that with <code>stdio</code> in place of the default <code>serve</code>:</p>
+<pre class="bash"><code>docker run -i --rm -v omnimem-data:/data richarvey/omnimem:7.2.0 stdio</code></pre>
+<p>Keep the <code>-i</code> and the volume. No port is published and no token is needed, since nothing listens. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/stdio.md">OmniMem over stdio</a> for what a stdio process runs and what it leaves to a server.</p>
 <h2 id="rss-feeds">RSS feeds</h2>
 <p>Put your reading list in <code>feeds.yml</code> on the volume (at <code>/data/feeds.yml</code>, beside the database). OmniMem checks it when it starts, every <code>RSS_SCHEDULE_HOURS</code> (6 by default), and whenever the file changes:</p>
 <pre class="yaml"><code>feeds:
   - name: &quot;Rust Blog&quot;
     url: &quot;https://blog.rust-lang.org/feed.xml&quot;
     topics: [&quot;rust&quot;, &quot;programming&quot;]</code></pre>
-<p>To edit it from the host, bind mount a folder instead of using a named volume, or copy it in with <code>docker cp</code>. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/rss-knowledge.md">RSS and knowledge</a> for the full format.</p>
+<p>To edit it from the host, bind mount a folder instead of using a named volume, or copy it in with <code>docker cp</code>. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/rss-knowledge.md">RSS and knowledge</a> for the full format.</p>
+<h2 id="https-with-lets-encrypt">HTTPS with Let's Encrypt</h2>
+<p>From 7.2 the image can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin <code>richarvey/omnimem:7.2.0</code>.</p>
+<ol type="1">
+<li><p>Copy <code>packaging/docker/compose.acme.yml</code> beside <code>omnimem.env</code>. Keep the same Compose project name and working directory when upgrading, so the named data volume stays attached. Back up a pre-7.2 database first: older binaries can't open the migrated database.</p></li>
+<li><p>Point a DNS name at the machine and open port 443 to the internet.</p></li>
+<li><p>Put the name and contact address in <code>.env</code> beside the Compose file:</p>
+<pre class="bash"><code>DOMAIN=omnimem.example.com
+EMAIL=you@example.com</code></pre>
+<p>Compose uses <code>DOMAIN</code> for <code>MCP_ACME_DOMAIN</code>; <code>omnimem.env</code> still holds the server settings, including the token.</p></li>
+<li><p>Start it and wait for the first certificate:</p>
+<pre class="bash"><code>docker compose -f compose.acme.yml up -d --wait
+curl https://omnimem.example.com/healthz</code></pre></li>
+</ol>
+<p>Let's Encrypt checks the name by connecting to it on port 443, at first and at every renewal, so the port stays open. The certificate, its key and the Let's Encrypt account live in <code>/data/acme</code> on the volume, so recreating the container asks for nothing. OmniMem renews the certificate 60 days into its 90 and serves the new one without a restart. Setting <code>MCP_ACME_DOMAIN</code> agrees to Let's Encrypt's terms on your behalf.</p>
+<p>Add <code>MCP_ACME_DIRECTORY=staging</code> to <code>omnimem.env</code> while you're trying it out. Let's Encrypt allows only a handful of real certificates a week for one name, and its staging certificates don't count towards that, though clients don't normally trust them.</p>
+<p>The image's <code>omnimem healthcheck</code> reads the same settings file and environment as <code>serve</code> and requires an HTTPS 200 with <code>status: ok</code> from <code>/healthz</code>. It doesn't verify the public name or issuer on this local connection; <code>curl</code> above checks those too. If the certificate can't be fetched, <code>docker compose -f compose.acme.yml logs omnimem</code> says why. <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/reverse-proxy.md#https-without-a-proxy">HTTPS without a proxy</a> has the rest.</p>
+<h3 id="with-a-certbot-container-instead">With a certbot container instead</h3>
+<p>If the authority can reach port 80 for validation, you can have certbot fetch and renew the certificate instead. Port 443 still serves clients. Copy <code>packaging/docker/compose.certbot.yml</code> <strong>and</strong> <code>packaging/docker/certbot-publish.py</code> beside <code>omnimem.env</code> and <code>.env</code>. Use the same <code>DOMAIN</code> and <code>EMAIL</code> in <code>.env</code>. Leave <code>MCP_ACME_DOMAIN</code> out of <code>omnimem.env</code>.</p>
+<pre class="bash"><code>docker compose -f compose.certbot.yml up -d --wait
+curl https://omnimem.example.com/healthz</code></pre>
+<p>How it fits together:</p>
+<ul>
+<li><strong>certbot</strong> asks for the certificate, then looks twice a day for a renewal that's due, which is 30 days before it runs out. Let's Encrypt calls the name on port 80 each time.</li>
+<li>The sidecar validates the chain and key together and publishes them with a single rename to <code>/tls/identity.pem</code>, readable only by OmniMem's user. An interrupted renewal leaves the previous pair in place. Existing <code>letsencrypt</code> and <code>omnimem-tls</code> volumes are reused, including any separate PEM files an earlier version of this set-up left in them.</li>
+<li><strong>OmniMem</strong> checks the bundle every minute and serves a new certificate from the next connection on. Nothing restarts.</li>
+</ul>
+<p>For a trial run put <code>CERTBOT_ARGS=--staging</code> in <code>.env</code>.</p>
+<p>If the machine already runs a web server on ports 80 and 443, use a proxy that does the certificate for you instead, as below.</p>
 <h2 id="behind-a-reverse-proxy-or-with-oauth">Behind a reverse proxy, or with OAuth</h2>
 <p>For claude.ai and other OAuth clients, add the OAuth settings and put a TLS proxy in front:</p>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://mcp.yourdomain.com
 OAUTH_ADMIN_USER=admin
 OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
-<p>OmniMem only serves <code>/mcp</code>, the OAuth routes and <code>/healthz</code>, so the whole thing proxies to port 8765. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/remote-access.md">remote access</a> and <a href="/guides/claude-ai/">claude.ai</a>.</p>
+<p>OmniMem serves <code>/mcp</code>, the OAuth routes, <code>/healthz</code> and the settings panel at <code>/admin</code>, all on one port, so the whole thing proxies to port 8765. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/remote-access.md">remote access</a> and <a href="/guides/claude-ai/">claude.ai</a>.</p>
 <h2 id="pinning-versions">Pinning versions</h2>
-<p>Pin a release tag rather than <code>latest</code>:</p>
-<pre class="yaml"><code>image: richarvey/omnimem:7.1.8</code></pre>
+<p>Inside, the image is the same <code>.deb</code> the Linux server packages ship, installed on Debian 13. Every v7 tag publishes <code>richarvey/omnimem:&lt;version&gt;</code>. <code>latest</code> is the newest release and never moves for a <code>-dev</code> tag. Before each one is pushed, CI checks that it refuses to start without a token and, with one, serves MCP and reports healthy.</p>
+<p>Pin a release tag rather than <code>latest</code> when you want upgrades to be your decision:</p>
+<pre class="yaml"><code>image: richarvey/omnimem:7.2.0</code></pre>
 <p>Releases are listed on the <a href="https://github.com/richarvey/OmniMem/releases">Forgejo releases page</a>.</p>
 <h2 id="building-the-image-yourself">Building the image yourself</h2>
 <p>From a checkout, with Docker:</p>
@@ -225,8 +273,22 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 scripts/docker-image.sh     # omnimem-server:&lt;version&gt;-&lt;arch&gt;, built and tested</code></pre>
 <p>That's what CI runs on each Linux runner. <code>packaging/docker/Dockerfile</code> is the whole recipe.</p>
 <h2 id="updating">Updating</h2>
+<p>With Compose, change the tag in your Compose file to the new version, then:</p>
 <pre class="bash"><code>docker compose pull
 docker compose up -d</code></pre>
+<p>With the <code>docker run</code> from the quick start, the container has to be made again from the new image. Your memories are in the <code>omnimem-data</code> volume, which stays. Note the access token first, since a new one would lock your clients out:</p>
+<pre class="bash"><code>TOKEN=&quot;$(docker exec omnimem printenv MCP_AUTH_TOKEN)&quot;
+docker pull richarvey/omnimem:&lt;new version&gt;
+docker stop omnimem &amp;&amp; docker rm omnimem
+docker run -d --name omnimem \
+  --restart unless-stopped \
+  -p 127.0.0.1:8765:8765 \
+  -v omnimem-data:/data \
+  -e OMNIMEM_DB=/data/omnimem.db \
+  -e HF_HOME=/data/hf-cache \
+  -e MCP_HOST=0.0.0.0 \
+  -e MCP_AUTH_TOKEN=&quot;$TOKEN&quot; \
+  richarvey/omnimem:&lt;new version&gt;</code></pre>
 <p>The database migrates itself on start. It's still worth taking a backup first (below), because I'm careful, not reckless.</p>
 <h2 id="backups">Backups</h2>
 <p>Everything is in one SQLite file, but don't copy it while OmniMem is writing. Take a proper backup instead:</p>
@@ -246,14 +308,16 @@ docker compose up -d</code></pre>
 <pre class="bash"><code>docker exec omnimem omnimem import /data/backups/backup.json</code></pre>
 <p>Backups don't carry vectors, so the import re-embeds every memory, at roughly 8 ms each. A few thousand memories take under a minute; 25,000 take about three and a half.</p>
 <p>The old <code>VALKEY_*</code>, <code>WEB_*</code> and <code>MCP_TRANSPORT</code> settings are gone, and clients that used <code>/sse</code> need to switch to <code>/mcp</code>.</p>
-<h2 id="troubleshooting">Troubleshooting</h2>
-<p><strong>The container exits straight away</strong>: <code>docker logs omnimem</code>. The usual cause is <code>MCP_HOST=0.0.0.0</code> with no <code>MCP_AUTH_TOKEN</code> and no OAuth, which OmniMem refuses on purpose. The other is OAuth switched on with a setting missing; the log names it.</p>
-<p><strong>The first start is slow</strong>: it's downloading the embedding model. Subsequent starts read it from <code>HF_HOME</code>.</p>
-<p><strong>Clients get 401</strong>: the token after <code>Bearer</code> has to match <code>MCP_AUTH_TOKEN</code> exactly.</p>
-<p><strong>Clients get 421 (403 on 7.0.5 and earlier)</strong>: the Host header isn't trusted. Connecting by the machine's IP counts too. Set <code>OAUTH_BASE_URL</code> or <code>MCP_PUBLIC_URL</code> to the public address, or add names to <code>MCP_ALLOWED_HOSTS</code>.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>The container exits straight away.</strong> <code>docker logs omnimem</code>. The usual cause is <code>MCP_HOST=0.0.0.0</code> with no <code>MCP_AUTH_TOKEN</code> and no OAuth, which OmniMem refuses on purpose. The other is OAuth switched on with a setting missing; the log names it.</li>
+<li><strong>The first start is slow.</strong> It's downloading the embedding model. Subsequent starts read it from <code>HF_HOME</code>.</li>
+<li><strong>Clients get 401.</strong> The token after <code>Bearer</code> has to match <code>MCP_AUTH_TOKEN</code> exactly.</li>
+<li><strong>Clients get 421 (403 on 7.0.5 and earlier).</strong> The Host header isn't trusted. Connecting by the machine's IP counts too. Set <code>OAUTH_BASE_URL</code> or <code>MCP_PUBLIC_URL</code> to the public address, or add names to <code>MCP_ALLOWED_HOSTS</code>.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-01">1 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/docker.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-13">13 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/docker.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

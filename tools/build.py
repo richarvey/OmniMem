@@ -33,6 +33,9 @@ SITE = "https://omnimem.org"
 GITHUB = "https://github.com/richarvey/OmniMem"
 FORGEJO = "https://code.squarecows.com/ric/omnimem"
 REF = sys.argv[1] if len(sys.argv) > 1 else "origin/main"
+# The branch the guides' links to docs and scripts open on GitHub: the one the
+# guides came from, so a release line's guides link to that line's docs.
+BRANCH = REF.removeprefix("origin/")
 
 # Meta descriptions for the guides, written for search results rather than
 # cut from each guide's first paragraph (which ends mid-sentence). A guide
@@ -45,6 +48,7 @@ DESCRIPTIONS = {
     "codex": "Connect OpenAI's Codex CLI to OmniMem: two lines of TOML, where the config file lives, passing a token from an environment variable, and quirks.",
     "github-copilot": "Connect GitHub Copilot in VS Code to OmniMem: the MCP config, user or workspace settings, why Agent mode is needed, and known quirks.",
     "gitlab-duo": "Connect GitLab Duo in VS Code or JetBrains to OmniMem: the MCP config, its authentication catch with custom headers, and known quirks.",
+    "hermes": "Connect Hermes Agent to OmniMem: one command adds the dead-end guard, the session briefing and daydream's hook, and OmniMem can be its memory provider.",
     "kiro": "Connect Kiro, AWS's AI IDE, to OmniMem over Streamable HTTP: the MCP config, user or project scope, Kiro's MCP panel and known quirks.",
     "lumo": "Connect Lumo, Proton's private AI assistant, to OmniMem: OAuth 2.1 over HTTPS, the trailing slash its server URL needs, and troubleshooting.",
     "lumo-code": "Connect Lumo Code, Proton's private coding agent, to OmniMem: one lumo mcp add, the access token, which tools ask first, and a hook that briefs every session.",
@@ -65,7 +69,7 @@ DESCRIPTIONS = {
 # Which guides point at which: a client guide needs OmniMem running somewhere,
 # a host guide ends with connecting an agent.
 HOSTS = ["macos", "windows", "docker", "raspberry-pi", "aws-linux", "gcp-linux", "linux-tailscale", "linux-cloudflare"]
-CLIENTS = ["claude-code", "claude-desktop", "claude-ai", "cursor", "codex", "github-copilot", "gitlab-duo", "kiro", "lumo", "lumo-code", "opencode", "open-design", "mistral"]
+CLIENTS = ["claude-code", "claude-desktop", "claude-ai", "cursor", "codex", "github-copilot", "gitlab-duo", "hermes", "kiro", "lumo", "lumo-code", "opencode", "open-design", "mistral"]
 NEEDS_PUBLIC_HTTPS = {"claude-ai", "open-design", "mistral"}
 
 # The homepage's JSON-LD defines these; other pages point at them by @id.
@@ -285,9 +289,9 @@ def tidy(markup):
 # ---------------------------------------------------------------- guides
 
 def on_github(path):
-    """A file or folder of the repository's main branch, on GitHub."""
+    """A file or folder of the branch the guides came from, on GitHub."""
     last = path.split("#")[0].rstrip("/").rsplit("/", 1)[-1]
-    return f'{GITHUB}/{"blob" if "." in last else "tree"}/main/{path}'
+    return f'{GITHUB}/{"blob" if "." in last else "tree"}/{BRANCH}/{path}'
 
 
 def rewrite_links(markup, names):
@@ -319,24 +323,48 @@ def rewrite_links(markup, names):
     return re.sub(r'href="([^"]*)"', fix, markup)
 
 
+def image_size(blob):
+    """A PNG's or WebP's width and height from its header, or None."""
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(blob[16:20], "big"), int.from_bytes(blob[20:24], "big")
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        kind = blob[12:16]
+        if kind == b"VP8X":
+            return 1 + int.from_bytes(blob[24:27], "little"), 1 + int.from_bytes(blob[27:30], "little")
+        if kind == b"VP8 ":
+            return int.from_bytes(blob[26:28], "little") & 0x3FFF, int.from_bytes(blob[28:30], "little") & 0x3FFF
+        if kind == b"VP8L":
+            bits = int.from_bytes(blob[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+    return None
+
+
 def copy_images(markup):
-    """Pictures a guide shows, under guides/images/ in the project, are copied
-    from the ref to the same place on the site, and the guide points at that
-    copy by its full path (a relative src would be read against
-    /guides/<slug>/). They load lazily, below the fold as most of them are."""
+    """Pictures a guide shows are copied from the ref to the site, and the
+    guide points at that copy by its full path (a relative src would be read
+    against /guides/<slug>/). Those under guides/images/ keep their place;
+    the settings panel's screenshots in docs/images/guides/ go to
+    /guides/images/panel/. They load lazily, below the fold as most of them
+    are."""
     def fix(m):
         src = m.group(1)
-        if re.match(r"[a-z]+:|/", src) or not src.startswith("images/"):
+        if re.match(r"[a-z]+:|/", src):
             return m.group(0)
-        blob = subprocess.run(["git", "show", f"{REF}:guides/{src}"], cwd=ROOT, check=True, capture_output=True).stdout
-        target = ROOT / "guides" / src
+        if src.startswith("images/"):
+            repo, site = f"guides/{src}", f"guides/{src}"
+        elif src.startswith("../docs/images/guides/"):
+            repo = src.removeprefix("../")
+            site = "guides/images/panel/" + src.removeprefix("../docs/images/guides/")
+        else:
+            return m.group(0)
+        blob = subprocess.run(["git", "show", f"{REF}:{repo}"], cwd=ROOT, check=True, capture_output=True).stdout
+        target = ROOT / site
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)
-        # A PNG's size is in its header: given, the page doesn't jump as it loads.
-        size = ""
-        if blob[:8] == b"\x89PNG\r\n\x1a\n":
-            size = f' width="{int.from_bytes(blob[16:20], "big")}" height="{int.from_bytes(blob[20:24], "big")}"'
-        return f'src="/guides/{src}"{size} loading="lazy" decoding="async"'
+        # Given its size, the page doesn't jump as it loads.
+        wh = image_size(blob)
+        size = f' width="{wh[0]}" height="{wh[1]}"' if wh else ""
+        return f'src="/{site}"{size} loading="lazy" decoding="async"'
     return re.sub(r'src="([^"]*)"', fix, markup)
 
 

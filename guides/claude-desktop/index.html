@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-27",
-      "dateModified": "2026-10-19",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -147,7 +147,12 @@
 <h1 id="connecting-omnimem-to-claude-desktop">Connecting OmniMem to Claude Desktop</h1>
 <p>Claude Desktop is Anthropic's desktop app for macOS and Windows. It talks to local MCP servers over stdio, so a server on a URL like OmniMem needs a small bridge, <code>mcp-remote</code>, to translate between the two. It's one line of config, honestly.</p>
 <p>(Not to be confused with the OmniMem desktop app, which is the thing running your memory server. You can happily run both.)</p>
-<h2 id="prerequisites">Prerequisites</h2>
+<h2 id="the-quick-way">The quick way</h2>
+<p>Running the OmniMem desktop app? Click its tray or menu bar icon and choose <strong>Add to Claude Desktop</strong>, then restart Claude Desktop. The bridge needs Node.js and npm, so have those installed.</p>
+<p>The item adds the <code>mcp-remote</code> entry shown in step 4 to your config, keeping a copy of the file as it was (<code>claude_desktop_config.json.omnimem-backup</code>). It checks first, so OmniMem is never added twice, and if your config already has an <code>omnimem</code> server pointing somewhere else (a 6.x install) the item offers to switch that entry here instead.</p>
+<p>No tray, or you'd rather do it by hand? The steps are below.</p>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-check-what-you-need">1. Check what you need</h3>
 <ul>
 <li><strong>OmniMem running</strong>: the desktop app, or <code>omnimem serve</code> on a server</li>
 <li><strong>Claude Desktop</strong> installed (<a href="https://claude.ai/download">download</a>)</li>
@@ -155,7 +160,7 @@
 </ul>
 <p>Install <code>mcp-remote</code> globally, or let <code>npx</code> fetch it on first run:</p>
 <pre class="bash"><code>npm install -g mcp-remote</code></pre>
-<h2 id="finding-your-claude-desktop-config-file">Finding your Claude Desktop config file</h2>
+<h3 id="2-find-claude-desktops-config-file">2. Find Claude Desktop's config file</h3>
 <p>Claude Desktop keeps its MCP servers in <code>claude_desktop_config.json</code>:</p>
 <div class="omm-table"><table>
 <thead>
@@ -180,11 +185,9 @@
 <p>On Windows, press Win+R and paste:</p>
 <pre><code>%APPDATA%\Claude\claude_desktop_config.json</code></pre>
 <p>If the file doesn't exist yet, create it containing <code>{}</code> and restart Claude Desktop.</p>
-<h2 id="setup">Setup</h2>
-<p>Running the OmniMem desktop app? Click its tray or menu bar icon and choose <strong>Add to Claude Desktop</strong>, then restart Claude Desktop, and skip the rest of this section. It adds the entry below to your config, keeping a copy of the file as it was (<code>claude_desktop_config.json.omnimem-backup</code>). It checks first, so OmniMem is never added twice, and if your config already has an <code>omnimem</code> server pointing somewhere else (a 6.x install) the item offers to switch that entry here instead.</p>
-<p>To do it by hand:</p>
-<p><strong>1. Grab the MCP URL.</strong> In the OmniMem desktop app, click the tray or menu bar icon and choose <strong>Copy MCP URL</strong>. On a local install it's <code>http://127.0.0.1:8765/mcp</code>.</p>
-<p><strong>2. Add OmniMem to your Claude Desktop config:</strong></p>
+<h3 id="3-grab-the-mcp-url">3. Grab the MCP URL</h3>
+<p>In the OmniMem desktop app, click the tray or menu bar icon and choose <strong>Copy MCP URL</strong>. On a local install it's <code>http://127.0.0.1:8765/mcp</code>.</p>
+<h3 id="4-add-omnimem-to-the-config">4. Add OmniMem to the config</h3>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -197,9 +200,16 @@
     }
   }
 }</code></pre>
-<p><strong>3. Restart Claude Desktop.</strong> OmniMem should show up as a connected server.</p>
-<h3 id="with-an-access-token">With an access token</h3>
-<p>If you've set an access token (<code>MCP_AUTH_TOKEN</code>, or <strong>Access token</strong> on the OmniMem Configuration page):</p>
+<h3 id="5-restart-claude-desktop">5. Restart Claude Desktop</h3>
+<p>OmniMem should show up as a connected server.</p>
+<h3 id="6-check-it-works">6. Check it works</h3>
+<p>Start a new conversation and ask:</p>
+<blockquote>
+<p>Can you call the OmniMem health tool?</p>
+</blockquote>
+<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and how long the server has been up.</p>
+<h2 id="an-access-token">An access token</h2>
+<p>If you've set an access token (<code>MCP_AUTH_TOKEN</code>, or <strong>Access token</strong> on the OmniMem Configuration page), give it to the bridge as a header:</p>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -214,13 +224,22 @@
     }
   }
 }</code></pre>
-<h2 id="coming-from-6x">Coming from 6.x</h2>
-<p>6.x served SSE at <code>/sse</code> and needed <code>--allow-http</code>. Neither applies any more: change the URL to <code>/mcp</code> and drop the flag.</p>
-<h2 id="why-does-claude-desktop-need-mcp-remote">Why does Claude Desktop need mcp-remote?</h2>
-<p>Claude Desktop launches MCP servers as local processes and talks to them over standard input and output. It doesn't connect to an HTTP endpoint itself. <code>mcp-remote</code> sits in the middle: Claude Desktop starts it as a stdio process and it forwards everything to OmniMem over HTTP.</p>
-<p>Claude Code doesn't have this problem, it connects to <code>/mcp</code> directly.</p>
-<h2 id="remote-access">Remote access</h2>
-<p>If OmniMem runs on another machine, point the bridge at that URL:</p>
+<p><img src="/guides/images/panel/panel-configuration.webp" width="1600" height="744" loading="lazy" decoding="async" alt="The MCP server card on the Configuration page of OmniMem&#39;s settings panel, with the listen address, port, access token and public URL" /></p>
+<p><em>The Configuration page's MCP server card. <strong>Access token</strong> is the one the <code>Bearer</code> header has to match.</em></p>
+<h2 id="without-the-bridge-from-72">Without the bridge, from 7.2</h2>
+<p>OmniMem 7.2 can talk to Claude Desktop directly: <code>omnimem stdio</code> is an MCP server on standard input and output, which is what Claude Desktop starts. No Node.js and no <code>mcp-remote</code>:</p>
+<pre class="json"><code>{
+  &quot;mcpServers&quot;: {
+    &quot;omnimem&quot;: {
+      &quot;command&quot;: &quot;/Applications/OmniMem.app/Contents/MacOS/omnimem&quot;,
+      &quot;args&quot;: [&quot;stdio&quot;]
+    }
+  }
+}</code></pre>
+<p>That path is the macOS app's. On Windows and Linux give the full path to <code>omnimem</code> there. It uses the same store as the desktop app and can run beside it. <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/stdio.md">OmniMem over stdio</a> has what it runs and what it leaves to the app.</p>
+<p>The tray's <strong>Add to Claude Desktop</strong> still writes the <code>mcp-remote</code> entry, which also works for an OmniMem on another machine. Stdio only reaches a store on this one.</p>
+<h2 id="omnimem-on-another-machine">OmniMem on another machine</h2>
+<p>Point the bridge at that URL:</p>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -235,23 +254,29 @@
     }
   }
 }</code></pre>
-<p>See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/remote-access.md">remote access</a> for reverse proxies, tunnels and OAuth.</p>
-<h2 id="verifying-the-connection">Verifying the connection</h2>
-<p>After restarting Claude Desktop, start a new conversation and ask:</p>
-<blockquote>
-<p>Can you call the OmniMem health tool?</p>
-</blockquote>
-<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and how long the server has been up.</p>
-<h2 id="troubleshooting">Troubleshooting</h2>
+<p>See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/remote-access.md">remote access</a> for reverse proxies, tunnels and OAuth.</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). Claude Desktop keeps no transcript on your machine that OmniMem can rely on. (Claude Code sessions started from the desktop app are different: they land with Claude Code's other transcripts and are read from there.) So the agent sends the session itself, with the <code>submit_session_log</code> tool. Add this to your profile preferences, or a project's instructions:</p>
+<pre><code>At the end of a session, or when I ask, call OmniMem&#39;s submit_session_log with
+client &quot;claude-desktop&quot; and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.</code></pre>
+<p>OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while <code>DAYDREAM=off</code>.</p>
+<h2 id="why-claude-desktop-needs-mcp-remote">Why Claude Desktop needs mcp-remote</h2>
+<p>Claude Desktop launches MCP servers as local processes and talks to them over standard input and output. It doesn't connect to an HTTP endpoint itself. <code>mcp-remote</code> sits in the middle: Claude Desktop starts it as a stdio process and it forwards everything to OmniMem over HTTP.</p>
+<p>Claude Code doesn't have this problem, it connects to <code>/mcp</code> directly.</p>
+<h2 id="coming-from-6x">Coming from 6.x</h2>
+<p>6.x served SSE at <code>/sse</code> and needed <code>--allow-http</code>. Neither applies any more: change the URL to <code>/mcp</code> and drop the flag.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <ul>
-<li><strong>"Server disconnected" or no tools appearing</strong>: check OmniMem is actually running. The tray icon's status line says so on the desktop app; on a server, <code>systemctl status omnimem</code> or <code>curl http://127.0.0.1:8765/healthz</code> (which should answer <code>{"status": "ok"}</code>).</li>
-<li><strong>Config says <code>"type": "http"</code> and nothing loads</strong>: Claude Desktop's config file doesn't take <code>"type": "http"</code>. Use <code>mcp-remote</code> as above. That format is for Claude Code.</li>
-<li><strong>Auth errors</strong>: the token after <code>Bearer</code> has to match OmniMem's access token exactly. On the desktop app the token lives in your OS keychain and isn't shown again once saved, so if you've lost it, set a new one on the Configuration page and restart OmniMem.</li>
-<li><strong><code>mcp-remote</code> not found</strong>: run <code>npm install -g mcp-remote</code>, or keep using <code>npx</code>, which downloads it on first run.</li>
+<li><strong>"Server disconnected", or no tools appearing.</strong> Check OmniMem is actually running. The tray icon's status line says so on the desktop app. On a server, <code>systemctl status omnimem</code> or <code>curl http://127.0.0.1:8765/healthz</code> (which should answer <code>{"status": "ok"}</code>).</li>
+<li><strong>The config says <code>"type": "http"</code> and nothing loads.</strong> Claude Desktop's config file doesn't take <code>"type": "http"</code>. Use <code>mcp-remote</code> as above. That format is for Claude Code.</li>
+<li><strong>Auth errors.</strong> The token after <code>Bearer</code> has to match OmniMem's access token exactly. On the desktop app the token lives in your OS keychain and isn't shown again once saved, so if you've lost it, set a new one on the Configuration page and restart OmniMem.</li>
+<li><strong><code>mcp-remote</code> not found.</strong> Run <code>npm install -g mcp-remote</code>, or keep using <code>npx</code>, which downloads it on first run.</li>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-10-19">19 October 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/claude-desktop.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/claude-desktop.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

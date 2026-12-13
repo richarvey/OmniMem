@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-11-11",
+      "dateModified": "2026-12-06",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,9 +145,14 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="connecting-omnimem-to-opencode">Connecting OmniMem to OpenCode</h1>
-<p>OpenCode is an open source terminal coding agent. It supports remote MCP servers over Streamable HTTP, so it connects straight to OmniMem's <code>/mcp</code> endpoint.</p>
-<h2 id="quick-setup">Quick setup</h2>
-<p>Create or edit <code>~/.config/opencode/opencode.json</code> for global access:</p>
+<p>OpenCode is an open source terminal coding agent. It supports remote MCP servers over Streamable HTTP, so it connects straight to OmniMem's <code>/mcp</code> endpoint. OmniMem gives it a memory that outlasts the session, and a plugin that stops it repeating an approach your project already tried and dropped.</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>On the desktop app, the tray or menu bar menu does it:</p>
+<ol type="1">
+<li><strong>Add to OpenCode</strong> connects OpenCode to OmniMem</li>
+<li><strong>Add hooks to OpenCode</strong> adds the plugin with the dead-end guard and the briefing. Restart OpenCode to load it</li>
+</ol>
+<p>Without the menu, put this in <code>~/.config/opencode/opencode.json</code>:</p>
 <pre class="json"><code>{
   &quot;$schema&quot;: &quot;https://opencode.ai/config.json&quot;,
   &quot;mcp&quot;: {
@@ -159,9 +164,86 @@
     }
   }
 }</code></pre>
-<p>OpenCode uses <code>"mcp"</code> as the top-level key (not <code>"mcpServers"</code>) and <code>"type": "remote"</code> for anything on a network.</p>
+<p>Then add the plugin and restart OpenCode:</p>
+<pre class="bash"><code>omnimem install-hooks --opencode</code></pre>
+<p>The rest of this page says what each step does and what your choices are.</p>
+<h2 id="what-you-get">What you get</h2>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it does</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Memory</td>
+<td>Gives OpenCode OmniMem's tools: recall, remember, the project briefing and the rest</td>
+<td>An <code>omnimem</code> entry under <code>mcp</code> in <code>opencode.json</code></td>
+</tr>
+<tr>
+<td>Dead-end guard</td>
+<td>Stops a tool call that repeats an approach this project abandoned, and tells the model what worked instead</td>
+<td>OmniMem's plugin, before a tool call that changes something</td>
+</tr>
+<tr>
+<td>Briefing</td>
+<td>Adds what OmniMem knows about the project to the system prompt</td>
+<td>The same plugin, once per session</td>
+</tr>
+<tr>
+<td>Daydream</td>
+<td>Reads your OpenCode sessions and suggests what's worth remembering, for you to accept</td>
+<td><code>omnimem logs import</code>, or the plugin when <code>DAYDREAM=hooks</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The connection and the plugin are separate, and you can have either without the other.</p>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-add-omnimem-to-opencode">1. Add OmniMem to OpenCode</h3>
+<p><strong>From the menu.</strong> Choose <strong>Add to OpenCode</strong> in the tray or menu bar. It writes OmniMem's entry in the global OpenCode config and keeps the previous file beside it with the suffix <code>.omnimem-backup</code>. If OmniMem uses a bearer token, the entry sends that token. If it uses only OAuth, open <code>/mcps</code> in OpenCode, select OmniMem and sign in. <strong>Update authentication in OpenCode</strong> repairs an older entry that disabled OAuth.</p>
+<p><strong>By hand.</strong> Create or edit <code>~/.config/opencode/opencode.json</code> for global access:</p>
+<pre class="json"><code>{
+  &quot;$schema&quot;: &quot;https://opencode.ai/config.json&quot;,
+  &quot;mcp&quot;: {
+    &quot;omnimem&quot;: {
+      &quot;type&quot;: &quot;remote&quot;,
+      &quot;url&quot;: &quot;http://127.0.0.1:8765/mcp&quot;,
+      &quot;oauth&quot;: false,
+      &quot;timeout&quot;: 15000
+    }
+  }
+}</code></pre>
 <p>On the desktop app, <strong>Copy MCP URL</strong> in the tray or menu bar menu gives you the address.</p>
-<p><code>"oauth": false</code> stops OpenCode trying to negotiate OAuth when it sees a 401. That's what you want with a plain access token. If you've switched on OmniMem's OAuth for a remote server and want OpenCode to sign in through the login page, leave it out and OpenCode will run the flow itself.</p>
+<p>Three things in there are worth knowing about:</p>
+<ul>
+<li>OpenCode uses <code>"mcp"</code> as the top-level key (not <code>"mcpServers"</code>) and <code>"type": "remote"</code> for anything on a network</li>
+<li><code>"oauth": false</code> stops OpenCode trying to negotiate OAuth when it sees a 401. That's what you want with a plain access token, or none</li>
+<li><code>"timeout": 15000</code> gives the first call room. OpenCode's default is 5 seconds, and the first call after OmniMem starts can take longer while the embedding model loads</li>
+</ul>
+<h3 id="2-add-the-plugin">2. Add the plugin</h3>
+<p>From the tray or menu bar menu, choose <strong>Add hooks to OpenCode</strong>. Or from a terminal:</p>
+<pre class="bash"><code>omnimem install-hooks --opencode            # every project: ~/.config/opencode/plugins/omnimem.js
+omnimem install-hooks --opencode --project  # this project only: .opencode/plugins/omnimem.js</code></pre>
+<p>Add <code>--dry-run</code> first if you'd like to see what it would do without anything being written:</p>
+<pre><code>/home/alex/.config/opencode/plugins/omnimem.js
+  would add the OmniMem plugin
+Nothing written (--dry-run).</code></pre>
+<p>Restart OpenCode to load it.</p>
+<h3 id="3-check-it-works">3. Check it works</h3>
+<p>Start an OpenCode session and ask:</p>
+<blockquote>
+<p>Call the OmniMem health tool to check the connection</p>
+</blockquote>
+<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
+<p>Once it's configured the tools are available to the model automatically. Things to try:</p>
+<ul>
+<li>"Call the OmniMem briefing tool for this project"</li>
+<li>"Remember this decision in OmniMem"</li>
+<li>"Check whether we've tried this approach before"</li>
+</ul>
+<h2 id="if-omnimem-has-an-access-token">If OmniMem has an access token</h2>
 <p>If OmniMem has an access token set (<code>MCP_AUTH_TOKEN</code>, or <strong>Access token</strong> on the Configuration page), add it as a header:</p>
 <pre class="json"><code>{
   &quot;$schema&quot;: &quot;https://opencode.ai/config.json&quot;,
@@ -178,9 +260,11 @@
   }
 }</code></pre>
 <p>Set <code>OMNIMEM_TOKEN</code> in your shell. OpenCode uses <code>{env:VAR_NAME}</code>, single braces and no dollar.</p>
-<p>Coming from 6.x, change <code>/sse</code> to <code>/mcp</code>.</p>
-<p>On the desktop, the tray or menu bar menu can do this for you: <strong>Add to OpenCode</strong> appears once OpenCode is installed, writes the entry above (with your access token, if one is set) into OpenCode's config file and keeps a copy of the file as it was beside it, as <code>opencode.json.omnimem-backup</code>. Restart OpenCode afterwards.</p>
-<h2 id="config-file-locations">Config file locations</h2>
+<p>Keep <code>"oauth": false</code> here. OpenCode watches for 401 responses and starts OAuth, which isn't what you want with a plain access token.</p>
+<h2 id="omnimem-on-another-machine-with-oauth">OmniMem on another machine, with OAuth</h2>
+<p>If you've switched on OmniMem's OAuth for a remote server and want OpenCode to sign in through the login page, leave <code>"oauth": false</code> out and OpenCode will run the flow itself. The OAuth tokens it obtains are stored in <code>~/.local/share/opencode/mcp-auth.json</code>.</p>
+<p>The plugin is a different matter: it reads OmniMem's database directly, so it only works with OmniMem on the same machine as OpenCode.</p>
+<h2 id="every-project-or-only-one">Every project, or only one</h2>
 <p>OpenCode merges config from all of these, later ones winning on conflicts:</p>
 <div class="omm-table"><table>
 <thead>
@@ -208,57 +292,50 @@
 </tr>
 </tbody>
 </table></div>
-<h2 id="using-omnimem-with-opencode">Using OmniMem with OpenCode</h2>
-<p>Once it's configured the tools are available to the model automatically:</p>
-<ul>
-<li>"Call the OmniMem briefing tool for this project"</li>
-<li>"Remember this decision in OmniMem"</li>
-<li>"Check whether we've tried this approach before"</li>
-</ul>
 <h2 id="hooks-stopping-known-dead-ends">Hooks: stopping known dead ends</h2>
-<p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked into a failure the project had already recorded. What worked was putting the memory in the way of the action. In Claude Code that's <a href="https://github.com/richarvey/OmniMem/blob/main/docs/claude-code-hook.md">hooks</a>; in OpenCode it's a plugin, which runs the same <code>omnimem hook</code> command:</p>
+<p>An agent with OmniMem connected still has to choose to ask it, and mostly doesn't. On OmniMem's dead-end benchmark, agents with the answer sitting in the store made no memory calls at all and walked into a failure the project had already recorded. What worked was putting the memory in the way of the action. In Claude Code that's <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/claude-code-hook.md">hooks</a>; in OpenCode it's a plugin, which runs the same <code>omnimem hook</code> command:</p>
 <ul>
 <li><strong>Before a tool call that changes something</strong> (<code>shell</code>, <code>edit</code>, <code>write</code> and <code>patch</code>, or in OpenCode 1.x <code>bash</code> and <code>apply_patch</code>), it checks what the call would put in place against what this project tried and abandoned. A match stops the call, and the model is told what was tried, why it was dropped and what worked instead. Reads are never stopped, and neither is a shell command that only looks</li>
 <li><strong>At the start of each session</strong>, it adds what OmniMem knows about the project to the system prompt: where the work stands, what was abandoned, and any contradictions waiting to be settled. It's fetched once per session</li>
 </ul>
 <p>If OmniMem can't be run, or has nothing to say, the plugin stays out of the way and the work carries on.</p>
 <p>The same file works with OpenCode 2.x and with 1.x from 1.18.29, which load plugins through different APIs.</p>
+<p><img src="/guides/images/panel/panel-graveyard.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Graveyard page in OmniMem&#39;s settings panel, listing one abandoned approach, kestrel-rs, with its reason" /></p>
+<p><em>The <strong>Graveyard</strong> in the settings panel: the abandoned approaches the plugin checks a call against.</em></p>
 <h3 id="installing-the-plugin">Installing the plugin</h3>
-<p>From the tray or menu bar menu, choose <strong>Add hooks to OpenCode</strong>. Or from a terminal:</p>
-<pre class="bash"><code>omnimem install-hooks --opencode            # every project: ~/.config/opencode/plugins/omnimem.js
-omnimem install-hooks --opencode --project  # this project only: .opencode/plugins/omnimem.js</code></pre>
-<p><code>--dry-run</code> says what it would do. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the plugin at another database. Restart OpenCode to load it.</p>
+<p>Step 2 above is the whole of it: <strong>Add hooks to OpenCode</strong> in the menu, or <code>omnimem install-hooks --opencode</code>, then restart OpenCode. Put <code>--db &lt;file&gt;</code> before <code>install-hooks</code> to point the plugin at another database.</p>
 <p>The plugin runs OmniMem by its full path, since OpenCode's desktop app doesn't get your shell's <code>PATH</code>. If you move or reinstall OmniMem somewhere else, install the plugin again: the menu says <strong>Update hooks in OpenCode</strong> when the plugin on disk isn't the one it would write. A file called <code>omnimem.js</code> that OmniMem didn't write is never overwritten.</p>
 <h3 id="limits">Limits</h3>
 <ul>
 <li>The project is named after the folder OpenCode was started in, or <code>OMNIMEM_PROJECT</code> when that's set, the same as the Claude Code hooks</li>
 <li>The hooks read OmniMem's database directly, so they need OmniMem on the same machine as OpenCode</li>
 <li>OpenCode doesn't run plugin hooks for tool calls made by a subagent started with the <code>task</code> tool (<a href="https://github.com/anomalyco/opencode/issues/5894">anomalyco/opencode#5894</a>), so those calls aren't checked</li>
-<li>Claude Code's third hook, recording what a session did when it ends, isn't in the plugin yet: OpenCode has no event for a session ending</li>
+<li>Claude Code's third hook, recording what a session did when it ends, isn't in the plugin: OpenCode has no event for a session ending</li>
+<li>From 7.2 the plugin tells OmniMem when a session goes idle, so it can read that session's log for <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>. It does that only when you've set <code>DAYDREAM=hooks</code>; with the default it tells OmniMem nothing. Run <code>omnimem install-hooks --opencode</code> again to get the newer plugin</li>
 <li>Not available in the Flatpak, whose sandbox can't reach OpenCode's config folder</li>
 </ul>
-<h2 id="verifying-the-connection">Verifying the connection</h2>
-<p>Start an OpenCode session and ask:</p>
-<blockquote>
-<p>Call the OmniMem health tool to check the connection</p>
-</blockquote>
-<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
-<h2 id="known-quirks">Known quirks</h2>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can learn from your OpenCode sessions as well as from what the agent chooses to remember (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). It reads OpenCode's own store in <code>~/.local/share/opencode</code> (or <code>XDG_DATA_HOME</code>, or the file <code>OPENCODE_DB</code> names): the SQLite database newer versions keep, opened read-only, or the JSON files older ones did. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.</p>
+<pre class="bash"><code>omnimem logs scan --client opencode ~/.local/share/opencode   # a dry run: what the gate would take out
+omnimem logs import --client opencode        # read them</code></pre>
+<p>With <code>DAYDREAM=hooks</code> and the plugin installed, OpenCode tells OmniMem when a session goes idle and it is read then.</p>
+<p><img src="/guides/images/panel/panel-daydream-sources.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Sources tab of the Daydream page in OmniMem&#39;s settings panel, with a card for each client, where its sessions are and a Read now button" /></p>
+<p><em>The same thing without a terminal: the <strong>Sources</strong> tab of the <strong>Daydream</strong> page has a card for each client whose sessions are here, with <strong>Read now</strong> on it.</em></p>
+<p>The adapter is built from OpenCode's own source and hasn't been checked against a real install yet, so if it reads your sessions wrongly, or not at all, please open an issue.</p>
+<h2 id="coming-from-6x">Coming from 6.x</h2>
+<p>Change <code>/sse</code> to <code>/mcp</code>.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <ul>
-<li><strong>Connected but no tools</strong>: there's been a bug where OpenCode shows a green "connected" status but registers nothing. Restart OpenCode and check the terminal output.</li>
-<li><strong>OAuth auto-negotiation</strong>: OpenCode watches for 401 responses and starts OAuth. With a plain access token, keep <code>"oauth": false</code>.</li>
-<li><strong>The 5 second default timeout</strong>: the first call after OmniMem starts can take longer while the embedding model loads. <code>"timeout": 15000</code> gives it room.</li>
-<li><strong>Context cost</strong>: every tool description goes into the model's context on each request, and OmniMem has 49 tools. Set <code>"enabled": false</code> to switch OmniMem off for a session if you need the tokens back.</li>
-</ul>
-<h2 id="notes">Notes</h2>
-<ul>
-<li>If OmniMem isn't answering, <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running</li>
-<li>OAuth tokens OpenCode obtains are stored in <code>~/.local/share/opencode/mcp-auth.json</code></li>
-<li>Check the <a href="https://opencode.ai/docs/mcp-servers/">OpenCode documentation</a> for the latest MCP options</li>
+<li><strong>OmniMem isn't answering.</strong> <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running.</li>
+<li><strong>Connected but no tools.</strong> There's been a bug where OpenCode shows a green "connected" status but registers nothing. Restart OpenCode and check the terminal output.</li>
+<li><strong>OpenCode starts an OAuth sign-in you didn't want.</strong> It watches for 401 responses and starts OAuth. With a plain access token, keep <code>"oauth": false</code>.</li>
+<li><strong>The first call times out.</strong> OpenCode's default timeout is 5 seconds, and the first call after OmniMem starts can take longer while the embedding model loads. <code>"timeout": 15000</code> gives it room.</li>
+<li><strong>You're short of context.</strong> Every tool description goes into the model's context on each request, and OmniMem has 50 tools. Set <code>"enabled": false</code> to switch OmniMem off for a session if you need the tokens back.</li>
+<li><strong>An option here doesn't match your OpenCode.</strong> Check the <a href="https://opencode.ai/docs/mcp-servers/">OpenCode documentation</a> for the latest MCP options.</li>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-11">11 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/opencode.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-06">6 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/opencode.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

@@ -68,8 +68,8 @@
       "image": [
         "https://omnimem.org/omnimem-social.png"
       ],
-      "datePublished": "2026-11-06",
-      "dateModified": "2026-11-06",
+      "datePublished": "2026-11-07",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,35 +145,38 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="setting-up-omnimem-on-linux-with-a-cloudflare-tunnel">Setting Up OmniMem on Linux with a Cloudflare Tunnel</h1>
-<p>This guide puts OmniMem on a permanent address on your own domain, say <code>https://mcp.example.com</code>, through a named Cloudflare Tunnel. It isn't a quick tunnel: those hand out a new <code>trycloudflare.com</code> name every time <code>cloudflared</code> restarts, so claude.ai loses the connector and you're back to editing settings. A named tunnel keeps one DNS record pointing at it for good.</p>
-<p>Like Tailscale Funnel, it needs no open ports, no port forwarding and no certificates to renew. <code>cloudflared</code> dials out to Cloudflare, Cloudflare terminates TLS, and requests reach OmniMem over plain http on localhost. It works the same from a cloud VM, a home server behind NAT or a Raspberry Pi.</p>
+<p>At the end of this guide OmniMem has a permanent address on your own domain, say <code>https://mcp.example.com</code>, through a named Cloudflare Tunnel, with OAuth for claude.ai and an access token for everything else. It works the same from a cloud VM, a home server behind NAT or a Raspberry Pi.</p>
+<p>Like Tailscale Funnel, it needs no open ports, no port forwarding and no certificates to renew. <code>cloudflared</code> dials out to Cloudflare, Cloudflare terminates TLS, and requests reach OmniMem over plain http on localhost.</p>
+<p>This isn't a quick tunnel. Those hand out a new <code>trycloudflare.com</code> name every time <code>cloudflared</code> restarts, so claude.ai loses the connector and you're back to editing settings. A named tunnel keeps one DNS record pointing at it for good.</p>
 <p>The plan: install the OmniMem <code>.deb</code>, create a tunnel, give it a hostname, switch on OAuth.</p>
-<hr />
 <h2 id="why-a-cloudflare-tunnel">Why a Cloudflare Tunnel?</h2>
 <ul>
-<li><strong>Your own domain.</strong> Funnel only does <code>ts.net</code> names; here you choose the name.</li>
+<li><strong>Your own domain.</strong> Funnel only does <code>ts.net</code> names. Here you choose the name.</li>
 <li><strong>Mistral's Le Chat can reach it.</strong> In testing, Le Chat never got a single request through to a Funnel address, while a Cloudflare address worked first time. claude.ai is happy with either.</li>
 <li><strong>Nothing listens on the internet.</strong> OmniMem stays on <code>127.0.0.1</code>, and the only way in is the tunnel.</li>
 </ul>
 <p>The cost is that your domain has to use Cloudflare's nameservers, and Cloudflare sees the traffic in the clear, since it terminates TLS. If that second point bothers you, the <a href="/guides/linux-tailscale/">Tailscale guide</a> or Caddy on a cloud machine (<a href="/guides/aws-linux/">AWS</a>, <a href="/guides/gcp-linux/">Google Cloud</a>) keep TLS on your own box.</p>
-<hr />
-<h2 id="what-you-need">What you need</h2>
+<h2 id="before-you-start">Before you start</h2>
+<p>You need:</p>
 <ul>
 <li>A Linux machine running Debian, Ubuntu, Raspberry Pi OS (64-bit), Fedora or similar</li>
 <li>A couple of GB of RAM. OmniMem uses a few hundred MB, mostly the embedding model</li>
-<li>A Cloudflare account, the free plan is fine, with a domain added to it (its nameservers moved to Cloudflare)</li>
+<li>A Cloudflare account (the free plan is fine) with a domain added to it, its nameservers moved to Cloudflare</li>
 <li>An Anthropic API key if you want the Claude-powered extras (optional)</li>
 </ul>
 <p>Throughout, <code>mcp.example.com</code> stands for the hostname you'll use. Swap in your own.</p>
-<hr />
 <h2 id="step-1-install-omnimem">Step 1: Install OmniMem</h2>
 <p>Download the package for your machine from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a>. On Debian, Ubuntu or Raspberry Pi OS:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;version&gt;_amd64.deb     # or _arm64.deb</code></pre>
 <p>On Fedora and friends:</p>
 <pre class="bash"><code>sudo dnf install ./omnimem-&lt;version&gt;.x86_64.rpm    # or .aarch64.rpm</code></pre>
-<p>You get a systemd service (<code>omnimem.service</code>, running <code>omnimem serve</code> as the <code>omnimem</code> user), configuration in <code>/etc/omnimem/omnimem.env</code>, and data in <code>/var/lib/omnimem</code>.</p>
-<p>Don't start it yet, it needs to know its address first.</p>
-<hr />
+<p>You now have:</p>
+<ul>
+<li>a systemd service, <code>omnimem.service</code>, running <code>omnimem serve</code> as the <code>omnimem</code> system user</li>
+<li>configuration in <code>/etc/omnimem/omnimem.env</code>, which is a link to the service's own file, <code>/var/lib/omnimem/settings/omnimem.env</code></li>
+<li>the database, <code>feeds.yml</code>, backups and the model cache in <code>/var/lib/omnimem</code></li>
+</ul>
+<p>The package starts the service straight away, on localhost with nothing configured. That's harmless: you'll restart it once it knows its address.</p>
 <h2 id="step-2-install-cloudflared">Step 2: Install cloudflared</h2>
 <p>On Debian, Ubuntu and Raspberry Pi OS, from Cloudflare's own repository:</p>
 <pre class="bash"><code>sudo mkdir -p --mode=0755 /usr/share/keyrings
@@ -181,8 +184,8 @@ curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/
 echo &quot;deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main&quot; | sudo tee /etc/apt/sources.list.d/cloudflared.list
 sudo apt-get update &amp;&amp; sudo apt-get install cloudflared</code></pre>
 <p>For Fedora and others, Cloudflare's <a href="https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/">downloads page</a> has an <code>.rpm</code> and plain binaries.</p>
+<p>Check it's there:</p>
 <pre class="bash"><code>cloudflared --version</code></pre>
-<hr />
 <h2 id="step-3-create-the-tunnel">Step 3: Create the tunnel</h2>
 <p>There are two ways to manage a named tunnel: from the Cloudflare dashboard, or from a config file on the machine. Both give you a permanent hostname. I use the config file here because the whole setup then lives in two files you can read and back up. The dashboard way is at the end of this step if you'd rather click.</p>
 <h3 id="log-in">Log in</h3>
@@ -208,7 +211,8 @@ ingress:
   - hostname: mcp.example.com
     service: http://127.0.0.1:8765
   - service: http_status:404</code></pre>
-<p>The last rule is the catch-all <code>cloudflared</code> insists on: anything that isn't for your hostname gets a 404. Pass the whole path through, as here. OmniMem needs <code>/mcp</code>, <code>/healthz</code>, <code>/.well-known/...</code>, <code>/authorize</code>, <code>/token</code> and the rest to arrive, so don't add a <code>path:</code> that only matches <code>/mcp</code>.</p>
+<p>The last rule is the catch-all <code>cloudflared</code> insists on: anything that isn't for your hostname gets a 404.</p>
+<p>Pass the whole path through, as here. OmniMem needs <code>/mcp</code>, <code>/healthz</code>, <code>/.well-known/...</code>, <code>/authorize</code>, <code>/token</code> and the rest to arrive, so don't add a <code>path:</code> that only matches <code>/mcp</code>.</p>
 <p>Check the file before going further:</p>
 <pre class="bash"><code>sudo cloudflared tunnel --config /etc/cloudflared/config.yml ingress validate
 sudo cloudflared tunnel --config /etc/cloudflared/config.yml ingress rule https://mcp.example.com/mcp</code></pre>
@@ -217,51 +221,72 @@ sudo cloudflared tunnel --config /etc/cloudflared/config.yml ingress rule https:
 <pre class="bash"><code>sudo cloudflared --config /etc/cloudflared/config.yml service install
 sudo systemctl enable --now cloudflared
 systemctl status cloudflared</code></pre>
-<p>From now on the tunnel comes up at boot. You can delete <code>~/.cloudflared/cert.pem</code> once you're happy, it's only needed to create tunnels and DNS records, not to run them.</p>
+<p>From now on the tunnel comes up at boot. You can delete <code>~/.cloudflared/cert.pem</code> once you're happy. It's only needed to create tunnels and DNS records, not to run them.</p>
 <h3 id="or-from-the-dashboard">Or: from the dashboard</h3>
 <p>In the Cloudflare dashboard, go to <strong>Zero Trust → Networks → Tunnels</strong>, create a tunnel of type <strong>Cloudflared</strong>, and name it <code>omnimem</code>. It shows an install command with a token in it:</p>
 <pre class="bash"><code>sudo cloudflared service install &lt;token&gt;</code></pre>
 <p>Run that on the machine. Then, on the tunnel's <strong>Public Hostname</strong> tab, add <code>mcp.example.com</code> with the service type <strong>HTTP</strong> and URL <code>127.0.0.1:8765</code>. Cloudflare creates the DNS record for you. The token is the tunnel's credentials, so keep it out of screenshots and chat logs.</p>
-<hr />
 <h2 id="step-4-configure-omnimem">Step 4: Configure OmniMem</h2>
-<pre class="bash"><code>sudo nano /etc/omnimem/omnimem.env</code></pre>
+<p>Open the settings file:</p>
+<pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/settings/omnimem.env</code></pre>
 <h3 id="oauth-for-claudeai">OAuth, for claude.ai</h3>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://mcp.example.com
 OAUTH_ADMIN_USER=admin
 OAUTH_ADMIN_PASSWORD=pick-a-strong-password-here</code></pre>
-<p><code>https://</code>, your hostname, no trailing slash, no port. OmniMem checks every request's <code>Host</code> against it, and <code>cloudflared</code> passes the original <code>mcp.example.com</code> through, so the two match.</p>
+<p>The base URL is <code>https://</code>, your hostname, no trailing slash, no port. OmniMem checks every request's <code>Host</code> against it, and <code>cloudflared</code> passes the original <code>mcp.example.com</code> through, so the two match.</p>
 <h3 id="an-access-token-for-everything-else">An access token, for everything else</h3>
 <p>Claude Code, Cursor and the other local agents are simpler with a token:</p>
 <pre class="bash"><code>MCP_AUTH_TOKEN=paste-a-long-random-token-here</code></pre>
-<p>Generate one with <code>openssl rand -hex 32</code>. <code>/mcp</code> takes the token or an OAuth sign-in, whichever the client sends.</p>
+<p>Generate one with <code>openssl rand -hex 32</code>. <code>/mcp</code> accepts the token or an OAuth sign-in, whichever the client sends.</p>
 <h3 id="mistrals-le-chat-optional">Mistral's Le Chat (optional)</h3>
 <p>Le Chat calls <code>/mcp</code> from its own web page, so it needs its origin allowed:</p>
 <pre class="bash"><code>MCP_ALLOWED_ORIGINS=https://chat.mistral.ai</code></pre>
 <h3 id="the-rest">The rest</h3>
 <pre class="bash"><code>ANTHROPIC_API_KEY=sk-ant-your-key-here    # optional</code></pre>
-<p>Leave <code>MCP_HOST</code> at <code>127.0.0.1</code>. <code>cloudflared</code> connects over localhost, so OmniMem never needs to listen anywhere else.</p>
+<p>Leave <code>MCP_HOST</code> at its default, <code>127.0.0.1</code>. <code>cloudflared</code> connects over localhost, so OmniMem never needs to listen anywhere else.</p>
 <p>Optional OAuth tuning, with the defaults:</p>
 <pre class="bash"><code># OAUTH_REFRESH_MAX_DAYS=30          # how long before you sign in again (at most 90)
 # OAUTH_REFRESH_GRACE_SECONDS=120    # how long a replaced refresh token keeps working
 # OAUTH_LOGIN_MAX_ATTEMPTS=10        # failed logins from one address before it&#39;s refused
 # OAUTH_LOGIN_WINDOW_SECONDS=900     # for this long</code></pre>
 <p>About that login limit: through the tunnel every request reaches OmniMem from <code>127.0.0.1</code>, so the limit counts everyone together rather than per visitor. Ten wrong passwords inside 15 minutes, from anyone, shuts the login page for a while. Fine for a personal server, and it's also what stops someone guessing your password from the internet.</p>
-<hr />
 <h2 id="step-5-start-it">Step 5: Start it</h2>
-<pre class="bash"><code>sudo systemctl enable --now omnimem
+<p>The package started OmniMem when you installed it, with none of the settings above. Restart it so it reads them:</p>
+<pre class="bash"><code>sudo systemctl restart omnimem
 journalctl -u omnimem -f</code></pre>
 <p>The first start downloads the embedding model, about 90 MB. If OAuth is on but a setting is missing, OmniMem refuses to start and the log says which, which beats finding out later from a vague claude.ai error.</p>
-<hr />
-<h2 id="step-6-check-it-end-to-end">Step 6: Check it end to end</h2>
-<p>From any machine, not just the server:</p>
+<h2 id="step-6-check-it-from-outside">Step 6: Check it from outside</h2>
+<p>From any machine, not only the server:</p>
 <pre class="bash"><code>curl https://mcp.example.com/healthz
 curl https://mcp.example.com/.well-known/oauth-authorization-server
 curl -i -X POST https://mcp.example.com/mcp</code></pre>
-<p>The first should answer <code>{"status": "ok"}</code>, the second a JSON document listing the OAuth endpoints on <code>https://mcp.example.com</code>, and the third <code>401</code> with a <code>WWW-Authenticate</code> header naming your hostname. An empty <code>401</code> body is correct: it's asking for a sign-in.</p>
+<p>You should see three things:</p>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th>Request</th>
+<th>What comes back</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/healthz</code></td>
+<td><code>{"status": "ok"}</code></td>
+</tr>
+<tr>
+<td><code>/.well-known/oauth-authorization-server</code></td>
+<td>A JSON document listing the OAuth endpoints on <code>https://mcp.example.com</code></td>
+</tr>
+<tr>
+<td><code>POST /mcp</code></td>
+<td><code>401</code> with a <code>WWW-Authenticate</code> header naming your hostname. An empty <code>401</code> body is correct: it's asking for a sign-in</td>
+</tr>
+</tbody>
+</table></div>
 <p>If the first one fails, <code>cloudflared</code> can't reach OmniMem or isn't running (<code>systemctl status cloudflared</code>). A <code>502</code> from Cloudflare usually means OmniMem itself isn't up yet.</p>
-<hr />
-<h2 id="step-7-connect-claudeai">Step 7: Connect claude.ai</h2>
+<h2 id="connect-your-ai-client">Connect your AI client</h2>
+<h3 id="claudeai">claude.ai</h3>
 <ol type="1">
 <li>Go to <a href="https://claude.ai">claude.ai</a></li>
 <li>Open <strong>Settings → Connectors</strong></li>
@@ -272,14 +297,13 @@ curl -i -X POST https://mcp.example.com/mcp</code></pre>
 <li>claude.ai sends you to OmniMem's login page. Sign in with the admin username and password from step 4</li>
 <li>You land back in claude.ai with OmniMem connected</li>
 </ol>
-<p>Tokens refresh on their own, and because the address never changes, the connector keeps working across reboots and tunnel restarts. After 30 days (<code>OAUTH_REFRESH_MAX_DAYS</code>) you sign in again. More in <a href="/guides/claude-ai/">the claude.ai guide</a>.</p>
-<hr />
-<h2 id="step-8-connect-claude-code-optional">Step 8: Connect Claude Code (optional)</h2>
+<p>Tokens refresh on their own, and because the address never changes, the connector keeps working across reboots and tunnel restarts. After 30 days (<code>OAUTH_REFRESH_MAX_DAYS</code>) you sign in again. The full story is in <a href="/guides/claude-ai/">the claude.ai guide</a>.</p>
+<h3 id="claude-code-optional">Claude Code (optional)</h3>
 <p>The same address works from anywhere:</p>
 <pre class="bash"><code>claude mcp add --transport http omnimem https://mcp.example.com/mcp \
   --header &quot;Authorization: Bearer your-token-here&quot; \
   --scope user</code></pre>
-<p>and allow the tools in <code>~/.claude/settings.json</code>:</p>
+<p>So you aren't asked on every call, allow the OmniMem tools in <code>~/.claude/settings.json</code>:</p>
 <pre class="json"><code>{
   &quot;permissions&quot;: {
     &quot;allow&quot;: [
@@ -288,18 +312,18 @@ curl -i -X POST https://mcp.example.com/mcp</code></pre>
   }
 }</code></pre>
 <p>On the server itself you can skip Cloudflare and use <code>http://127.0.0.1:8765/mcp</code> with the same token.</p>
-<hr />
+<p>The <a href="/guides/">connection guides</a> cover the other agents.</p>
 <h2 id="cloudflare-settings-that-get-in-the-way">Cloudflare settings that get in the way</h2>
-<p>Most of Cloudflare's defaults are fine. A few of its security features aren't, because they answer some requests with a challenge page, and an MCP client or OAuth server can't solve a challenge. It just sees HTML where it expected JSON and gives up.</p>
+<p>Most of Cloudflare's defaults are fine. A few of its security features aren't, because they answer some requests with a challenge page, and an MCP client or OAuth server can't solve a challenge. It sees HTML where it expected JSON and gives up.</p>
 <ul>
 <li><strong>Bot Fight Mode</strong> and <strong>Block AI bots</strong> (under <strong>Security → Bots</strong>) can catch claude.ai's servers, which is exactly who needs to reach <code>/mcp</code> and <code>/token</code>. If claude.ai connects and then fails, try with these off for the zone, or add a WAF custom rule that skips them for <code>mcp.example.com</code>.</li>
 <li><strong>Managed challenges and "I'm Under Attack" mode</strong> do the same. Keep them off this hostname.</li>
 <li><strong>Cloudflare Access</strong> in front of the hostname will stop claude.ai cold: it can't sign in to Access. It's the same reason basic auth at a proxy doesn't work. OmniMem's own OAuth is the gate here.</li>
 <li><strong>Caching</strong>: leave it alone. Cloudflare doesn't cache JSON by default. OmniMem's OAuth metadata says it can be cached for an hour, varying by <code>Host</code>, which is harmless. Don't add a "cache everything" rule for this hostname.</li>
 </ul>
-<p>Cloudflare doesn't need any special setting for MCP's streamed responses; <code>cloudflared</code> passes them through as they arrive.</p>
-<hr />
+<p>Cloudflare doesn't need any special setting for MCP's streamed responses. <code>cloudflared</code> passes them through as they arrive.</p>
 <h2 id="rss-feeds-optional">RSS feeds (optional)</h2>
+<p>OmniMem can read feeds into its knowledge. List them in <code>feeds.yml</code>:</p>
 <pre class="bash"><code>sudo -u omnimem nano /var/lib/omnimem/feeds.yml</code></pre>
 <pre class="yaml"><code>feeds:
   - name: &quot;Rust Blog&quot;
@@ -308,18 +332,18 @@ curl -i -X POST https://mcp.example.com/mcp</code></pre>
   - name: &quot;The Cloudflare Blog&quot;
     url: &quot;https://blog.cloudflare.com/rss/&quot;
     topics: [&quot;networking&quot;, &quot;cloudflare&quot;]</code></pre>
-<p>OmniMem notices the change. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/rss-knowledge.md">RSS and knowledge</a>.</p>
-<hr />
-<h2 id="backups-and-updates">Backups and updates</h2>
+<p>OmniMem picks up the change on its own. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/rss-knowledge.md">RSS and knowledge</a> for the rest of the format.</p>
+<h2 id="backing-up">Backing up</h2>
 <p>Back up nightly with the CLI:</p>
 <pre class="bash"><code>sudo crontab -u omnimem -e</code></pre>
 <pre><code>0 2 * * * /usr/bin/omnimem --db /var/lib/omnimem/omnimem.db export /var/lib/omnimem/backups/omnimem-$(date +\%Y\%m\%d).json</code></pre>
-<p>Copy them somewhere off the machine, and keep a copy of <code>/etc/cloudflared</code> too: with the credentials file you can bring the same tunnel and hostname up on a new machine without touching DNS.</p>
-<p>To update OmniMem, install the new package over the old one and restart; the database migrates itself:</p>
+<p>Copy them somewhere off the machine, and keep a copy of <code>/etc/cloudflared</code> too. With the credentials file you can bring the same tunnel and hostname up on a new machine without touching DNS.</p>
+<h2 id="upgrading">Upgrading</h2>
+<p>Download the new package and install it over the old one:</p>
 <pre class="bash"><code>sudo apt install ./omnimem_&lt;new-version&gt;_amd64.deb
 sudo systemctl restart omnimem</code></pre>
+<p>The database migrates itself on start. Take a backup first anyway.</p>
 <p><code>cloudflared</code> updates through apt with everything else.</p>
-<hr />
 <h2 id="running-it-in-docker-instead">Running it in Docker instead</h2>
 <p>The same idea works with the <a href="/guides/docker/">Docker image</a> and Cloudflare's <code>cloudflared</code> image side by side. This uses a tunnel made in the dashboard (step 3's second way), with its public hostname pointing at <code>http://omnimem:8765</code>:</p>
 <pre class="yaml"><code>services:
@@ -346,20 +370,21 @@ sudo systemctl restart omnimem</code></pre>
 volumes:
   omnimem-data:</code></pre>
 <p>Put <code>OAUTH_ADMIN_PASSWORD</code>, <code>MCP_AUTH_TOKEN</code> and <code>TUNNEL_TOKEN</code> in a <code>.env</code> file beside it. There's no <code>ports:</code> on either service: nothing is published on the host, and the tunnel is the only way in. <code>MCP_HOST: 0.0.0.0</code> is needed so the <code>cloudflared</code> container can reach OmniMem across the Compose network, and OAuth is what allows it to start that way.</p>
-<hr />
-<h2 id="troubleshooting">Troubleshooting</h2>
-<p><strong><code>https://mcp.example.com</code> says the host can't be found</strong>: the DNS record isn't there. <code>cloudflared tunnel route dns omnimem mcp.example.com</code> again, or check <strong>DNS → Records</strong> for a proxied CNAME to <code>&lt;UUID&gt;.cfargotunnel.com</code>. If <code>tunnel login</code> picked a different domain, the record went into that zone.</p>
-<p><strong>Cloudflare error 1033</strong>: Cloudflare has the hostname but no <code>cloudflared</code> connected for that tunnel. <code>systemctl status cloudflared</code> and <code>journalctl -u cloudflared -e</code>.</p>
-<p><strong>Cloudflare 502 Bad Gateway</strong>: the tunnel is up but OmniMem isn't answering on <code>127.0.0.1:8765</code>. <code>systemctl status omnimem</code>, and check the <code>service:</code> line in <code>config.yml</code>.</p>
-<p><strong>OmniMem won't start after switching on OAuth</strong>: <code>journalctl -u omnimem -e</code>. A missing <code>OAUTH_BASE_URL</code>, username or password is named in the log, as is a base URL that isn't https.</p>
-<p><strong>421 Misdirected Request</strong>: OmniMem doesn't recognise the host it was reached on. <code>OAUTH_BASE_URL</code> must be exactly <code>https://mcp.example.com</code>, no trailing slash, no port. If you set <code>httpHostHeader</code> in the ingress rule, remove it: OmniMem needs the real hostname.</p>
-<p><strong>403 Forbidden Origin</strong>: a browser-based client is calling from an origin OmniMem doesn't know. Add it to <code>MCP_ALLOWED_ORIGINS</code>, as for Le Chat in step 4.</p>
-<p><strong>claude.ai fails after you sign in, or never shows the login page</strong>: first check the end-to-end tests in step 6 from outside. If they pass, look for blocked requests under <strong>Security → Events</strong> in the Cloudflare dashboard; a bot or WAF rule challenging claude.ai's servers shows up there. See "Cloudflare settings that get in the way" above.</p>
-<p><strong>Signed out after a month</strong>: that's <code>OAUTH_REFRESH_MAX_DAYS</code> doing its job. Raise it, up to 90, if you'd rather sign in less often.</p>
-<p><strong>Moving from a quick tunnel</strong>: if you had <code>MCP_ALLOWED_HOSTS=*.trycloudflare.com</code> and <code>OAUTH_BASE_URL=...,*</code> for a <code>trycloudflare.com</code> address, drop them. With a fixed hostname, <code>OAUTH_BASE_URL=https://mcp.example.com</code> is all OmniMem needs, and remove and re-add the claude.ai connector on the new address.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong><code>https://mcp.example.com</code> says the host can't be found.</strong> The DNS record isn't there. Run <code>cloudflared tunnel route dns omnimem mcp.example.com</code> again, or check <strong>DNS → Records</strong> for a proxied CNAME to <code>&lt;UUID&gt;.cfargotunnel.com</code>. If <code>tunnel login</code> picked a different domain, the record went into that zone.</li>
+<li><strong>Cloudflare error 1033.</strong> Cloudflare has the hostname but no <code>cloudflared</code> connected for that tunnel. Look at <code>systemctl status cloudflared</code> and <code>journalctl -u cloudflared -e</code>.</li>
+<li><strong>Cloudflare 502 Bad Gateway.</strong> The tunnel is up but OmniMem isn't answering on <code>127.0.0.1:8765</code>. Look at <code>systemctl status omnimem</code>, and check the <code>service:</code> line in <code>config.yml</code>.</li>
+<li><strong>OmniMem won't start after switching on OAuth.</strong> Run <code>journalctl -u omnimem -e</code>. A missing <code>OAUTH_BASE_URL</code>, username or password is named in the log, as is a base URL that isn't https.</li>
+<li><strong>421 Misdirected Request.</strong> OmniMem doesn't recognise the host it was reached on. <code>OAUTH_BASE_URL</code> must be exactly <code>https://mcp.example.com</code>, no trailing slash, no port. If you set <code>httpHostHeader</code> in the ingress rule, remove it: OmniMem needs the real hostname.</li>
+<li><strong>403 Forbidden Origin.</strong> A browser-based client is calling from an origin OmniMem doesn't know. Add it to <code>MCP_ALLOWED_ORIGINS</code>, as for Le Chat in step 4.</li>
+<li><strong>claude.ai fails after you sign in, or never shows the login page.</strong> First run the checks in step 6 from outside. If they pass, look for blocked requests under <strong>Security → Events</strong> in the Cloudflare dashboard. A bot or WAF rule challenging claude.ai's servers shows up there. See <a href="#cloudflare-settings-that-get-in-the-way">Cloudflare settings that get in the way</a>.</li>
+<li><strong>Signed out after a month.</strong> That's <code>OAUTH_REFRESH_MAX_DAYS</code> doing its job. Raise it, up to 90, if you'd rather sign in less often.</li>
+<li><strong>Moving from a quick tunnel.</strong> If you had <code>MCP_ALLOWED_HOSTS=*.trycloudflare.com</code> and <code>OAUTH_BASE_URL=...,*</code> for a <code>trycloudflare.com</code> address, drop them. With a fixed hostname, <code>OAUTH_BASE_URL=https://mcp.example.com</code> is all OmniMem needs. Then remove and re-add the claude.ai connector on the new address.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-06">6 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-linux-cloudflare.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/omnimem-setup-linux-cloudflare.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

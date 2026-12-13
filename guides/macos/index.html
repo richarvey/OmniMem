@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-07-17",
-      "dateModified": "2026-12-01",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,56 +145,93 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="setting-up-omnimem-on-macos">Setting Up OmniMem on macOS</h1>
-<p>On a Mac, OmniMem is a menu bar app. You drag it into Applications, open it, and it sits up there next to the clock running your memory server. No Docker Desktop, no terminal, no <code>.env</code> file to get wrong.</p>
-<p>The DMG is for Apple silicon Macs. There's no Intel build: the ONNX Runtime library OmniMem's embeddings run on has no prebuilt Intel macOS version, so an Intel Mac would need it compiled from source.</p>
-<hr />
-<h2 id="what-you-need">What you need</h2>
+<p>On a Mac, OmniMem is a menu bar app. At the end of this page it will be sitting next to the clock running your memory server, with Claude Code connected to it. No Docker Desktop, and no <code>.env</code> file to get wrong.</p>
+<p>With <a href="https://brew.sh">Homebrew</a> it's one line, then open OmniMem from Applications:</p>
+<pre class="bash"><code>brew install --cask richarvey/tap/omnimem</code></pre>
+<p>The rest of this page says what you'll see and what your choices are.</p>
+<h2 id="before-you-start">Before you start</h2>
 <ul>
-<li><strong>An Apple silicon Mac on macOS 13.4 (Ventura) or later</strong></li>
+<li><strong>An Apple silicon Mac on macOS 13.4 (Ventura) or later.</strong> There's no Intel build: the ONNX Runtime library OmniMem's embeddings run on has no prebuilt Intel macOS version, so an Intel Mac would need it compiled from source</li>
 <li>Somewhere around a few hundred MB of free RAM for the embedding model. Any Mac from the last several years is fine</li>
 <li>An Anthropic API key if you want the Claude-powered extras (optional)</li>
 </ul>
-<hr />
 <h2 id="step-1-install-the-app">Step 1: Install the app</h2>
-<p>The quick way is <a href="https://brew.sh">Homebrew</a>:</p>
+<p>The quick way is Homebrew:</p>
 <pre class="bash"><code>brew install --cask richarvey/tap/omnimem</code></pre>
-<p>That puts <strong>OmniMem</strong> in Applications and the <code>omnimem</code> command on your PATH, and <code>brew upgrade --cask omnimem</code> fetches a newer release when there is one. Then open OmniMem from Applications.</p>
+<p>That puts <strong>OmniMem</strong> in Applications and the <code>omnimem</code> command on your PATH. <code>brew upgrade --cask omnimem</code> fetches a newer release when there is one.</p>
 <p>Or by hand:</p>
 <ol type="1">
-<li>Download <code>OmniMem-&lt;version&gt;-arm64.dmg</code> from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a></li>
+<li>Download <code>OmniMem-&lt;version&gt;-arm64.dmg</code> from the <a href="https://github.com/richarvey/OmniMem/releases">releases page</a>. The DMG is for Apple silicon Macs</li>
 <li>Open it and drag <strong>OmniMem</strong> into <strong>Applications</strong></li>
-<li>Open OmniMem from Applications</li>
 </ol>
-<p>Either way the app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.</p>
-<p>There's no Dock icon. OmniMem lives in the menu bar as <code>&lt;o&gt;</code>, green brackets around a ring with a green dot in it, and that's deliberate: it's a background service you glance at, not a window you manage.</p>
-<hr />
+<p>Either way, open OmniMem from Applications. The app is signed and notarised, so macOS opens it without the "unidentified developer" nonsense.</p>
+<p>There's no Dock icon. OmniMem lives in the menu bar as <code>&lt;o&gt;</code>, green brackets around a ring with a green dot in it. That's deliberate: it's a background service you glance at, not a window you manage.</p>
 <h2 id="step-2-first-start">Step 2: First start</h2>
 <p>The first time it runs, OmniMem downloads the embedding model (all-MiniLM-L6-v2) and loads it. The menu bar menu says it's starting while that happens. After that it reads the model from the cache and starts in a second or so.</p>
 <p>Click the menu bar icon and you'll see:</p>
-<ul>
-<li><strong>A status line</strong>: whether it's running and how many memories it holds. <strong>Copy MCP URL</strong> puts the address on the clipboard</li>
-<li><strong>Settings…</strong>: opens the settings panel</li>
-<li><strong>Copy MCP URL</strong>: puts <code>http://127.0.0.1:8765/mcp</code> on your clipboard for your client config</li>
-<li><strong>Add to Claude Desktop</strong> and <strong>Add to Claude Code</strong>: does the setup for you. Each one checks the client's settings first, so OmniMem is never added twice: once it's there the item reads <strong>✓ In Claude Desktop</strong> until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an <code>omnimem</code> server pointing somewhere else (your old 6.x server, say) it offers <strong>Switch Claude Desktop here</strong> instead, naming where it points now. Restart the client afterwards so it connects</li>
-<li><strong>Start at login</strong>: tick it and OmniMem comes up whenever you log in</li>
-<li><strong>Quit OmniMem</strong></li>
-</ul>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th>Menu item</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A status line</td>
+<td>Says whether OmniMem is running and how many memories it holds</td>
+</tr>
+<tr>
+<td><strong>Settings…</strong></td>
+<td>Opens the settings panel</td>
+</tr>
+<tr>
+<td><strong>Copy MCP URL</strong></td>
+<td>Puts <code>http://127.0.0.1:8765/mcp</code> on your clipboard for your client config</td>
+</tr>
+<tr>
+<td><strong>Add to …</strong></td>
+<td>One for each client found on this machine that doesn't have OmniMem yet: Claude Desktop, Claude Code, OpenCode, Mistral Vibe, Codex and Kiro. Does the setup for you (see below)</td>
+</tr>
+<tr>
+<td><strong>Add hooks to …</strong></td>
+<td>For OpenCode, Mistral Vibe, Codex and Kiro: adds OmniMem's dead-end guard and session briefing to that client</td>
+</tr>
+<tr>
+<td><strong>Session logs</strong> (from 7.2)</td>
+<td><strong>Daydream now</strong>, and a submenu for each AI client whose sessions are on this machine, to read them now or as each one ends. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a></td>
+</tr>
+<tr>
+<td><strong>Start at login</strong></td>
+<td>Tick it and OmniMem comes up whenever you log in</td>
+</tr>
+<tr>
+<td><strong>Quit OmniMem</strong></td>
+<td>Stops it</td>
+</tr>
+</tbody>
+</table></div>
 <p>Tick <strong>Start at login</strong>. You want your memory there before you start work, not after you've remembered to open it.</p>
-<p>Only one copy runs at a time. Open OmniMem again while it's running and it just brings the settings panel forward.</p>
-<hr />
+<p>Each <strong>Add to</strong> item checks the client's settings first, so OmniMem is never added twice. Once it's there the item reads <strong>✓ In Claude Desktop</strong> until you restart the client, and after that it drops out of the menu, since there's nothing left to do. If the client already has an <code>omnimem</code> server pointing somewhere else (your old 6.x server, say) it offers <strong>Switch Claude Desktop here (now old-server.example)</strong> instead, naming where it points now. If you've changed OmniMem's access token since a client was set up, the item reads <strong>Update the token in Claude Desktop</strong>. Restart the client afterwards so it connects. The hooks items behave the same way, ending at <strong>✓ Hooks in Codex</strong> and the like; each client's own guide says what its hooks do.</p>
+<p>Only one copy runs at a time. Open OmniMem again while it's running and it opens the settings panel in your browser instead of starting a second server.</p>
 <h2 id="step-3-settings">Step 3: Settings</h2>
-<p><strong>Settings…</strong> opens a window with everything the old 6.x web dashboard had: memories, projects, experience and the graveyard, skills, feeds, telemetry and backups. It isn't a website though. The pages come from the app itself, so there's no port to expose, no login page and nothing else on your network can reach them. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/settings-panel.md">the settings panel</a>.</p>
+<p><strong>Settings…</strong> opens the settings panel in your browser, already signed in, with everything the old 6.x web dashboard had: memories, projects, experience and the graveyard, skills, feeds, telemetry and backups. The panel is a set of pages at <code>/admin</code> on the same address as the MCP server, so on your own machine that's <code>http://127.0.0.1:8765/admin</code>, which nothing else on your network can reach. The menu item signs you in with a link that works once, so there's no password to set up. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/settings-panel.md">the settings panel</a>.</p>
 <p>The <strong>Configuration</strong> page is where the settings live. The ones you'll most likely touch:</p>
 <ul>
-<li><strong>Anthropic API key</strong>: switches on fact extraction, query expansion, contradiction checks and RSS summaries. Without it OmniMem still works, it just summarises RSS by truncation and skips the Claude extras</li>
+<li><strong>Anthropic API key</strong>: switches on fact extraction, query expansion, contradiction checks and RSS summaries. Without it OmniMem still works: it summarises RSS by truncation and skips the Claude extras</li>
 <li><strong>Access token</strong>: only needed if something other than this Mac will connect</li>
 <li><strong>Port</strong>: 8765 unless something else wants it</li>
 </ul>
+<p><img src="/guides/images/panel/panel-configuration.webp" width="1600" height="744" loading="lazy" decoding="async" alt="The Configuration page&#39;s MCP server card, with the listen address, port, access token and public URL" /></p>
+<p><em>The <strong>MCP server</strong> card on the Configuration page: the port and the access token are here.</em></p>
 <p>Secrets (the API key, the access token, the OAuth password) go into your macOS Keychain and aren't shown again once saved. Everything else is written to <code>omnimem.env</code> in the data folder. Changes apply when you restart OmniMem, and the page tells you so.</p>
 <p>Your data lives in <code>~/Library/Application Support/com.squarecows.OmniMem</code>: the database, <code>feeds.yml</code> and the <code>backups</code> folder.</p>
-<hr />
-<h2 id="step-4-connect-claude-code">Step 4: Connect Claude Code</h2>
-<p>Pick <strong>Add to Claude Code</strong> from the menu bar menu and you're done. Or by hand, with <strong>Copy MCP URL</strong>:</p>
+<h2 id="step-4-check-its-running">Step 4: Check it's running</h2>
+<p>The status line at the top of the menu bar menu tells you, with the memory count. From a terminal:</p>
+<pre class="bash"><code>curl http://127.0.0.1:8765/healthz</code></pre>
+<p>That should answer <code>{"status": "ok"}</code>.</p>
+<h2 id="connect-your-ai-client">Connect your AI client</h2>
+<p>For Claude Code, pick <strong>Add to Claude Code</strong> from the menu bar menu and you're done. Or by hand, with the address from <strong>Copy MCP URL</strong>:</p>
 <pre class="bash"><code>claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp --scope user</code></pre>
 <p>Allow the OmniMem tools without a prompt each time, in <code>~/.claude/settings.json</code>:</p>
 <pre class="json"><code>{
@@ -205,14 +242,19 @@
   }
 }</code></pre>
 <p>The <a href="/guides/">connection guides</a> cover Claude Desktop, Cursor, Copilot and the rest.</p>
-<hr />
-<h2 id="step-5-rss-feeds-optional">Step 5: RSS feeds (optional)</h2>
+<p>The <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/claude-code-hook.md">Claude Code hooks</a> brief every session and stop known dead ends. With Homebrew, <code>omnimem</code> is on your PATH:</p>
+<pre class="bash"><code>omnimem install-hooks</code></pre>
+<p>From the DMG it isn't, so run it from inside the app:</p>
+<pre class="bash"><code>/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks</code></pre>
+<h2 id="rss-feeds-optional">RSS feeds (optional)</h2>
 <p>Open <strong>Settings…</strong> and go to <strong>RSS feeds</strong>. Add a feed with its URL, name, topics and licence class, and OmniMem picks it up straight away. It also checks every six hours by default (<strong>Check feeds every (hours)</strong> on the Configuration page).</p>
 <p>Prefer a file? The reading list is <code>feeds.yml</code> in the data folder, and the feeds page can upload and download it.</p>
-<hr />
 <h2 id="backups">Backups</h2>
-<p><strong>Settings… → Backups</strong> creates a backup, restores one (re-embedding everything as it goes), and downloads it into your Downloads folder. Your agent can do the same with the <code>dump_to_file</code> tool. Backups are JSON files in the <code>backups</code> folder beside the database.</p>
-<hr />
+<p><strong>Settings… → Backups</strong> creates a backup, restores one (re-embedding everything as it goes), and downloads one through your browser, so it lands wherever your browser saves files. Your agent can do the same with the <code>dump_to_file</code> tool. Backups are JSON files in the <code>backups</code> folder beside the database.</p>
+<h2 id="updating">Updating</h2>
+<p>With Homebrew:</p>
+<pre class="bash"><code>brew upgrade --cask omnimem</code></pre>
+<p>From the DMG: quit OmniMem from the menu bar, download the newer <code>.dmg</code>, and drag <strong>OmniMem</strong> to Applications again, replacing the old one. Then open it. Either way your memories are left alone, and the database migrates itself on start.</p>
 <h2 id="using-the-mac-from-other-machines">Using the Mac from other machines</h2>
 <p>If a laptop or another computer should use the OmniMem on this Mac, it has to listen beyond localhost. On the Configuration page:</p>
 <ol type="1">
@@ -222,26 +264,25 @@
 </ol>
 <p>OmniMem refuses to listen beyond localhost without a token or OAuth, so step 2 isn't optional. Then find the Mac's address:</p>
 <pre class="bash"><code>ipconfig getifaddr en0</code></pre>
-<p>and point the other machine's client at <code>http://&lt;mac-ip&gt;:8765/mcp</code> with the token as a bearer header. For anything outside your own network, put it behind HTTPS: see <a href="https://github.com/richarvey/OmniMem/blob/main/docs/remote-access.md">remote access</a>, or the <a href="/guides/linux-tailscale/">Tailscale Funnel guide</a> for the idea.</p>
-<hr />
+<p>Point the other machine's client at <code>http://&lt;mac-ip&gt;:8765/mcp</code> with the token as a bearer header. For anything outside your own network, put it behind HTTPS: see <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/remote-access.md">remote access</a>, or the <a href="/guides/linux-tailscale/">Tailscale Funnel guide</a> for the idea.</p>
 <h2 id="a-mac-mini-as-a-headless-server">A Mac mini as a headless server</h2>
 <p>If the Mac is a server in a cupboard and nobody's logged in, the menu bar app is the wrong shape, because it runs in your login session. Run the Docker image instead: see <a href="/guides/docker/">Running OmniMem in Docker</a>. The headless <code>.deb</code>, <code>.rpm</code> and tarball are Linux only.</p>
-<hr />
 <h2 id="coming-from-6x">Coming from 6.x</h2>
 <ol type="1">
 <li>On 6.x, call <code>dump_to_file</code> (or use the old web UI's Backups page)</li>
 <li>In the new app, open <strong>Settings… → Backups</strong>, upload the file and restore it</li>
 </ol>
-<p>Backups don't carry vectors, so every memory gets re-embedded, at roughly 8 ms each. Then change your client configs from <code>/sse</code> to <code>/mcp</code>, and you can retire Docker Desktop if OmniMem was the only thing using it.</p>
-<hr />
-<h2 id="troubleshooting">Troubleshooting</h2>
-<p><strong>No menu bar icon</strong>: on a Mac with a crowded menu bar, macOS hides icons that don't fit, and a notch doesn't help. Quit a few other menu bar apps, or open OmniMem again from Applications to bring up the settings panel.</p>
-<p><strong>The status line says OmniMem failed</strong>: it gives the reason. The usual suspects are the port being in use (change <strong>Port</strong>) or a non-local <strong>Listen address</strong> with no access token.</p>
-<p><strong>Port 8765 is taken</strong>: change <strong>Port</strong> on the Configuration page, restart, then use <strong>Copy MCP URL</strong> again so your clients get the new address.</p>
-<p><strong>The first start sits at "starting"</strong>: it's downloading the embedding model. Give it a minute on a slow connection.</p>
+<p>Backups don't carry vectors, so every memory gets re-embedded, at roughly 8 ms each. Then change your client configs from <code>/sse</code> to <code>/mcp</code>. You can retire Docker Desktop if OmniMem was the only thing using it.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>No menu bar icon.</strong> On a Mac with a crowded menu bar, macOS hides icons that don't fit, and a notch doesn't help. Quit a few other menu bar apps, or open OmniMem again from Applications to bring up the settings panel.</li>
+<li><strong>The status line says OmniMem failed.</strong> It gives the reason. The usual suspects are the port being in use (change <strong>Port</strong>) or a non-local <strong>Listen address</strong> with no access token.</li>
+<li><strong>Port 8765 is taken.</strong> Change <strong>Port</strong> on the Configuration page, restart, then use <strong>Copy MCP URL</strong> again so your clients get the new address.</li>
+<li><strong>The first start sits at "starting".</strong> It's downloading the embedding model. Give it a minute on a slow connection.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>Then connect your agent:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Or run it somewhere else:</p><ul><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-01">1 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/omnimem-setup-macos.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/omnimem-setup-macos.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

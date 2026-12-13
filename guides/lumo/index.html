@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-11-18",
-      "dateModified": "2026-11-18",
+      "dateModified": "2026-12-06",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -146,13 +146,22 @@
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="connecting-omnimem-to-lumo">Connecting OmniMem to Lumo</h1>
 <p>Lumo is Proton's privacy-first AI assistant, and its desktop app can use remote MCP servers. That makes it a good match for OmniMem: a private assistant with a memory that lives on your own hardware, the same store your other agents use.</p>
-<p>I've connected it over HTTPS with OAuth 2.1, so that's what this guide covers. There's one catch, and it's an easy one to miss: the server URL needs a trailing slash, <code>/mcp/</code> rather than <code>/mcp</code>.</p>
-<h2 id="prerequisites">Prerequisites</h2>
+<p>I've connected it over HTTPS with OAuth 2.1, so that's what this guide covers. There's one catch, and it's one you could miss: the server URL needs a trailing slash, <code>/mcp/</code> rather than <code>/mcp</code>.</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>With OmniMem already on an HTTPS address:</p>
+<ol type="1">
+<li>Switch on OmniMem's OAuth (<code>OAUTH_ENABLED</code>, <code>OAUTH_BASE_URL</code>, <code>OAUTH_ADMIN_USER</code>, <code>OAUTH_ADMIN_PASSWORD</code>) and restart it</li>
+<li>In the Lumo desktop app's settings, add an MCP server with the URL <code>https://mcp.example.com/mcp/</code>, trailing slash included</li>
+<li>Sign in on OmniMem's login page when Lumo opens it</li>
+</ol>
+<p>The rest of this page takes those one at a time.</p>
+<h2 id="before-you-start">Before you start</h2>
 <ul>
 <li><strong>The Lumo desktop app.</strong> The MCP settings are in the desktop app</li>
 <li><strong>OmniMem on an HTTPS address</strong>, with OAuth switched on. If it's on a server at home, <a href="/guides/linux-tailscale/">Tailscale Funnel</a> or a <a href="/guides/linux-cloudflare/">Cloudflare Tunnel</a> gets you one without opening ports. On AWS or Google Cloud, the setup guides add HTTPS with Caddy</li>
 </ul>
-<h2 id="step-1-configure-omnimem">Step 1: Configure OmniMem</h2>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-switch-on-oauth-in-omnimem">1. Switch on OAuth in OmniMem</h3>
 <p>On a server, in <code>/etc/omnimem/omnimem.env</code> (or as environment variables for the Docker image):</p>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://mcp.example.com
@@ -183,11 +192,12 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 </table></div>
 <p>Restart OmniMem to pick it up:</p>
 <pre class="bash"><code>sudo systemctl restart omnimem</code></pre>
-<p>Then check it from another machine:</p>
+<h3 id="2-check-it-from-outside">2. Check it from outside</h3>
+<p>From another machine:</p>
 <pre class="bash"><code>curl https://mcp.example.com/.well-known/oauth-authorization-server
 curl -i -X POST https://mcp.example.com/mcp/</code></pre>
 <p>The first should give JSON naming <code>authorization_endpoint</code>, <code>token_endpoint</code> and <code>registration_endpoint</code> on your address. The second should be a <code>401</code> with a <code>WWW-Authenticate</code> header, which is OmniMem asking for a sign-in.</p>
-<h2 id="step-2-add-omnimem-to-lumo">Step 2: Add OmniMem to Lumo</h2>
+<h3 id="3-add-omnimem-to-lumo">3. Add OmniMem to Lumo</h3>
 <ol type="1">
 <li><p>Open the Lumo desktop app and go to its settings, where MCP servers are added</p></li>
 <li><p>Add a new server and give it a name, such as <code>omnimem</code></p></li>
@@ -196,56 +206,45 @@ curl -i -X POST https://mcp.example.com/mcp/</code></pre>
 <li><p>Save it, and Lumo goes off to sign in</p></li>
 </ol>
 <p>Lumo works out from the server that it uses OAuth 2.1 with dynamic client registration, so there's no client ID or secret to copy anywhere. It registers itself and opens OmniMem's login page.</p>
-<h2 id="step-3-sign-in">Step 3: Sign in</h2>
+<h3 id="4-sign-in">4. Sign in</h3>
 <ol type="1">
 <li>Enter the username and password from step 1</li>
 <li>Click <strong>Sign in</strong></li>
 <li>You're sent back to Lumo with OmniMem connected</li>
 </ol>
-<h2 id="step-4-use-it">Step 4: Use it</h2>
-<p>Ask Lumo something that needs your memory, "what do you remember about this project?" say, and it'll call <code>recall</code> or <code>briefing</code>. Claude Code is set up to call <code>briefing</code> at the start of every session; Lumo won't unless you ask, so a line like "check OmniMem first" helps.</p>
-<p>If Lumo asks before it calls a tool, the read-only ones are safe to allow: <code>recall</code>, <code>recall_index</code>, <code>recall_detail</code>, <code>briefing</code>, <code>get_project_context</code>, <code>list_projects</code>, <code>warn_if_abandoned</code>, <code>find_skills</code>, <code>get_skill</code>, <code>explain_memory</code>, <code>health</code> and <code>version</code>. Keep anything that writes or deletes, such as <code>remember</code>, <code>forget</code>, <code>archive</code> and <code>delete_project</code>, on approval.</p>
 <p>Access tokens last an hour and Lumo refreshes them itself. After 30 days (<code>OAUTH_REFRESH_MAX_DAYS</code>, at most 90) you sign in again.</p>
-<h2 id="troubleshooting">Troubleshooting</h2>
+<h3 id="5-check-it-works">5. Check it works</h3>
+<p>Ask Lumo something that needs your memory:</p>
+<blockquote>
+<p>What do you remember about this project?</p>
+</blockquote>
+<p>It'll call <code>recall</code> or <code>briefing</code>.</p>
+<h2 id="using-it-day-to-day">Using it day to day</h2>
+<p>Claude Code is set up to call <code>briefing</code> at the start of every session. Lumo won't unless you ask, so a line like "check OmniMem first" helps.</p>
+<p>If Lumo asks before it calls a tool, the read-only ones are safe to allow: <code>recall</code>, <code>recall_index</code>, <code>recall_detail</code>, <code>briefing</code>, <code>get_project_context</code>, <code>list_projects</code>, <code>warn_if_abandoned</code>, <code>find_skills</code>, <code>get_skill</code>, <code>explain_memory</code>, <code>health</code> and <code>version</code>. Keep anything that writes or deletes, such as <code>remember</code>, <code>forget</code>, <code>archive</code> and <code>delete_project</code>, on approval.</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). Lumo's conversations are encrypted on Proton's servers and there is no export, which is the point of Lumo. Sending a session this way keeps to that: only what the agent chooses to send ever leaves, and it goes to your own OmniMem. So the agent sends the session itself, with the <code>submit_session_log</code> tool. Add this to your Lumo personalisation instructions:</p>
+<pre><code>At the end of a session, or when I ask, call OmniMem&#39;s submit_session_log with
+client &quot;lumo&quot; and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.</code></pre>
+<p><img src="/guides/images/panel/panel-daydream-sources.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Sources tab of the Daydream page in OmniMem&#39;s settings panel, where clients with no files to read each open to the lines to give their agent" /></p>
+<p><em>On the <strong>Daydream</strong> page's <strong>Sources</strong> tab, a client with no files to read opens to the lines to give its agent, under <strong>What to tell the agent</strong>.</em></p>
+<p>OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while <code>DAYDREAM=off</code>.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <p>Watch OmniMem's log while you add the server. It logs every OAuth request, so you can see how far Lumo got:</p>
 <pre class="bash"><code>journalctl -u omnimem -f</code></pre>
-<div class="omm-table"><table>
-<thead>
-<tr>
-<th>Problem</th>
-<th>Fix</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Lumo won't connect, though the URL looks right</td>
-<td>Check it ends in <code>/mcp/</code>, with the trailing slash. Without it Lumo doesn't connect</td>
-</tr>
-<tr>
-<td>No requests reach OmniMem at all</td>
-<td>Lumo can't reach the address: check the tunnel or proxy, and the <code>curl</code> from step 1</td>
-</tr>
-<tr>
-<td>The sign-in fails, or Lumo is sent to an address that doesn't exist</td>
-<td><code>OAUTH_BASE_URL</code> doesn't match the address you gave Lumo. It's the same host, without <code>/mcp/</code></td>
-</tr>
-<tr>
-<td><code>403 Forbidden Origin</code> in the log</td>
-<td>Add the origin the log line names to <code>MCP_ALLOWED_ORIGINS</code> and restart</td>
-</tr>
-<tr>
-<td>"Invalid or expired session" on the login page</td>
-<td>The sign-in took longer than five minutes. Add the server again</td>
-</tr>
-<tr>
-<td>"Too many failed attempts" on the login page</td>
-<td>The rate limit tripped. Wait out the window (15 minutes by default)</td>
-</tr>
-</tbody>
-</table></div>
+<ul>
+<li><strong>Lumo won't connect, though the URL looks right.</strong> Check it ends in <code>/mcp/</code>, with the trailing slash. Without it Lumo doesn't connect.</li>
+<li><strong>No requests reach OmniMem at all.</strong> Lumo can't reach the address: check the tunnel or proxy, and the <code>curl</code> from step 2.</li>
+<li><strong>The sign-in fails, or Lumo is sent to an address that doesn't exist.</strong> <code>OAUTH_BASE_URL</code> doesn't match the address you gave Lumo. It's the same host, without <code>/mcp/</code>.</li>
+<li><strong><code>403 Forbidden Origin</code> in the log.</strong> Add the origin the log line names to <code>MCP_ALLOWED_ORIGINS</code> and restart.</li>
+<li><strong>"Invalid or expired session" on the login page.</strong> The sign-in took longer than five minutes. Add the server again.</li>
+<li><strong>"Too many failed attempts" on the login page.</strong> The rate limit tripped. Wait out the window (15 minutes by default).</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-18">18 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/lumo.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-06">6 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/lumo.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

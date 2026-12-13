@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-09-15",
+      "dateModified": "2026-12-04",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,17 +145,9 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="connecting-omnimem-to-gitlab-duo">Connecting OmniMem to GitLab Duo</h1>
-<p>GitLab Duo has supported MCP servers since GitLab 18.1 (as an experiment) and generally since 18.8. It works in VS Code and JetBrains IDEs through the GitLab Workflow extension.</p>
-<h2 id="requirements">Requirements</h2>
-<ul>
-<li><strong>GitLab 18.8 or later</strong> for the generally available version</li>
-<li><strong>Premium or Ultimate</strong> with the Duo Core add-on</li>
-<li><strong>GitLab Workflow VS Code extension v6.28.2+</strong> (v6.35.6+ for workspace-scoped config)</li>
-<li><strong>"Allow external MCP tools"</strong> switched on in your GitLab Duo admin settings at <code>/settings/gitlab_duo/configuration</code></li>
-<li>It does <strong>not</strong> work with GitLab Duo self-hosted models</li>
-</ul>
-<h2 id="quick-setup">Quick setup</h2>
-<p>Create or edit <code>~/.gitlab/duo/mcp.json</code> for global access:</p>
+<p>GitLab Duo has supported MCP servers since GitLab 18.1 (as an experiment) and generally since 18.8. It works in VS Code and JetBrains IDEs through the GitLab Workflow extension, and once OmniMem is in its config, Duo's agentic chat has your memory.</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>Create or edit <code>~/.gitlab/duo/mcp.json</code>:</p>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -165,11 +157,44 @@
     }
   }
 }</code></pre>
-<p>The desktop app's <strong>Copy MCP URL</strong> menu item gives you that address.</p>
-<p><code>"approvedTools": true</code> pre-approves every OmniMem tool so you aren't asked each session. It's your own server, so trusting it is reasonable. If you'd rather be choosy:</p>
+<p>Then ask Duo's chat to call the OmniMem health tool. That is for an OmniMem on this machine with no access token. Duo's config has nowhere to put a token, so for anything else see <a href="#the-authentication-catch">the authentication catch</a>.</p>
+<h2 id="before-you-start">Before you start</h2>
+<ul>
+<li><strong>GitLab 18.8 or later</strong> for the generally available version</li>
+<li><strong>Premium or Ultimate</strong> with the Duo Core add-on</li>
+<li><strong>GitLab Workflow VS Code extension v6.28.2+</strong> (v6.35.6+ for workspace-scoped config)</li>
+<li><strong>"Allow external MCP tools"</strong> switched on in your GitLab Duo admin settings at <code>/settings/gitlab_duo/configuration</code></li>
+<li>It does <strong>not</strong> work with GitLab Duo self-hosted models</li>
+</ul>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-add-omnimem-to-mcpjson">1. Add OmniMem to <code>mcp.json</code></h3>
+<p>Put the entry above in <code>~/.gitlab/duo/mcp.json</code>, which covers every project. The desktop app's <strong>Copy MCP URL</strong> menu item gives you the address.</p>
+<h3 id="2-decide-which-tools-to-approve">2. Decide which tools to approve</h3>
+<p><code>"approvedTools": true</code> pre-approves every OmniMem tool so you aren't asked each session, and it survives restarts. It's your own server, so trusting it is reasonable. If you'd rather be choosy:</p>
 <pre class="json"><code>&quot;approvedTools&quot;: [&quot;briefing&quot;, &quot;recall&quot;, &quot;remember&quot;, &quot;health&quot;]</code></pre>
-<p>Coming from 6.x, change <code>"type": "sse"</code> to <code>"type": "http"</code> and <code>/sse</code> to <code>/mcp</code>.</p>
-<h2 id="global-vs-workspace-config">Global vs workspace config</h2>
+<p>Without <code>approvedTools</code> you're asked once per session, not once per call.</p>
+<h3 id="3-check-it-works">3. Check it works</h3>
+<p>In the GitLab Duo chat panel, ask:</p>
+<blockquote>
+<p>Can you call the OmniMem health tool?</p>
+</blockquote>
+<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
+<p>From there, the tools are available in Duo's agentic chat:</p>
+<ul>
+<li>"Call the OmniMem briefing tool for this project"</li>
+<li>"Remember this architectural decision in OmniMem"</li>
+<li>"Check whether we've tried this approach before"</li>
+</ul>
+<h2 id="the-authentication-catch">The authentication catch</h2>
+<p>GitLab Duo's <code>mcp.json</code> doesn't support a <code>headers</code> field for HTTP servers, so there's nowhere to put <code>Authorization: Bearer</code>. Your options:</p>
+<ol type="1">
+<li><strong>Run without a token on localhost.</strong> OmniMem listens on <code>127.0.0.1</code> by default and happily runs without auth there. Anything listening beyond localhost refuses to start without a token or OAuth, so you can't accidentally leave it open.</li>
+<li><strong>Put a local reverse proxy in front</strong> that adds the header for you. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/reverse-proxy.md">the reverse proxy docs</a>.</li>
+<li><strong>Use an SSH tunnel</strong> to a remote OmniMem, so it looks local to Duo.</li>
+</ol>
+<p><img src="/guides/images/panel/panel-configuration.webp" width="1600" height="744" loading="lazy" decoding="async" alt="The MCP server card on the Configuration page of OmniMem&#39;s settings panel, with the listen address, port, access token and public URL" /></p>
+<p><em>OmniMem's Configuration page, set up for option 1: the listen address is <code>127.0.0.1</code> and no access token is set.</em></p>
+<h2 id="global-or-workspace-config">Global or workspace config</h2>
 <div class="omm-table"><table>
 <thead>
 <tr>
@@ -195,42 +220,30 @@
 </tbody>
 </table></div>
 <p>Workspace config wins over user config.</p>
-<h2 id="the-authentication-catch">The authentication catch</h2>
-<p>GitLab Duo's <code>mcp.json</code> doesn't support a <code>headers</code> field for HTTP servers, so there's nowhere to put <code>Authorization: Bearer</code>. Your options:</p>
-<ol type="1">
-<li><strong>Run without a token on localhost.</strong> OmniMem listens on <code>127.0.0.1</code> by default and happily runs without auth there. Anything listening beyond localhost refuses to start without a token or OAuth, so you can't accidentally leave it open.</li>
-<li><strong>Put a local reverse proxy in front</strong> that adds the header for you. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/reverse-proxy.md">the reverse proxy docs</a>.</li>
-<li><strong>Use an SSH tunnel</strong> to a remote OmniMem, so it looks local to Duo.</li>
-</ol>
-<h2 id="using-omnimem-with-gitlab-duo">Using OmniMem with GitLab Duo</h2>
-<p>Once it's configured, the tools are available in Duo's agentic chat:</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). GitLab Duo's conversations live on GitLab's servers, expire after 30 days of inactivity, and can't be exported. So the agent sends the session itself, with the <code>submit_session_log</code> tool. Add this to your Duo custom rules (<code>.gitlab/duo/chat-rules.md</code>, or your user-level rules):</p>
+<pre><code>At the end of a session, or when I ask, call OmniMem&#39;s submit_session_log with
+client &quot;gitlab-duo&quot; and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.</code></pre>
+<p>OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while <code>DAYDREAM=off</code>.</p>
+<h2 id="coming-from-6x">Coming from 6.x</h2>
+<p>Change <code>"type": "sse"</code> to <code>"type": "http"</code> and <code>/sse</code> to <code>/mcp</code>.</p>
+<h2 id="quirks-worth-knowing">Quirks worth knowing</h2>
 <ul>
-<li>"Call the OmniMem briefing tool for this project"</li>
-<li>"Remember this architectural decision in OmniMem"</li>
-<li>"Check whether we've tried this approach before"</li>
-</ul>
-<h2 id="verifying-the-connection">Verifying the connection</h2>
-<p>In the GitLab Duo chat panel, ask:</p>
-<blockquote>
-<p>Can you call the OmniMem health tool?</p>
-</blockquote>
-<p>You should get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
-<h2 id="known-quirks">Known quirks</h2>
-<ul>
-<li><strong>No custom headers</strong>: as above, bearer tokens can't go in the config file.</li>
 <li><strong>VS Code and JetBrains only</strong>: the GitLab Web IDE doesn't support MCP servers.</li>
-<li><strong>Tool approval sticks</strong>: <code>approvedTools: true</code> survives restarts. Without it you're asked once per session, not once per call.</li>
 <li><strong>AI Catalog MCP servers</strong> (18.10+, experimental) are a separate, admin-managed feature.</li>
+<li>Check the <a href="https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_clients/">GitLab MCP clients documentation</a> for the latest options.</li>
 </ul>
-<h2 id="notes">Notes</h2>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <ul>
-<li>If OmniMem isn't answering, <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running</li>
-<li>Stale auth state can pile up in <code>~/.mcp-auth/</code>; delete <code>~/.mcp-auth/mcp-remote*</code> to reset it</li>
-<li>Check the <a href="https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_clients/">GitLab MCP clients documentation</a> for the latest options</li>
+<li><strong>OmniMem isn't answering.</strong> <code>curl http://127.0.0.1:8765/healthz</code> should return <code>{"status": "ok"}</code>, and the desktop app's tray status line says whether it's running.</li>
+<li><strong>OmniMem has an access token and Duo can't connect.</strong> Bearer tokens can't go in Duo's config file. Use one of the three options in <a href="#the-authentication-catch">the authentication catch</a>.</li>
+<li><strong>Stale sign-in state from a bridge.</strong> This only applies if you tried the <code>mcp-remote</code> bridge on the way here, as GitLab's own troubleshooting pages do. It keeps its state in <code>~/.mcp-auth/</code>, and deleting <code>~/.mcp-auth/mcp-remote*</code> resets it. The direct connection in this guide keeps nothing there.</li>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-09-15">15 September 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/gitlab-duo.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-04">4 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/gitlab-duo.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

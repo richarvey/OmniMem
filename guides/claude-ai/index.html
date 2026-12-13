@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-04-05",
-      "dateModified": "2026-11-06",
+      "dateModified": "2026-12-06",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -147,14 +147,27 @@
 <h1 id="connecting-omnimem-to-claudeai">Connecting OmniMem to claude.ai</h1>
 <p>claude.ai is Anthropic's web chat. It can use remote MCP servers that sign in with OAuth 2.1, which means your self-hosted memory can follow you into the browser. Same memories, same graveyard, no copying things between tools.</p>
 <p>The catch is that claude.ai connects from Anthropic's servers, not your laptop. So OmniMem needs a public HTTPS address and OAuth switched on.</p>
-<h2 id="prerequisites">Prerequisites</h2>
+<h2 id="the-quick-way">The quick way</h2>
+<p>With OmniMem 7 already answering on a public HTTPS address:</p>
+<ol type="1">
+<li><p>Set four things in <code>/etc/omnimem/omnimem.env</code> and restart OmniMem:</p>
+<pre class="bash"><code>OAUTH_ENABLED=true
+OAUTH_BASE_URL=https://mcp.yourdomain.com
+OAUTH_ADMIN_USER=admin
+OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre></li>
+<li><p>In claude.ai, open <strong>Settings</strong>, find <strong>Connectors</strong>, add a custom connector with <code>https://mcp.yourdomain.com/mcp</code> and click <strong>Connect</strong>.</p></li>
+<li><p>Sign in on the OmniMem login page that opens.</p></li>
+</ol>
+<p>The rest of this page takes those one at a time, and covers what to do when one of them doesn't go to plan.</p>
+<h2 id="before-you-start">Before you start</h2>
 <ul>
 <li><strong>OmniMem 7 running</strong> somewhere reachable from the internet over HTTPS, through a reverse proxy or a tunnel such as Tailscale Funnel</li>
-<li><strong>OAuth switched on</strong> (below)</li>
+<li><strong>OAuth switched on</strong> (step 1 below)</li>
 <li>A <strong>claude.ai</strong> plan that supports custom connectors</li>
 </ul>
 <p>If you haven't got a public address yet, the <a href="/guides/linux-tailscale/">Tailscale Funnel guide</a> is the easiest way I know to get one.</p>
-<h2 id="step-1-switch-on-oauth">Step 1: Switch on OAuth</h2>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-switch-on-oauth">1. Switch on OAuth</h3>
 <p>On a headless install, put this in <code>/etc/omnimem/omnimem.env</code> (or pass it as environment variables to the Docker image):</p>
 <pre class="bash"><code>OAUTH_ENABLED=true
 OAUTH_BASE_URL=https://mcp.yourdomain.com
@@ -193,13 +206,13 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 <p>Check the discovery document answers:</p>
 <pre class="bash"><code>curl https://mcp.yourdomain.com/.well-known/oauth-authorization-server</code></pre>
 <p>You should get JSON with <code>authorization_endpoint</code>, <code>token_endpoint</code> and <code>registration_endpoint</code> in it.</p>
-<h2 id="step-2-put-it-behind-https">Step 2: Put it behind HTTPS</h2>
+<h3 id="2-put-it-behind-https">2. Put it behind HTTPS</h3>
 <p>claude.ai needs TLS. With Caddy it's about as short as config gets:</p>
 <pre><code>mcp.yourdomain.com {
     reverse_proxy localhost:8765
 }</code></pre>
-<p>Everything OmniMem serves over HTTP is on that one port: <code>/mcp</code>, the OAuth routes and <code>/healthz</code>. There's no separate web UI to hide any more. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/reverse-proxy.md">the reverse proxy docs</a> for Traefik, nginx and friends.</p>
-<h2 id="step-3-add-omnimem-in-claudeai">Step 3: Add OmniMem in claude.ai</h2>
+<p>Everything OmniMem serves over HTTP is on that one port: <code>/mcp</code>, the OAuth routes and <code>/healthz</code>. There's no separate web UI to hide any more. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/reverse-proxy.md">the reverse proxy docs</a> for Traefik, nginx and friends.</p>
+<h3 id="3-add-omnimem-in-claudeai">3. Add OmniMem in claude.ai</h3>
 <ol type="1">
 <li>Open <a href="https://claude.ai">claude.ai</a> and go to <strong>Settings</strong></li>
 <li>Find <strong>Connectors</strong> (the label has moved around over time)</li>
@@ -208,14 +221,29 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 <li>Click <strong>Connect</strong></li>
 </ol>
 <p>claude.ai then does the OAuth dance on its own: it discovers the endpoints, registers itself as a client, and opens the OmniMem login page.</p>
-<h2 id="step-4-sign-in">Step 4: Sign in</h2>
+<h3 id="4-sign-in">4. Sign in</h3>
 <ol type="1">
 <li>Enter your admin username and password</li>
 <li>Click <strong>Sign in</strong></li>
 <li>You're sent back to claude.ai with the connector live</li>
 </ol>
 <p>That's it. OmniMem's tools are now available in your conversations.</p>
-<h2 id="how-it-works">How it works</h2>
+<h2 id="oauth-and-access-tokens-together">OAuth and access tokens together</h2>
+<p>Switching on OAuth doesn't break your local setup. If <code>MCP_AUTH_TOKEN</code> is set too, <code>/mcp</code> accepts either:</p>
+<ul>
+<li><strong>claude.ai</strong> signs in with OAuth</li>
+<li><strong>Claude Code</strong> and other local clients keep sending the access token as a bearer header</li>
+</ul>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can also learn from what actually happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). claude.ai keeps its conversations on Anthropic's servers, where OmniMem can't read them. So the agent sends the session itself, with the <code>submit_session_log</code> tool. Add this to your claude.ai profile preferences, or a project's instructions:</p>
+<pre><code>At the end of a session, or when I ask, call OmniMem&#39;s submit_session_log with
+client &quot;claude-ai&quot; and the turns of this session in order: what I asked, what
+you did, each tool you used with its input and whether it worked. Keep
+remembering decisions with remember() as you go; this is as well, not instead.</code></pre>
+<p>OmniMem takes the secrets out of what arrives before anything is stored, keeps an index of the session and not the conversation, and treats it as the agent's own account, which counts for half of what a log read from disk does. Nothing comes of it unless the same thing turns up in more than one session, and then only as a suggestion for you to accept. It does nothing while <code>DAYDREAM=off</code>.</p>
+<p><img src="/guides/images/panel/panel-daydream-sources.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Sources tab of the Daydream page in OmniMem&#39;s settings panel, with the clients that have no files to read listed under the ones that do" /></p>
+<p><em>The <strong>Daydream</strong> page's <strong>Sources</strong> tab. claude.ai is under <strong>Clients with no files to read</strong>: its sessions come from the agent.</em></p>
+<h2 id="how-the-sign-in-works">How the sign-in works</h2>
 <p>It's the standard OAuth 2.1 authorisation code flow with PKCE:</p>
 <pre><code>claude.ai                    OmniMem
    |                            |
@@ -254,15 +282,9 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
    |  &lt;tool results&gt;            |
    |&lt;---------------------------|</code></pre>
 <p>Access tokens last an hour and claude.ai refreshes them itself. A refresh chain lasts 30 days by default (<code>OAUTH_REFRESH_MAX_DAYS</code>, at most 90), then you sign in again.</p>
-<p>Refresh tokens rotate every time they're used, but the old one doesn't die the instant it rotates. For a short grace window (<code>OAUTH_REFRESH_GRACE_SECONDS</code>, 120 seconds by default) it keeps working and hands back the same new pair. claude.ai holds several connections open and can refresh the same token from more than one at once; without the grace window all but one of those would fail and you'd be signing in every hour or two.</p>
+<p>Refresh tokens rotate every time they're used, but the old one doesn't die the instant it rotates. For a short grace window (<code>OAUTH_REFRESH_GRACE_SECONDS</code>, 120 seconds by default) it keeps working and hands back the same new pair. claude.ai holds several connections open and can refresh the same token from more than one at once. Without the grace window all but one of those would fail and you'd be signing in every hour or two.</p>
 <p>Clients, codes and tokens are kept in OmniMem's database, so restarting OmniMem doesn't sign claude.ai out. Codes and tokens are stored only as SHA-256 hashes, so a copy of the database has nothing in it a client could use.</p>
-<h2 id="oauth-and-access-tokens-together">OAuth and access tokens together</h2>
-<p>Switching on OAuth doesn't break your local setup. If <code>MCP_AUTH_TOKEN</code> is set too, <code>/mcp</code> accepts either:</p>
-<ul>
-<li><strong>claude.ai</strong> signs in with OAuth</li>
-<li><strong>Claude Code</strong> and other local clients keep sending the access token as a bearer header</li>
-</ul>
-<h2 id="security-notes">Security notes</h2>
+<h2 id="keeping-it-safe">Keeping it safe</h2>
 <ul>
 <li><strong>Use a strong admin password.</strong> It's the only account, and it opens everything</li>
 <li><strong>HTTPS isn't optional.</strong> OAuth tokens must never travel over plain HTTP. OmniMem refuses an <code>OAUTH_BASE_URL</code> that isn't https, except for localhost</li>
@@ -270,48 +292,19 @@ OAUTH_ADMIN_PASSWORD=a-strong-password-here</code></pre>
 <li><strong>Keep the grace window short.</strong> A leaked old refresh token is only usable for that long. <code>0</code> gives you strict single-use rotation, at the cost of claude.ai signing you out now and then</li>
 <li><strong><code>OAUTH_BASE_URL</code> has to match</strong> the address clients actually use, or the redirects go somewhere odd</li>
 </ul>
-<h2 id="troubleshooting">Troubleshooting</h2>
-<div class="omm-table"><table>
-<thead>
-<tr>
-<th>Problem</th>
-<th>Fix</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>"Invalid or expired session" on the login page</td>
-<td>The sign-in took longer than five minutes. Go back to claude.ai and connect again</td>
-</tr>
-<tr>
-<td>Discovery returns 404</td>
-<td>OAuth isn't on. Check <code>OAUTH_ENABLED=true</code> and restart OmniMem</td>
-</tr>
-<tr>
-<td>OmniMem won't start and says OAuth is misconfigured</td>
-<td>Set the missing <code>OAUTH_BASE_URL</code>, <code>OAUTH_ADMIN_USER</code> or <code>OAUTH_ADMIN_PASSWORD</code>. The message names it</td>
-</tr>
-<tr>
-<td>Every request gets <code>421 Misdirected Request</code></td>
-<td>The Host header isn't one OmniMem trusts. Check <code>OAUTH_BASE_URL</code> matches your public hostname, or add extra names to <code>MCP_ALLOWED_HOSTS</code></td>
-</tr>
-<tr>
-<td>The login form gets <code>403 Forbidden Origin</code></td>
-<td>The browser's origin isn't trusted. OmniMem accepts its own host whatever the scheme, so this usually means you're serving under a second hostname: add it to <code>MCP_ALLOWED_ORIGINS</code></td>
-</tr>
-<tr>
-<td>"Connection refused" from claude.ai</td>
-<td>Your server isn't reachable from the internet. Check the proxy or tunnel and the firewall</td>
-</tr>
-<tr>
-<td>"Too many failed attempts" on the login page</td>
-<td>The rate limit tripped. Wait out the window, or raise <code>OAUTH_LOGIN_MAX_ATTEMPTS</code></td>
-</tr>
-</tbody>
-</table></div>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
+<ul>
+<li><strong>"Invalid or expired session" on the login page.</strong> The sign-in took longer than five minutes. Go back to claude.ai and connect again.</li>
+<li><strong>Discovery returns 404.</strong> OAuth isn't on. Check <code>OAUTH_ENABLED=true</code> and restart OmniMem.</li>
+<li><strong>OmniMem won't start and says OAuth is misconfigured.</strong> Set the missing <code>OAUTH_BASE_URL</code>, <code>OAUTH_ADMIN_USER</code> or <code>OAUTH_ADMIN_PASSWORD</code>. The message names it.</li>
+<li><strong>Every request gets <code>421 Misdirected Request</code>.</strong> The Host header isn't one OmniMem trusts. Check <code>OAUTH_BASE_URL</code> matches your public hostname, or add extra names to <code>MCP_ALLOWED_HOSTS</code>.</li>
+<li><strong>The login form gets <code>403 Forbidden Origin</code>.</strong> The browser's origin isn't trusted. OmniMem accepts its own host whatever the scheme, so this usually means you're serving under a second hostname: add it to <code>MCP_ALLOWED_ORIGINS</code>.</li>
+<li><strong>"Connection refused" from claude.ai.</strong> Your server isn't reachable from the internet. Check the proxy or tunnel and the firewall.</li>
+<li><strong>"Too many failed attempts" on the login page.</strong> The rate limit tripped. Wait out the window, or raise <code>OAUTH_LOGIN_MAX_ATTEMPTS</code>.</li>
+</ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>This needs OmniMem on a public HTTPS address. <a href="/guides/linux-tailscale/">Tailscale Funnel</a> is the easiest route, or a <a href="/guides/linux-cloudflare/">Cloudflare Tunnel</a> on your own domain.</p><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-06">6 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/claude-ai.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-06">6 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/claude-ai.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

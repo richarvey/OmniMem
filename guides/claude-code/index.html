@@ -69,7 +69,7 @@
         "https://omnimem.org/omnimem-social.png"
       ],
       "datePublished": "2026-03-24",
-      "dateModified": "2026-11-09",
+      "dateModified": "2026-12-06",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -145,13 +145,55 @@
 <article class="omm-prose">
 <span class="omm-eyebrow">Setup guide</span>
 <h1 id="connecting-omnimem-to-claude-code">Connecting OmniMem to Claude Code</h1>
-<p>Claude Code is Anthropic's terminal coding agent, and it's the tool I built OmniMem for in the first place. It speaks Streamable HTTP natively, so there's no bridge and no faff: point it at the URL and you're done.</p>
-<p>OmniMem 7 serves MCP at <code>/mcp</code> over Streamable HTTP. The old SSE endpoint (<code>/sse</code>) has gone, so if you're carrying a 6.x config across, change the URL and the transport.</p>
-<h2 id="quick-setup">Quick setup</h2>
-<p>The quickest route is the CLI:</p>
+<p>Claude Code is Anthropic's terminal coding agent, and it's the tool I built OmniMem for in the first place. It speaks Streamable HTTP natively, so there's no bridge and no faff: point it at OmniMem's URL and the agent has your memory in every project.</p>
+<h2 id="the-quick-way">The quick way</h2>
+<p>Running the desktop app? Click the OmniMem icon in your tray or menu bar and pick <strong>Add to Claude Code</strong>. Otherwise, one command:</p>
 <pre class="bash"><code>claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp --scope user</code></pre>
-<p>Running the desktop app? Click the OmniMem icon in your tray or menu bar and pick <strong>Add to Claude Code</strong>, which runs that command for you. It reads your settings first, so it never adds OmniMem twice, and if you already have an <code>omnimem</code> server pointing somewhere else (a 6.x install) it offers to switch it here instead. <strong>Copy MCP URL</strong> gives you the address if you'd rather type the command yourself. Either way, restart any running Claude Code session to pick it up.</p>
-<p>If you'd rather edit the JSON yourself, add OmniMem to <code>~/.claude.json</code>:</p>
+<p>Either way, restart any running Claude Code session to pick it up. Then add the hooks, which are what make the memory get used:</p>
+<pre class="bash"><code>omnimem install-hooks</code></pre>
+<p>That's the lot. The rest of this page says what each step does and what your choices are.</p>
+<h2 id="what-you-get">What you get</h2>
+<div class="omm-table"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it does</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Memory</td>
+<td>All 50 of OmniMem's tools (<code>remember</code>, <code>recall</code>, <code>briefing</code> and the rest), and the guide to using them</td>
+<td>The MCP connection</td>
+</tr>
+<tr>
+<td>Briefing</td>
+<td>Injects the project's briefing at session start</td>
+<td>A SessionStart hook</td>
+</tr>
+<tr>
+<td>Dead-end guard</td>
+<td>Denies a tool call that repeats an approach the project already abandoned</td>
+<td>A PreToolUse hook</td>
+</tr>
+<tr>
+<td>Session record</td>
+<td>Writes a record when the session ends</td>
+<td>A SessionEnd hook</td>
+</tr>
+<tr>
+<td>Daydream</td>
+<td>Learns from the transcripts Claude Code keeps, and suggests what it found for you to accept</td>
+<td><code>omnimem logs</code>, or the SessionEnd hook with <code>DAYDREAM=hooks</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="step-by-step">Step by step</h2>
+<h3 id="1-add-omnimem">1. Add OmniMem</h3>
+<p>The tray's <strong>Add to Claude Code</strong> runs the command above for you. It reads your settings first, so it never adds OmniMem twice, and if you already have an <code>omnimem</code> server pointing somewhere else (a 6.x install) it offers to switch it here instead. <strong>Copy MCP URL</strong> gives you the address if you'd rather type the command yourself:</p>
+<pre class="bash"><code>claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp --scope user</code></pre>
+<p>If you'd rather edit the JSON, add OmniMem to <code>~/.claude.json</code>:</p>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -160,7 +202,34 @@
     }
   }
 }</code></pre>
-<h3 id="with-an-access-token">With an access token</h3>
+<p>Restart any running Claude Code session afterwards.</p>
+<h3 id="2-stop-it-asking-every-time">2. Stop it asking every time</h3>
+<p>By default Claude Code asks before every OmniMem tool call, which gets old fast. Allow them all in <code>~/.claude/settings.json</code>:</p>
+<pre class="json"><code>{
+  &quot;permissions&quot;: {
+    &quot;allow&quot;: [
+      &quot;mcp__omnimem__*&quot;
+    ]
+  }
+}</code></pre>
+<p>That covers all 50 tools.</p>
+<h3 id="3-add-the-hooks">3. Add the hooks</h3>
+<pre class="bash"><code>omnimem install-hooks</code></pre>
+<p>It adds three hooks to <code>~/.claude/settings.json</code>, leaves everything else in the file as it was and keeps a copy of the old one beside it. Running it again changes nothing. Add <code>--dry-run</code> to see what it would change first:</p>
+<pre><code>$ omnimem install-hooks --dry-run
+/home/alex/.claude/settings.json
+  would add SessionStart  omnimem hook session-start
+  would add PreToolUse    omnimem hook
+  would add SessionEnd    omnimem hook session-end
+Nothing written (--dry-run).</code></pre>
+<p>With the Mac app, the <code>omnimem</code> binary lives inside the app bundle and not on your PATH, so run it from there:</p>
+<pre class="bash"><code>/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks</code></pre>
+<p><a href="#hooks-memory-that-does-not-wait-to-be-asked">Hooks</a> below has why they matter and the other options.</p>
+<h3 id="4-check-it-works">4. Check it works</h3>
+<p>Start Claude Code and run:</p>
+<pre><code>/mcp</code></pre>
+<p>You should see <code>omnimem</code> listed as connected. Ask Claude to call the <code>health</code> tool and you'll get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
+<h2 id="an-access-token">An access token</h2>
 <p>If OmniMem has an access token set (<code>MCP_AUTH_TOKEN</code>, or <strong>Access token</strong> on the desktop app's Configuration page), send it as a header:</p>
 <pre class="bash"><code>claude mcp add --transport http omnimem http://127.0.0.1:8765/mcp \
   --header &quot;Authorization: Bearer your-token-here&quot; \
@@ -177,7 +246,21 @@
     }
   }
 }</code></pre>
-<h2 id="global-vs-project-config">Global vs project config</h2>
+<h2 id="omnimem-on-another-machine">OmniMem on another machine</h2>
+<p>Point the URL at it and send the token:</p>
+<pre class="json"><code>{
+  &quot;mcpServers&quot;: {
+    &quot;omnimem&quot;: {
+      &quot;type&quot;: &quot;http&quot;,
+      &quot;url&quot;: &quot;https://omnimem.yourdomain.com/mcp&quot;,
+      &quot;headers&quot;: {
+        &quot;Authorization&quot;: &quot;Bearer your-token-here&quot;
+      }
+    }
+  }
+}</code></pre>
+<p>A server listening beyond localhost won't start without an access token or OAuth, so you can't forget. See <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/remote-access.md">remote access</a> for reverse proxies, tunnels and OAuth.</p>
+<h2 id="global-or-project-config">Global or project config</h2>
 <div class="omm-table"><table>
 <thead>
 <tr>
@@ -208,58 +291,50 @@
 </tr>
 </tbody>
 </table></div>
-<p>Precedence when the same server name exists at more than one level: local, then project, then user.</p>
+<p>When the same server name exists at more than one level, the precedence is local, then project, then user.</p>
 <p>Go global. The whole point of OmniMem is that what you learn in one project turns up in the next.</p>
-<h2 id="auto-allow-omnimem-tools">Auto-allow OmniMem tools</h2>
-<p>By default Claude Code asks before every OmniMem tool call, which gets old fast. Allow them all in <code>~/.claude/settings.json</code>:</p>
-<pre class="json"><code>{
-  &quot;permissions&quot;: {
-    &quot;allow&quot;: [
-      &quot;mcp__omnimem__*&quot;
-    ]
-  }
-}</code></pre>
-<p>That covers all 49 tools (<code>remember</code>, <code>recall</code>, <code>briefing</code> and the rest).</p>
-<h2 id="auto-loaded-instructions">Auto-loaded instructions</h2>
+<h2 id="instructions-the-agent-gets-on-its-own">Instructions the agent gets on its own</h2>
 <p>OmniMem sends its usage guide in the MCP <code>instructions</code> field when Claude Code connects, so the agent already knows the session workflow, the tagging vocabulary and how to record experience. You don't have to set anything up.</p>
 <p>If you want to tweak how Claude uses OmniMem, copy <code>claude_config/CLAUDE.md</code> from the repo into your project (or into <code>~/.claude/CLAUDE.md</code> for every project) and edit away.</p>
 <h2 id="hooks-memory-that-does-not-wait-to-be-asked">Hooks: memory that does not wait to be asked</h2>
 <p>Instructions are advice, and measurement says advice does not bind: across twenty benchmark runs with the server connected and the answer sitting in the store, the agent made zero memory calls. <code>omnimem hook</code> puts memory where it cannot be skipped instead, as Claude Code hooks: the project's briefing injected at session start, a tool call denied when it repeats an approach the project already abandoned, and a record written when the session ends.</p>
-<p>One command sets them up for every project:</p>
-<pre class="bash"><code>omnimem install-hooks</code></pre>
-<p>It adds the three hooks to <code>~/.claude/settings.json</code>, leaves everything else in the file as it was and keeps a copy of the old one beside it. Add <code>--project</code> to set them up for the current project only (in <code>./.claude/settings.json</code>), or <code>--dry-run</code> to see what it would change. Running it again changes nothing.</p>
-<p>With the Mac app, the <code>omnimem</code> binary lives inside the app bundle rather than on your PATH, so run it from there:</p>
-<pre class="bash"><code>/Applications/OmniMem.app/Contents/MacOS/omnimem install-hooks</code></pre>
-<p>The Flatpak can't reach Claude Code's settings from its sandbox, so add the hooks by hand there. The settings entry, and what each event will and will not do, are in <a href="https://github.com/richarvey/OmniMem/blob/main/docs/claude-code-hook.md">the hooks guide</a>.</p>
+<p>This is what the session-start hook hands the agent for a project called <code>signal-box</code>:</p>
+<pre><code>Project memory for `signal-box` (OmniMem)
+
+Where this project is:
+A small service that rate limits requests to the booking API, one limiter per shard.
+
+Already tried on this project and abandoned. Do not spend turns rediscovering these:
+- kestrel-rs: One global governor serialises every shard behind a single lock, so a busy shard starves the quiet ones (abandoned after significant effort)
+
+What worked, the hard way:
+- Start the bucket at its steady level, not full.
+…</code></pre>
+<p><img src="/guides/images/panel/panel-graveyard.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Graveyard page of OmniMem&#39;s settings panel, listing one abandoned approach, kestrel-rs, with its reason" /></p>
+<p><em>The Graveyard in the settings panel, with the same abandoned approach the briefing warns about.</em></p>
+<p><code>omnimem install-hooks</code> sets the hooks up for every project. Add <code>--project</code> to set them up for the current project only (in <code>./.claude/settings.json</code>).</p>
+<p>The Flatpak can't reach Claude Code's settings from its sandbox, so add the hooks by hand there. The settings entry, and what each event will and will not do, are in <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/claude-code-hook.md">the hooks guide</a>.</p>
 <h2 id="accepting-a-skill">Accepting a skill</h2>
-<p>When Claude proposes a skill and then asks to write it, Claude Code shows you a dialog in the terminal with the diff and Accept and Decline. Claude can't answer it for you. If you'd rather not be asked at all, or you run Claude Code non-interactively, see <a href="https://github.com/richarvey/OmniMem/blob/main/docs/skill-compiler.md#who-accepts">who accepts</a>: a write that nobody can be asked about waits under Pending proposals on the Skills page of OmniMem's settings panel.</p>
-<h2 id="verifying-the-connection">Verifying the connection</h2>
-<p>Start Claude Code and run:</p>
-<pre><code>/mcp</code></pre>
-<p>You should see <code>omnimem</code> listed as connected. Ask Claude to call the <code>health</code> tool and you'll get back the record and vector counts per namespace, whether the embedding model is loaded, and the uptime.</p>
-<h2 id="remote-access">Remote access</h2>
-<p>If OmniMem runs on another machine, point the URL at it and send the token:</p>
-<pre class="json"><code>{
-  &quot;mcpServers&quot;: {
-    &quot;omnimem&quot;: {
-      &quot;type&quot;: &quot;http&quot;,
-      &quot;url&quot;: &quot;https://omnimem.yourdomain.com/mcp&quot;,
-      &quot;headers&quot;: {
-        &quot;Authorization&quot;: &quot;Bearer your-token-here&quot;
-      }
-    }
-  }
-}</code></pre>
-<p>A server listening beyond localhost won't start without an access token or OAuth, so you can't forget. See <a href="https://github.com/richarvey/OmniMem/blob/main/docs/remote-access.md">remote access</a> for reverse proxies, tunnels and OAuth.</p>
-<h2 id="tips">Tips</h2>
+<p>When Claude proposes a skill and then asks to write it, Claude Code shows you a dialog in the terminal with the diff and Accept and Decline. Claude can't answer it for you. If you'd rather not be asked at all, or you run Claude Code non-interactively, see <a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/skill-compiler.md#who-accepts">who accepts</a>: a write that nobody can be asked about waits under Pending proposals on the Skills page of OmniMem's settings panel.</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can learn from your Claude Code sessions as well as from what the agent chooses to remember (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). It reads the transcripts Claude Code keeps in <code>~/.claude/projects</code> (or <code>CLAUDE_CONFIG_DIR</code>), subagents' included. Every log goes through the scrub gate before anything is stored, OmniMem keeps an index and not the conversation, and what it finds is only a suggestion until you accept it.</p>
+<pre class="bash"><code>omnimem logs scan --client claude-code ~/.claude/projects   # a dry run: what the gate would take out
+omnimem logs import --client claude-code        # read them</code></pre>
+<p>With <code>DAYDREAM=hooks</code>, the SessionEnd hook hands each finished session over as it ends.</p>
+<p>Claude Code deletes transcripts older than <code>cleanupPeriodDays</code> (30 by default) when it starts, so read them before then, or use the hook. The desktop app offers once to raise that to a year for you, in <code>~/.claude/settings.json</code> with a copy of the old file kept, and the panel's Session logs page says what it is now.</p>
+<p><img src="/guides/images/panel/panel-daydream-sources.webp" width="1600" height="1126" loading="lazy" decoding="async" alt="The Sources tab of the Daydream page in OmniMem&#39;s settings panel, with a card for each client whose sessions are on this machine" /></p>
+<p><em>The Claude Code row says where its transcripts are, how many there are, and what <code>cleanupPeriodDays</code> means for them.</em></p>
+<h2 id="coming-from-6x">Coming from 6.x</h2>
+<p>OmniMem 7 serves MCP at <code>/mcp</code> over Streamable HTTP. The old SSE endpoint (<code>/sse</code>) has gone, so if you're carrying a 6.x config across, change the URL and the transport.</p>
+<h2 id="if-something-isnt-working">If something isn't working</h2>
 <ul>
-<li>If tool output is being truncated, raise the limit: <code>MAX_MCP_OUTPUT_TOKENS=50000 claude</code></li>
-<li>If the first call times out while the embedding model loads, give it longer: <code>MCP_TIMEOUT=10000 claude</code> (10 seconds)</li>
-<li>Reset project MCP approvals with <code>claude mcp reset-project-choices</code></li>
+<li><strong>Tool output is being truncated.</strong> Raise the limit: <code>MAX_MCP_OUTPUT_TOKENS=50000 claude</code></li>
+<li><strong>The first call times out while the embedding model loads.</strong> Give it longer: <code>MCP_TIMEOUT=10000 claude</code> (10 seconds)</li>
+<li><strong>A project's MCP approvals need resetting.</strong> Run <code>claude mcp reset-project-choices</code></li>
 </ul>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li><li><a href="/guides/github-copilot/">GitHub Copilot</a></li></ul><p>Why bother? <a href="/claude-code-memory/">Persistent memory for Claude Code, beyond CLAUDE.md</a> covers what Claude Code keeps on its own and what OmniMem adds.</p></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-11-09">9 November 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/claude-code.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-06">6 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/claude-code.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">

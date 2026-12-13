@@ -68,8 +68,8 @@
       "image": [
         "https://omnimem.org/omnimem-social.png"
       ],
-      "datePublished": "2026-12-10",
-      "dateModified": "2026-12-10",
+      "datePublished": "2026-12-13",
+      "dateModified": "2026-12-13",
       "inLanguage": "en-GB",
       "author": {
         "@id": "https://omnimem.org/#ric",
@@ -185,7 +185,7 @@ lumo mcp tools omnimem   # what OmniMem offers</code></pre>
 <p><img src="/guides/images/lumo-code/approval.png" width="1240" height="720" loading="lazy" decoding="async" alt="Lumo Code asking before it acts" /></p>
 <p>If you'd rather <code>remember</code> didn't ask every time, an allow rule such as <code>mcp-omnimem__remember</code> in Lumo Code's <a href="https://github.com/ProtonLumo/lumo-code/blob/main/docs/kb/permissions.md">permissions</a> does it. I'd keep <code>forget</code> and <code>delete_project</code> asking.</p>
 <h2 id="tools-when-theyre-needed">Tools when they're needed</h2>
-<p>Every tool is described in every request. OmniMem has 49 of them, about 9,500 tokens of descriptions, and when all your servers' tools together would take more than a tenth of the model's context, Lumo Code holds them back: the model sees their names and loads OmniMem's when a task needs it. That works, but it means the agent has to think of OmniMem before it can use it. Two settings in <code>~/.lumo/mcp.json</code> change that:</p>
+<p>Every tool is described in every request. OmniMem has 50 of them, close to 10,000 tokens of descriptions, and when all your servers' tools together would take more than a tenth of the model's context, Lumo Code holds them back: the model sees their names and loads OmniMem's when a task needs it. That works, but it means the agent has to think of OmniMem before it can use it. Two settings in <code>~/.lumo/mcp.json</code> change that:</p>
 <pre class="json"><code>{
   &quot;mcpServers&quot;: {
     &quot;omnimem&quot;: {
@@ -212,6 +212,8 @@ lumo mcp tools omnimem   # what OmniMem offers</code></pre>
 <p>The project is named after the folder you started <code>lumo</code> in, or <code>OMNIMEM_PROJECT</code> when that's set, the same as the Claude Code hooks. The hook reads OmniMem's database directly, so it needs OmniMem on the same machine, and it fails open: if anything goes wrong it prints nothing and the session starts as normal.</p>
 <h3 id="not-there-yet">Not there yet</h3>
 <p>Claude Code, Codex, Kiro and Mistral Vibe also get OmniMem's dead-end guard, a hook that stops a tool call which would put back an approach the project already abandoned. Lumo Code's <code>pre_tool</code> hooks could carry it, but they describe a call in Lumo Code's own terms (<code>bash__run</code>, <code>filesystem__fs_write</code>), which OmniMem doesn't read yet. Until it does, <code>recall</code> and <code>warn_if_abandoned</code> still warn about dead ends whenever the agent asks.</p>
+<h2 id="session-logs">Session logs</h2>
+<p>From 7.2 OmniMem can learn from what happened in a session, not only from what was remembered during it (<a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/docs/daydream.md">daydream</a>). It doesn't read Lumo Code's sessions yet: they're saved to your Proton account with zero-access encryption, so there's nothing on disk for it to read, and <code>submit_session_log</code> doesn't take Lumo Code as a client yet. Until it does, <code>remember</code> and <code>record_experience</code> are how a session's lessons get into OmniMem.</p>
 <h2 id="why-the-two-fit">Why the two fit</h2>
 <ul>
 <li><strong>Lumo Code</strong> encrypts every request on your machine for Lumo's servers, keeps no logs there, and with <code>/privacy on</code> swaps emails, keys and other personal data for placeholders before a request leaves your computer</li>
@@ -253,7 +255,7 @@ lumo mcp tools omnimem   # what OmniMem offers</code></pre>
 <p>The screenshots are from <a href="https://github.com/ProtonLumo/lumo-code">Lumo Code's repository</a>, by Proton AG, under the GPL-3.0.</p>
 
 <aside class="omm-related" aria-labelledby="omm-related-h"><h2 id="omm-related-h">Related guides</h2><p>OmniMem needs to be running first:</p><ul><li><a href="/guides/macos/">macOS</a></li><li><a href="/guides/windows/">Windows</a></li><li><a href="/guides/docker/">Docker</a></li><li><a href="/guides/raspberry-pi/">Raspberry Pi</a></li><li><a href="/guides/aws-linux/">AWS</a></li><li><a href="/guides/gcp-linux/">Google Cloud</a></li><li><a href="/guides/linux-tailscale/">Linux with Tailscale Funnel</a></li><li><a href="/guides/linux-cloudflare/">Linux with a Cloudflare Tunnel</a></li></ul><p>Connecting another agent as well:</p><ul><li><a href="/guides/claude-code/">Claude Code</a></li><li><a href="/guides/claude-desktop/">Claude Desktop</a></li><li><a href="/guides/claude-ai/">claude.ai</a></li><li><a href="/guides/cursor/">Cursor</a></li><li><a href="/guides/codex/">Codex CLI</a></li></ul></aside>
-<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-10">10 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/main/guides/lumo-code.md">This guide on GitHub</a></p>
+<p class="omm-meta"><span>By <a href="https://www.linkedin.com/in/richarvey">Ric Harvey</a></span><span>Updated <time datetime="2026-12-13">13 December 2026</time></span><a href="/guides/">All guides</a><a href="https://github.com/richarvey/OmniMem/blob/v7.2.x/guides/lumo-code.md">This guide on GitHub</a></p>
 </article>
 </main>
 <footer class="omm-footer" data-screen-label="Footer">
