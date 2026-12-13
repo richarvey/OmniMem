@@ -2,8 +2,7 @@
 # and project name as before to keep existing data and certificate volumes.
 services:
   omnimem:
-    image: omnimem-server:7.2.0-rc4
-    pull_policy: never
+    image: richarvey/omnimem:7.2.0
     restart: unless-stopped
     ports:
       - "443:8765"

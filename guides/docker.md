@@ -143,14 +143,7 @@ To edit it from the host, bind mount a folder instead of using a named volume, o
 
 ## HTTPS with Let's Encrypt
 
-The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.2.0-rc4`, a **local** image. Build it from this checkout on the Linux Docker host first:
-
-```bash
-scripts/linux-package.sh
-scripts/docker-image.sh
-```
-
-Then:
+From 7.2 the image can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `richarvey/omnimem:7.2.0`.
 
 1. Copy `packaging/docker/compose.acme.yml` beside `omnimem.env`. Keep the same Compose project name and working directory when upgrading, so the named data volume stays attached. Back up a pre-7.2 database first: older binaries can't open the migrated database.
 2. Point a DNS name at the machine and open port 443 to the internet.
@@ -177,7 +170,7 @@ The image's `omnimem healthcheck` reads the same settings file and environment a
 
 ### With a certbot container instead
 
-If the authority can reach port 80 for validation, you can have certbot fetch and renew the certificate instead. Port 443 still serves clients. Build the same local image as above, then copy `packaging/docker/compose.certbot.yml` **and** `packaging/docker/certbot-publish.py` beside `omnimem.env` and `.env`. Use the same `DOMAIN` and `EMAIL` in `.env`. Leave `MCP_ACME_DOMAIN` out of `omnimem.env`.
+If the authority can reach port 80 for validation, you can have certbot fetch and renew the certificate instead. Port 443 still serves clients. Copy `packaging/docker/compose.certbot.yml` **and** `packaging/docker/certbot-publish.py` beside `omnimem.env` and `.env`. Use the same `DOMAIN` and `EMAIL` in `.env`. Leave `MCP_ACME_DOMAIN` out of `omnimem.env`.
 
 ```bash
 docker compose -f compose.certbot.yml up -d --wait

@@ -2,9 +2,11 @@
 All notable changes to omnimem are documented here.
 Format: [version] - date - description
 
-## [7.2.0] - unreleased
+## [7.2.0] - 2026-12-13
 
-Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. This section grows as the line does; the plan is `docs/daydream-spec.md`.
+Daydream: OmniMem learns from the sessions you actually had, behind a gate that takes the secrets out first. 7.2 also brings `omnimem stdio` for clients that start their own server, Hermes Agent's hooks and memory provider, and HTTPS served by OmniMem itself, with a Let's Encrypt certificate it fetches on its own. It carries everything from the four release candidates. The plan is `docs/daydream-spec.md`.
+
+**Before upgrading**, make a backup if you might go back: the store moves to schema version 7 on first start, and 7.1 and older can't open it afterwards. See [upgrading](docs/upgrading.md#to-72).
 
 ### Added
 - **Hermes Agent: hooks, a memory provider, and its sessions read for daydream.** `omnimem install-hooks --hermes` does two things. It puts three shell hooks under `hooks` in Hermes's `config.yaml` (`$HERMES_HOME`, else `~/.hermes`, else `%LOCALAPPDATA%\hermes`): the dead-end guard on `pre_tool_call`, answering `decision: block` with what was abandoned and what worked instead; the briefing on `pre_llm_call`, which speaks on a session's first turn only, since Hermes ignores what an `on_session_start` hook says; and `on_session_finalize`, which hands the finished session to daydream when `DAYDREAM=hooks`. The file is edited as text, so comments, other hooks and every other setting stay where they are, and it is only written when it parses back as what it held plus OmniMem's entries; a file laid out in a way that can't be followed is left alone, with the lines to paste in. Hermes asks a person to approve each hook, and OmniMem never writes that approval. It also writes a memory provider plugin to `plugins/omnimem`, which a person chooses with `hermes memory setup`: once chosen it recalls before each turn, gives the agent `omnimem_recall`, `omnimem_remember` and `omnimem_warn_if_abandoned`, copies what Hermes adds to its own `MEMORY.md` and `USER.md` into OmniMem, and with `session_logs: on` sends a finished session through `submit_session_log`. The provider speaks MCP over HTTP with nothing but Python's standard library, so OmniMem can be on another machine; writing the folder chooses nothing. What Hermes adds to its own `MEMORY.md` and `USER.md` is kept with no project, since both belong to the whole profile. The recall before a turn waits at most 4 seconds and never behind a write, which has a connection of its own; a session over 2,000 turns sends its last 2,000; and Hermes waits up to 30 seconds at exit for a session log still being sent. Hermes is the fourteenth client daydream reads: an adapter for its `state.db` (and each profile's), opened read-only beside its writer. **None of this has run in a real Hermes yet**: it is built from Hermes's source and documentation at `d43602a` (4 December 2026), the adapter is tested against a database made from its schema, and the provider against a local `omnimem serve` with a stand-in for Hermes's base class. Hermes is set up from the command line: the tray menu has no items for it. See guides/hermes.md
@@ -48,6 +50,7 @@ Daydream: OmniMem learns from the sessions you actually had, behind a gate that 
 - **A Compose file, with an optional Let's Encrypt container** (`packaging/docker/docker-compose.yml`). As it stands it is the one container the Docker guide always described. Commented out beside it is a certbot container that fetches a certificate for your name over port 80, looks twice a day for a renewal that is due, and copies each new certificate to a volume OmniMem reads, owned by OmniMem's user. OmniMem serves it without a restart. Uncomment the marked lines, set the name and email, and it comes up on port 443. `CERTBOT_ARGS=--staging` tries it without touching Let's Encrypt's rate limits. Checked against Pebble, Let's Encrypt's test server, with this build standing in for the image: a certificate issued, served and verified, then renewed and picked up. Not yet run against Let's Encrypt itself, or with a published 7.2 image, since there isn't one
 - **A plain `omnimem` command for the Flatpak.** A sandbox can't put a command on the PATH, and the Flatpak gets no new permission to try. Instead, inside the Flatpak the settings panel's Configuration page starts with **Use omnimem in a terminal**: one line, with a Copy button, that writes a two-line script to `~/.local/bin/omnimem` running `flatpak run --command=omnimem com.squarecows.OmniMem "$@"`. Outside the Flatpak the section isn't there. `flatpak run com.squarecows.OmniMem <command>` does the same without the script. See [the omnimem command, from the Flatpak](docs/quick-start.md#the-omnimem-command-from-the-flatpak)
 
+- **A guide to Lumo Code**, Proton's coding agent: one `lumo mcp add`, the access token, which tools ask first, and a hook that hands each session the briefing. See [Lumo Code](guides/lumo-code.md)
 ### Changed
 - **OmniMem Cloud's tunnel is a Cloudflare Tunnel, and the WireGuard tunnel is gone (since 7.2.0-rc3).** The release candidates joined a WireGuard server for OmniMem Cloud's tunnel, and could join one of your own (`WIREGUARD_CONFIG_FILE`, `WIREGUARD_PORT`, `sudo omnimem-tunnel`, the Tunnel page's config box). OmniMem Cloud now hands out Cloudflare Tunnels, run with `cloudflared`, so all of that is gone, along with the `omnimem-wireguard` crate, the `CAP_NET_ADMIN` drop-in and the packages' recommendation of `wireguard-tools`. An offer is now version 2 (`{"v": 2, "kind": "cloudflared", "tunnel_id", "token", "public_url", "serial"}`); a version 1 (WireGuard) offer, or any other this OmniMem doesn't know, is refused with a log line saying to update. The request names the port `cloudflared` forwards to as `port`, where it said `listen_port`. On start the instance deletes the WireGuard config and record an offer left in its data folder, and a cloud image's package upgrade takes away the drop-in, the kernel module setting and `/usr/bin/omnimem-tunnel`. For a tunnel to a server of your own, run `cloudflared` or Tailscale beside OmniMem: [remote access](docs/remote-access.md#a-machine-that-opens-nothing)
 - **`OAUTH_LOGIN_MAX_ATTEMPTS` and `OAUTH_LOGIN_WINDOW_SECONDS` mean the same to the settings panel as to the OAuth sign-in page.** Both read them through one function now. A negative value was 0 to the sign-in page, which switches the limit off, and the default (10 attempts in 900 seconds) to the panel; it is now 0 to both. Every other value read the same before and still does.
@@ -124,16 +127,36 @@ Daydream: OmniMem learns from the sessions you actually had, behind a gate that 
   - a findings report counts one thing for each redaction: two rules matching the same token take one thing out, not two
   - it is tested by properties over arbitrary input (nothing a rule matches survives, a second scan changes nothing, the output is bounded), a corpus of ordinary developer text that must stay readable, and a fuzz target; and it builds for WebAssembly with output byte-identical to the native build, checked in CI, for the settings panel to scan a log in the browser before it is uploaded
 
-## [7.1.7] - unreleased
+## [7.1.8] - 2026-12-01
 
-The tray menu lists only what's left to do, and the Flatpak's page in a software centre says more about what OmniMem is.
+The tools explain themselves. Nothing about what they do has changed: what changes is what an agent is told about them before it calls one.
+
+### Changed
+- **Every tool says what it is for, and every parameter what it is.** All 147 parameters now carry a one-line description in the schema, where 11 did: what a `key` looks like, what `mode` takes, what leaving `domains` out does. The thin one-line descriptions (`explain_memory`, `get_experience`, `log_abandoned` and some twenty more) now say when to use the tool and not its neighbour, what comes back and what it changes, and the two `Args:` blocks left in descriptions moved to the parameters they were about. Names, parameters, defaults and results are unchanged, so nothing that calls OmniMem needs to change
+- **Every tool is marked read-only, repeatable or destructive** (MCP's tool annotations). 20 are read-only, so a client can call them without asking you, and only `forget` and `delete_project` are marked destructive. `recall` counts as read-only: what it records about itself is bookkeeping. `briefing` doesn't, because its housekeeping archives duplicates
+- **`dump_to_file` says it won't replace a file**, which was always so and never said: a second backup under a name already used fails, and the description now tells an agent to pick another
+- **The tool list is a little bigger, and kept short on purpose.** A client that loads every tool's schema at the start of a session reads about 37,700 characters where it read 27,300. A client that loads schemas only when it needs them (Claude Code does) pays for the ones it uses
+- **The Docker image names itself for the MCP Registry**, with the `io.modelcontextprotocol.server.name` label the registry checks before it lists an image
+
+Prompted by Glama's tool definition report, which scored 7.1.7's definitions 3.5 out of 5 and said the same of nearly every tool: no parameter documentation, no annotations.
+
+## [7.1.7] - 2026-11-22
+
+The first 7.1 release, so it carries everything from 7.1.0 to 7.1.6 below as well: the settings panel on HTTP at `/admin`, hooks and menu items for OpenCode, Mistral Vibe, Codex and Kiro, skill suggestions in the panel, and the packaging work. In 7.1.7 itself, the tray menu lists only what's left to do, and the Flatpak's page in a software centre says more about what OmniMem is.
+
+**Before upgrading** from 7.0.10 or older, make a backup: the store moves to schema version 6 on first start (7.0.12 already did this), and an older build can't open it afterwards. And read the note under 7.1.0 if your OmniMem is reachable from other machines, since `/admin` is on by default.
 
 ### Changed
 - **The tray or menu bar menu lists only the clients that are installed and still need something doing.** A client that isn't installed used to sit in the menu as a greyed-out **… not found** item (its hooks item too), and every client was listed, greyed out, until the services had started. Now a client appears only once its settings have been read and OmniMem isn't in them yet (or points elsewhere, has an old token, or the settings couldn't be read); one added from the menu still stays, saying to restart it, until OmniMem next starts
 - **The Flatpak lists no clients it can't set up.** Its sandbox can't reach other apps' settings, so the menu used to show every client as **Add to … (unavailable in the Flatpak)**. Those items are gone; Copy MCP URL is how a Flatpak install connects an agent, as the guides already said
 - **A fuller about section on the Flatpak's software centre page.** The description now says what OmniMem is for and what it does (trust and validity, backups including 6.x stores), what the tray menu and the settings panel are for, and that inside the Flatpak you add OmniMem to your agent yourself with the copied address, where it used to suggest the tray did that. The page also links to the setup guides (help), the sponsors page (donate) and the source (contribute), lists the `omnimem` command, and says the app works with a mouse, keyboard or touch. The licence (MIT) and the five screenshots are unchanged
 
-## [7.1.6] - unreleased
+### Security
+- Dependencies, for advisories published after 7.0.12: url 2.5.9 (RUSTSEC-2026-0592, a stack overflow in `Url::origin()` on deeply nested `blob:` URLs), and quinn-proto 0.11.19 and quinn-udp 0.5.16 for three advisories in the QUIC code reqwest brings in
+
+## [7.1.6] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 Two packaging changes: the Flatpak tells a software centre what it is, and the macOS disk image shows where to drag the app.
 
@@ -142,7 +165,9 @@ Two packaging changes: the Flatpak tells a software centre what it is, and the m
 - **The macOS disk image shows what to do with it.** Opening the DMG gave a plain Finder window with the app and an Applications link wherever Finder put them. It now opens at a fixed size with no toolbar or sidebar, the app on the left, Applications on the right and an arrow between them under "Drag OmniMem to Applications", with a line saying it lives in the menu bar, since there's no Dock icon to look for after. The mounted volume has OmniMem's icon too. The background is a mid green so Finder's labels read in both light and dark mode
 - The Flatpak build checks its metainfo and desktop file (`appstreamcli validate`, `desktop-file-validate`) before building, since a mistake in either doesn't fail anything: the page just shows less. The desktop file lists one main category, Development, where two could put it in the menu twice
 
-## [7.1.5] - unreleased
+## [7.1.5] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 OmniMem's dead-end guard and session briefing come to Kiro, the desktop app adds both OmniMem and its hooks to Kiro from its menu, and that menu now lists only the clients that still need something doing.
 
@@ -158,7 +183,9 @@ OmniMem's dead-end guard and session briefing come to Kiro, the desktop app adds
 - A client set up before `MCP_AUTH_TOKEN` was set, or before it changed, counted as already having OmniMem because it reached the right address, so with the shorter menu it vanished from it while every call it made was refused with a 401. The tray now checks the token as well: an entry that doesn't send the current one (Claude Desktop's `mcp-remote` header, Claude Code's, OpenCode's and Kiro's `headers`, Vibe's `auth` and Codex's `http_headers`) is listed as **Update the token in …**, which rewrites it. An entry with no token still counts when OAuth is on, since it can sign in instead, and one whose token comes from an environment variable or a helper is taken on trust
 - Accepting a skill proposal on the Skills page, or confirming a skill bundle import, sent the browser to `/skills/...` rather than `/admin/skills/...`, outside the settings panel. The htmx redirect behind both now carries the `/admin` prefix, as every other redirect in the panel does
 
-## [7.1.4] - unreleased
+## [7.1.4] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 OmniMem's dead-end guard and session briefing come to OpenAI's Codex CLI, and the desktop app adds both OmniMem and its hooks to Codex from its menu.
 
@@ -175,7 +202,9 @@ OmniMem's dead-end guard and session briefing come to OpenAI's Codex CLI, and th
 ### Fixed
 - `install-hooks --codex` no longer drops an event from `hooks.json` that was an empty list before it ran
 
-## [7.1.3] - unreleased
+## [7.1.3] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 OmniMem comes to Mistral's Vibe CLI, hooks and all: the dead-end guard and the session briefing run from Vibe's `hooks.toml`, and the desktop app adds both OmniMem and its hooks to Vibe from its menu.
 
@@ -184,7 +213,9 @@ OmniMem comes to Mistral's Vibe CLI, hooks and all: the dead-end guard and the s
 - **`omnimem install-hooks --vibe`** writes them into `~/.vibe/hooks.toml` (or `$VIBE_HOME`), or with `--project` into `.vibe/hooks.toml`, running this binary by its full path (and `--db`, when given). Only hooks named `omnimem-*` are touched; the file's other hooks and comments stay, and a copy of it is kept as `hooks.toml.omnimem-backup`
 - **Add to Mistral Vibe and Add hooks to Mistral Vibe in the tray and menu bar menu**, once Vibe is installed (its `vibe` command, or its `~/.vibe` folder). The first adds an `omnimem` `[[mcp_servers]]` entry over streamable HTTP to Vibe's `config.toml`, with the access token as a header if one is set, or switches an `omnimem` entry that points at another server; the second writes the hooks, and says Update when the hooks on disk are older ones. Both edit the TOML in place, keeping comments and layout, after a backup. Both are unavailable in the Flatpak
 
-## [7.1.2] - unreleased
+## [7.1.2] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 The settings panel shows the skill suggestions the briefing makes, with a way to accept or dismiss each, and which domains could become skills next.
 
@@ -192,7 +223,9 @@ The settings panel shows the skill suggestions the briefing makes, with a way to
 - **Skill suggestions in the settings panel.** The briefing's knowledge watch (recent articles close to one of your skills, flagged when one looks like it disagrees with a rule) now shows on the dashboard under Requires your attention and on the Skills page under Suggested for your skills. **Add to skill** promotes the article to the skill's domain and drafts the skill with it, which then waits in Pending proposals for your accept, as every skill change does. **Dismiss** turns a suggestion down for good, kept in `meta:skill:watch_dismissed`, so the briefing stops listing it too
 - **Could become skills on the Skills page.** The domains with no skill yet that have a lesson, with how close each is to one: memories with a lesson, rules clearing the gate, and what's still missing before the automatic scan would draft it. **Look for new skills** runs that scan now instead of waiting for an agent's next briefing; **Draft it anyway** proposes a skill for a domain short of the scan's bar; **Bless** carries a lesson seen only once over the gate. Drafts wait in Pending proposals, as always
 
-## [7.1.1] - unreleased
+## [7.1.1] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 OmniMem's dead-end guard and session briefing come to OpenCode, and the desktop app adds OmniMem to OpenCode from its menu ([#42](https://github.com/richarvey/OmniMem/issues/42)).
 
@@ -202,7 +235,9 @@ OmniMem's dead-end guard and session briefing come to OpenCode, and the desktop 
 - **`omnimem hook` reads OpenCode's tool calls**: its tool names (`shell`, `edit`, `write` and `patch` in 2.x; `bash`, `multiedit` and `apply_patch` in 1.x) and camelCase arguments. Like an Edit's `old_string`, the lines a patch takes out aren't read, so removing a dead end is never blocked
 - **Add to OpenCode and Add hooks to OpenCode in the tray and menu bar menu**, once OpenCode is installed (its `opencode` command, its config folder, or on macOS its app). The first writes the `omnimem` remote entry, with the access token if one is set, into OpenCode's config file after a backup, or switches an `omnimem` entry that points at another server; the second writes the plugin, and says Update when the plugin on disk is an older one. A config file in OpenCode 2's own form gets the entry under `mcp.servers`, any other under `mcp`, which both versions read; `config.json` is never written, since 2.x doesn't read it. An `opencode.jsonc` with comments is reported rather than rewritten. Both are unavailable in the Flatpak
 
-## [7.1.0] - unreleased
+## [7.1.0] - not released on its own
+
+Its changes ship in 7.1.7, the first 7.1 release.
 
 The settings panel moves out of the desktop app's window and onto HTTP, at `/admin` on the MCP address, so a server and a Docker container get it too. The desktop app's **Settings…** now opens it in your browser, already signed in. The pages are redesigned in the OmniMem design system.
 
@@ -335,7 +370,7 @@ OmniMem now records whether it believes a memory, not only whether it shows it. 
 
 - **Schema version 5.** The database moves to it on first start (a generated `trust` column, and `superseded` or `disputed` written where a memory's resolved or confirmed contradictions call for it). 7.0.7 refuses a database from a newer build, so take a backup first if you might go back.
 - **Your extracted facts become candidates.** Every fact and preference the enrichment worker has extracted from your notes is now a `candidate`: still recalled, but ranked at 0.9 until someone confirms it, and left out of the briefing and skill compiles. Your own notes, agents' memories and RSS articles are `accepted` and don't move. Measured on a real store with 4,689 candidates out of 6,451 memories, 58 of 60 top-five results across 12 queries were unchanged, and the two that moved were weak tail matches. Nothing confirms them automatically, the upgrade included, because a person decides.
-- **To keep things as they were:** confirm the existing ones (the [README](README.md#upgrading-to-708) has a two-line script, or use the Unconfirmed page), and set `TRUST_ENRICHMENT=accepted` so new extractions start believed. `TRUST_CANDIDATE_WEIGHT=1.0` instead keeps candidates as candidates but ranks them like everything else.
+- **To keep things as they were:** confirm the existing ones (the [README](docs/upgrading.md#to-708) has a two-line script, or use the Unconfirmed page), and set `TRUST_ENRICHMENT=accepted` so new extractions start believed. `TRUST_CANDIDATE_WEIGHT=1.0` instead keeps candidates as candidates but ranks them like everything else.
 
 ### Fixed
 - **`omnimem install-hooks` on Windows wrote hooks that couldn't start.** It canonicalised its own path, and on Windows that gives the verbatim form, `\\?\C:\Users\...\omnimem.exe`, which went into Claude Code's `settings.json` as the command. No shell runs that, so all three hooks failed quietly. The prefix now comes off (a `\\?\UNC\` share becomes `\\server\share`), so the command is the ordinary path. If you ran `install-hooks` on Windows before, delete the three `omnimem` entries from `~/.claude/settings.json` (or `.claude/settings.json` in the project) and run it again: it leaves an event alone when it already has an omnimem hook, so it won't replace the broken ones itself

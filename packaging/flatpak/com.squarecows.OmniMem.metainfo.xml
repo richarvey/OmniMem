@@ -113,6 +113,24 @@
   </supports>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="7.2.0" date="2026-12-13">
+      <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.2.0</url>
+      <description>
+        <p>Daydream: OmniMem reads your AI agents' session logs when you ask, takes the secrets out first, and suggests what is worth remembering, such as a failure that kept coming back, for you to confirm. The store moves to a new schema on first start, so make a backup first.</p>
+      </description>
+    </release>
+    <release version="7.1.8" date="2026-12-01">
+      <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.1.8</url>
+      <description>
+        <p>Every tool now tells an AI agent what each of its parameters is for and when to use it, and marks whether it only reads, so a client knows which calls it can make without asking you.</p>
+      </description>
+    </release>
+    <release version="7.1.7" date="2026-11-22">
+      <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.1.7</url>
+      <description>
+        <p>The settings panel moves out of the app's window and into your browser, at /admin on the MCP address, so a server gets it too. OmniMem's dead-end guard and session briefing come to OpenCode, Mistral Vibe, Codex and Kiro, and the tray menu lists only the clients that still need setting up.</p>
+      </description>
+    </release>
     <release version="7.0.12" date="2026-11-09">
       <url type="details">https://code.squarecows.com/ric/omnimem/releases/tag/v7.0.12</url>
       <description>

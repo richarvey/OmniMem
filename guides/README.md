@@ -25,6 +25,7 @@ Pick your client. Each guide starts with the quickest way in, then covers access
 | [Kiro](kiro.md) | Native HTTP, access token as a header, plus hooks for the dead-end guard and briefing |
 | [Hermes Agent](hermes.md) | Hooks for the dead-end guard, briefing and daydream, and OmniMem as its memory provider |
 | [Lumo](lumo.md) | OAuth 2.1 over HTTPS, with a trailing slash on `/mcp/` |
+| [Lumo Code](lumo-code.md) | Native HTTP, access token as a header, plus a hook for the briefing |
 | [OpenCode](opencode.md) | Remote server, access token or OAuth |
 | [OpenAI Codex CLI](codex.md) | Native HTTP, plus hooks for the dead-end guard and briefing |
 | [Open Design](open-design.md) | OAuth 2.1 as a public client |

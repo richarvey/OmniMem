@@ -30,7 +30,7 @@ def issue(folder, name):
 
 
 class ComposeTests(unittest.TestCase):
-    def test_https_examples_use_the_checkout_image_and_only_publish_https(self):
+    def test_https_examples_pin_this_release_and_only_publish_https(self):
         version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
@@ -43,8 +43,8 @@ class ComposeTests(unittest.TestCase):
                 )
                 services = json.loads(rendered)["services"]
                 service = services["omnimem"]
-                self.assertEqual(service["image"], "omnimem-server:" + version)
-                self.assertEqual(service["pull_policy"], "never")
+                self.assertEqual(service["image"], "richarvey/omnimem:" + version)
+                self.assertNotIn("pull_policy", service)
                 self.assertEqual([(p["published"], p["target"]) for p in service["ports"]], [("443", 8765)])
                 env = service["environment"]
                 if "certbot" in services:

@@ -1,9 +1,8 @@
 # Plain HTTP on this machine only. Set MCP_AUTH_TOKEN in omnimem.env.
-# For HTTPS use compose.acme.yml or compose.certbot.yml instead. Those use
-# this checkout's TLS-capable image; the published image below predates TLS.
+# For HTTPS use compose.acme.yml or compose.certbot.yml instead.
 services:
   omnimem:
-    image: richarvey/omnimem:7.0.12
+    image: richarvey/omnimem:7.2.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:8765:8765"
