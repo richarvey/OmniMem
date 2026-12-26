@@ -79,6 +79,7 @@ pub const SECRET_SETTINGS: &[&str] = &[
     "MCP_AUTH_TOKEN",
     "OAUTH_ADMIN_PASSWORD",
     "ANTHROPIC_API_KEY",
+    "MISTRAL_API_KEY",
     "HF_TOKEN",
 ];
 

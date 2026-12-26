@@ -615,7 +615,7 @@ impl Engine {
         if !self.config.daydream_llm {
             return content;
         }
-        let Some(llm) = self.llm() else {
+        let Some(llm) = self.llm_for(&self.config.fact_extraction_model) else {
             return content;
         };
         let prompt = format!(

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use omnimem_core::LanguageModel;
-use omnimem_llm::{AnthropicClient, AnthropicConfig};
+use omnimem_llm::{AnthropicClient, AnthropicConfig, MistralClient, MistralConfig, Models};
 use serde_json::Value;
 
 struct Seen {
@@ -369,4 +369,118 @@ fn no_retries_means_one_request() {
         .to_string();
     assert_eq!(error, "Anthropic API returned 529: Overloaded");
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+// -- Mistral ------------------------------------------------------------------
+
+fn mistral(url: &str) -> MistralClient {
+    let mut config = MistralConfig::new("mistral-test-key");
+    url.clone_into(&mut config.base_url);
+    MistralClient::new(config).unwrap()
+}
+
+const MISTRAL_REPLY: &str = r#"{"id": "x", "object": "chat.completion", "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "[\"a\", \"b\"]"}}]}"#;
+
+#[test]
+fn mistral_sends_a_chat_completion_with_a_bearer_key_and_reads_the_content() {
+    let (url, seen) = server(vec![(200, "", MISTRAL_REPLY)]);
+    let text = mistral(&url)
+        .complete("mistral-small-latest", "hello", 512)
+        .unwrap();
+    assert_eq!(text, r#"["a", "b"]"#);
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen[0]
+            .headers
+            .contains(&"authorization: bearer mistral-test-key".to_owned()),
+        "{:?}",
+        seen[0].headers
+    );
+    assert!(!seen[0].headers.iter().any(|h| h.starts_with("x-api-key")));
+    assert_eq!(seen[0].body["model"], "mistral-small-latest");
+    assert_eq!(seen[0].body["max_tokens"], 512);
+    assert_eq!(seen[0].body["messages"][0]["role"], "user");
+    assert_eq!(seen[0].body["messages"][0]["content"], "hello");
+}
+
+#[test]
+fn mistral_retries_a_rate_limit_and_names_itself_in_errors() {
+    let (url, seen) = server(vec![
+        (
+            429,
+            "retry-after: 0\r\n",
+            r#"{"object": "error", "message": "Requests rate limit exceeded"}"#,
+        ),
+        (200, "", MISTRAL_REPLY),
+    ]);
+    assert!(mistral(&url).complete("m", "p", 10).is_ok());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+
+    let (url, seen) = server(vec![(
+        401,
+        "",
+        r#"{"message": "Unauthorized", "request_id": "r"}"#,
+    )]);
+    let error = mistral(&url)
+        .complete("m", "p", 10)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "Mistral API returned 401: Unauthorized");
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "a bad key is not asked again"
+    );
+}
+
+#[test]
+fn the_mistral_key_and_endpoint_come_from_the_environment() {
+    let _env = env_lock();
+    // SAFETY: every test in this file that touches these variables holds `ENV`.
+    unsafe {
+        std::env::set_var("MISTRAL_API_KEY", " a-mistral-key ");
+        std::env::set_var("MISTRAL_BASE_URL", " http://127.0.0.1:9/mistral/ ");
+    }
+    let config = MistralConfig::from_env().unwrap();
+    // SAFETY: `_env` is still held.
+    unsafe {
+        std::env::remove_var("MISTRAL_BASE_URL");
+        std::env::set_var("MISTRAL_API_KEY", "  ");
+    }
+    let blank = MistralConfig::from_env();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("MISTRAL_API_KEY") };
+    assert_eq!(config.api_key, "a-mistral-key");
+    assert_eq!(config.base_url, "http://127.0.0.1:9/mistral");
+    assert!(blank.is_none(), "a blank key is no key");
+    let formatted = format!("{config:?}");
+    assert!(!formatted.contains("a-mistral-key"), "{formatted}");
+}
+
+#[test]
+fn models_send_each_request_to_the_provider_its_setting_names() {
+    let (anthropic_url, anthropic_seen) = server(vec![(200, "", REPLY), (200, "", REPLY)]);
+    let (mistral_url, mistral_seen) = server(vec![(200, "", MISTRAL_REPLY)]);
+    let models = Models::default()
+        .with_anthropic(client(&anthropic_url))
+        .with_mistral(mistral(&mistral_url));
+    models.complete("claude-haiku-5-5", "facts", 10).unwrap();
+    models
+        .complete("mistral:mistral-small-latest", "facts", 10)
+        .unwrap();
+    models
+        .complete("anthropic:claude-haiku-5-5", "facts", 10)
+        .unwrap();
+    let anthropic_seen = anthropic_seen.lock().unwrap();
+    let mistral_seen = mistral_seen.lock().unwrap();
+    assert_eq!(anthropic_seen.len(), 2);
+    assert_eq!(
+        anthropic_seen[1].body["model"], "claude-haiku-5-5",
+        "the prefix is not sent"
+    );
+    assert_eq!(mistral_seen.len(), 1);
+    assert_eq!(
+        mistral_seen[0].body["model"], "mistral-small-latest",
+        "the prefix is not sent"
+    );
 }

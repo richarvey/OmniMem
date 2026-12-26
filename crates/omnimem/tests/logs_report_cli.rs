@@ -63,6 +63,7 @@ impl Scratch {
             "OMNIMEM_LOG",
             "OMNIMEM_PROJECT",
             "ANTHROPIC_API_KEY",
+            "MISTRAL_API_KEY",
             "DAYDREAM",
             "DAYDREAM_SOURCES",
             "DAYDREAM_MIN_SESSIONS",

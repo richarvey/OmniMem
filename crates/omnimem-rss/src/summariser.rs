@@ -77,8 +77,11 @@ pub fn summarise(
     url: &str,
     content: &str,
 ) -> Option<String> {
-    let Some(llm) = llm else {
-        warn!("No valid ANTHROPIC_API_KEY set, falling back to truncation");
+    let Some(llm) = llm.filter(|llm| llm.serves(model)) else {
+        warn!(
+            model,
+            "No API key for the summary model, falling back to truncation"
+        );
         return Some(fallback_summary(title, content));
     };
     let prompt = format!(
@@ -113,8 +116,11 @@ pub fn extract_items(
     url: &str,
     content: &str,
 ) -> Option<Vec<DigestItem>> {
-    let Some(llm) = llm else {
-        warn!("No valid ANTHROPIC_API_KEY, cannot extract items");
+    let Some(llm) = llm.filter(|llm| llm.serves(model)) else {
+        warn!(
+            model,
+            "No API key for the summary model, cannot extract items"
+        );
         return None;
     };
     let prompt = format!(

@@ -21,7 +21,7 @@ crates/
                      kv (what were meta:* keys), enrichment queue, OAuth tables, 6.x backup import/export
   omnimem-engine/    Recall pipeline, lifecycle, dedup, contradictions, experience, projects and domains,
                      lineage, chunking, temporal, briefing, maintenance, skills compiler/scan/transfer, enrichment
-  omnimem-llm/       Blocking Anthropic Messages client behind the core LanguageModel trait
+  omnimem-llm/       Blocking Anthropic Messages and Mistral chat clients behind the core LanguageModel trait, routed per model setting (`mistral:` prefix)
   omnimem-mcp/       The 50 tools, 48 from 6.x plus end_validity and submit_session_log (a parameter's description is its doc comment in `args.rs`, a tool's is in `descriptions.rs`, and what it does to the store is its `Effect` in `handler.rs`; the full guidance lives in docs/agent-guide.md), instructions, streamable HTTP,
                      bearer auth, the OAuth 2.1 authorisation server (src/oauth/), Host/Origin guards
   omnimem-rss/       Feed fetch and parse, summary and digest modes, licence gate, scheduler, feed influence

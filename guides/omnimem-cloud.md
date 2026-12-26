@@ -59,7 +59,7 @@ omnimem cloud report
 
 ```json
 {
-  "version": "7.3.1",
+  "version": "7.3.2",
   "started_at": 1795000000,
   "memories": {"episodic": 1200, "project": 14, "knowledge": 380, "preference": 9, "skill": 3},
   "store_bytes": 48000000,

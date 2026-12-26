@@ -9,14 +9,14 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use omnimem_embed::{EmbedConfig, Embedder};
 use omnimem_engine::{Engine, EngineConfig};
-use omnimem_llm::{AnthropicClient, AnthropicConfig};
+use omnimem_llm::{Models, Provider};
 use omnimem_mcp::ServerConfig;
 use omnimem_rss::{Ingester, RssConfig};
 use omnimem_settings::{AccessConfig, Panel, TunnelReport, TunnelState, admin_panel_enabled};
 use omnimem_store::Store;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 /// Where the services are, for a status line or a tray icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,13 +84,43 @@ pub fn open_engine(db: &Path) -> Result<Engine> {
     if let Err(e) = engine.purge_expired_transcripts() {
         tracing::warn!(error = %e, "could not drop retained session log text");
     }
-    if let Some(llm) = AnthropicConfig::from_env() {
-        let client = AnthropicClient::new(llm).context("starting the Anthropic client")?;
-        engine = engine.with_llm(Arc::new(client));
-        info!("ANTHROPIC_API_KEY set: Claude Haiku features and RSS summaries are on");
+    let models = [
+        (
+            "FACT_EXTRACTION_MODEL",
+            engine.config().fact_extraction_model.clone(),
+        ),
+        (
+            "QUERY_EXPANSION_MODEL",
+            engine.config().query_expansion_model.clone(),
+        ),
+        (
+            "CONTRADICTION_MODEL",
+            engine.config().contradiction_model.clone(),
+        ),
+        (
+            "RSS_SUMMARY_MODEL",
+            omnimem_rss::RssConfig::from_env(PathBuf::new()).summary_model,
+        ),
+    ];
+    if let Some(llm) = Models::from_env().context("starting the language model clients")? {
+        let on = llm.providers();
+        info!(
+            providers = ?on,
+            "language model features are on for every model setting whose provider has a key"
+        );
+        for (setting, model) in &models {
+            let (provider, _) = Provider::of(model);
+            if !on.contains(&provider) {
+                warn!(
+                    "{setting}={model} needs {}, which isn't set, so that feature is off",
+                    provider.key_setting()
+                );
+            }
+        }
+        engine = engine.with_llm(Arc::new(llm));
     } else {
         info!(
-            "ANTHROPIC_API_KEY not set: Claude Haiku features are off and RSS summaries fall back to truncation"
+            "no ANTHROPIC_API_KEY or MISTRAL_API_KEY: fact extraction, query expansion and contradiction checks are off, and RSS summaries fall back to truncation"
         );
     }
     Ok(engine)

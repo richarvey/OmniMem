@@ -904,3 +904,57 @@ fn a_fact_without_its_own_interval_inherits_the_sources() {
         "its own end is not the source's"
     );
 }
+
+/// Serves Anthropic's models only, as `omnimem_llm::Models` does with no
+/// Mistral key.
+struct NoMistralKey(Scripted);
+
+impl LanguageModel for NoMistralKey {
+    fn complete(&self, model: &str, prompt: &str, max_tokens: u32) -> Result<String, LlmError> {
+        self.0.complete(model, prompt, max_tokens)
+    }
+    fn serves(&self, model: &str) -> bool {
+        !model.starts_with("mistral:")
+    }
+}
+
+#[test]
+fn a_model_setting_whose_provider_has_no_key_turns_that_feature_off_without_asking() {
+    let model = Arc::new(NoMistralKey(Scripted::default()));
+    model.0.reply(r#"[{"text": "never read"}]"#);
+    let config = EngineConfig {
+        fact_extraction_model: "mistral:mistral-small-latest".to_owned(),
+        ..EngineConfig::default()
+    };
+    let engine = Engine::new(
+        Arc::new(Store::open_in_memory().unwrap()),
+        Arc::new(Words),
+        config,
+    )
+    .with_llm(model.clone());
+    assert!(
+        engine
+            .extract_facts("Postgres 17 is the database.")
+            .is_empty()
+    );
+    assert!(
+        model.0.calls().is_empty(),
+        "nothing is sent to a provider without a key"
+    );
+    assert!(engine.llm_for("claude-haiku-5-5").is_some());
+    assert!(engine.llm_for("mistral:mistral-small-latest").is_none());
+}
+
+#[test]
+fn a_mistral_model_setting_is_passed_to_the_model_as_written() {
+    let model = Arc::new(Scripted::default());
+    model.reply(r#"[{"text": "Postgres 17 is the database"}]"#);
+    let config = EngineConfig {
+        fact_extraction_model: "mistral:mistral-small-latest".to_owned(),
+        ..EngineConfig::default()
+    };
+    let engine = engine_with(config, Some(model.clone()));
+    let facts = engine.extract_facts("Postgres 17 is the database.");
+    assert_eq!(facts.len(), 1);
+    assert_eq!(model.calls()[0].0, "mistral:mistral-small-latest");
+}

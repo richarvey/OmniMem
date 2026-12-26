@@ -40,7 +40,7 @@ Setting up feeds, digest mode and the licence gate are in [RSS and knowledge](rs
 
 ### 2. Extracted facts (enrichment)
 
-With `INGEST_MODE=full` and an `ANTHROPIC_API_KEY`, a `remember()` stores the memory as written and queues it. The enrichment worker (a background thread in the same process) asks Claude for discrete facts and writes each one as its own knowledge memory under a ULID key. Facts that classify as preferences go to the [preference namespace](memory-preference.md) instead.
+With `INGEST_MODE=full` and a key for the fact extraction model (`ANTHROPIC_API_KEY` for the default Claude Haiku, or `MISTRAL_API_KEY` when `FACT_EXTRACTION_MODEL` is a `mistral:` model, see [configuration](configuration.md#language-models)), a `remember()` stores the memory as written and queues it. The enrichment worker (a background thread in the same process) asks the model for discrete facts and writes each one as its own knowledge memory under a ULID key. Facts that classify as preferences go to the [preference namespace](memory-preference.md) instead.
 
 | Field | Format | Present | Description |
 |---|---|---|---|

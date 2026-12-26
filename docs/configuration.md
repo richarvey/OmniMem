@@ -115,18 +115,24 @@ The pages at `/admin`. See [the settings panel](settings-panel.md) for how sign-
 | `DASHBOARD_STATS_TTL` | `60` | Seconds the dashboard caches its counts. `0` recounts on every visit |
 | `TELEMETRY_COLD_DAYS` | `60` | Days without a recall before the **Telemetry** page calls a memory gone cold |
 
-## Claude
+## Language models
 
-Everything here is optional. Without `ANTHROPIC_API_KEY`, OmniMem stores memories as written, recalls with the original query, confirms nothing as a contradiction, and truncates RSS articles instead of summarising them.
+Everything here is optional. Without a key, OmniMem stores memories as written, recalls with the original query, confirms nothing as a contradiction, and truncates RSS articles instead of summarising them.
+
+Claude Haiku is the default for all four features. Any of them can use Mistral instead: put `mistral:` in front of the model's name, as in `FACT_EXTRACTION_MODEL=mistral:mistral-small-latest`, and set `MISTRAL_API_KEY`. Each setting is read on its own, so you can run fact extraction on Mistral and leave contradiction checks on Claude, or the other way round. A setting whose provider has no key leaves that feature off, and the log says so at start. A bare name, or one starting `anthropic:`, goes to Anthropic. Mistral's names are the ones its API takes (`mistral-small-latest`, `mistral-large`), and a Mistral name without the prefix is sent to Anthropic, which refuses it.
+
+Whichever provider you pick sees the text it's asked about: the memory being split into facts, the recall query, the two memories being compared, the article being summarised.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | *(unset)* | Turns on fact extraction, query expansion, contradiction checks and RSS summaries |
+| `ANTHROPIC_API_KEY` | *(unset)* | Turns on fact extraction, query expansion, contradiction checks and RSS summaries with Claude |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | A different Messages API endpoint, such as a proxy |
-| `INGEST_MODE` | `full` | `full` stores a memory as written, then extracts atomic facts in the background (facts go to the knowledge namespace, preferences to the preference namespace). `raw` stores it and extracts nothing. Falls back to raw with no key |
+| `MISTRAL_API_KEY` | *(unset)* | For every model setting that starts `mistral:`. Kept in the keychain on the desktop, like the Anthropic key |
+| `MISTRAL_BASE_URL` | `https://api.mistral.ai` | A different chat completions endpoint, such as a proxy |
+| `INGEST_MODE` | `full` | `full` stores a memory as written, then extracts atomic facts in the background (facts go to the knowledge namespace, preferences to the preference namespace). `raw` stores it and extracts nothing. Falls back to raw with no key for the fact extraction model |
 | `ENRICHMENT_BATCH_MODE` | off | Send a whole `remember_document()` to one extraction call instead of one per chunk. Faster for big documents, with a bigger prompt |
-| `FACT_EXTRACTION_MODEL` | `claude-haiku-5-5` | Model for fact extraction |
-| `RECALL_EXPAND_QUERIES` | off | Rephrase every recall query with Claude and merge the results, unless a call says otherwise. Needs `ANTHROPIC_API_KEY`: without it recall searches the original query alone, and the log says so once |
+| `FACT_EXTRACTION_MODEL` | `claude-haiku-5-5` | Model for fact extraction, and for daydream's rewording when `DAYDREAM_LLM` is on |
+| `RECALL_EXPAND_QUERIES` | off | Rephrase every recall query with the query expansion model and merge the results, unless a call says otherwise. Without a key for that model recall searches the original query alone, and the log says so once |
 | `RECALL_EXPAND_COUNT` | `3` | Variants per expanded query, 1 to 10 |
 | `QUERY_EXPANSION_MODEL` | `claude-haiku-5-5` | Model for query expansion |
 | `CONTRADICTION_MODEL` | `claude-haiku-5-5` | Model for the second tier of `check_contradictions()`, which confirms or rejects a pair the similarity check flagged |

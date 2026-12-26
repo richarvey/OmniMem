@@ -1,6 +1,6 @@
 [package]
 name = "omnimem-llm"
-description = "Anthropic Messages API client for OmniMem's Claude Haiku features"
+description = "Anthropic and Mistral clients for OmniMem's language model features"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

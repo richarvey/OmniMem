@@ -68,6 +68,7 @@ impl Scratch {
             "MCP_TLS_CERT",
             "MCP_TLS_KEY",
             "ANTHROPIC_API_KEY",
+            "MISTRAL_API_KEY",
             "DAYDREAM",
             "DAYDREAM_SOURCES",
             "TRANSCRIPT_RETENTION",

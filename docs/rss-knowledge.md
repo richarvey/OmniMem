@@ -81,7 +81,7 @@ For each feed, up to `RSS_MAX_ARTICLES_PER_FEED` (20) new articles are fetched, 
 
 Articles are labelled with the project `RSS` (or the feed's own `project:`) so they stay separate from knowledge you captured in conversation. Pass `project_filter="RSS"` to `recall()` to search only articles.
 
-No `ANTHROPIC_API_KEY`? It still works. Summaries fall back to a truncated excerpt instead of Haiku.
+No `ANTHROPIC_API_KEY`? It still works. Summaries fall back to a truncated excerpt instead of Haiku. Or point `RSS_SUMMARY_MODEL` at Mistral (`mistral:mistral-small-latest`) and set `MISTRAL_API_KEY`.
 
 ### Digest feeds
 

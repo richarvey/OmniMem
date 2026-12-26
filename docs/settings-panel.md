@@ -126,7 +126,7 @@ In the Flatpak the page starts with **Use omnimem in a terminal**: a line to pas
 | What | Where it goes |
 |---|---|
 | Ordinary settings | Validated together and written to the settings file: `omnimem.env` in the data folder on a desktop, or whichever file the server loaded (`OMNIMEM_ENV_FILE`). Nothing is written if any value is refused, and hand-written lines the page doesn't know about are kept |
-| Secrets (`MCP_AUTH_TOKEN`, `OAUTH_ADMIN_PASSWORD`, `ANTHROPIC_API_KEY` and `HF_TOKEN`) | The OS keychain on a desktop: Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux. A server has no keychain, so they go into the settings file beside everything else, which keeps its permissions (and is readable by its owner alone if the page creates it). Either way they're never shown again once saved. You can replace or clear them |
+| Secrets (`MCP_AUTH_TOKEN`, `OAUTH_ADMIN_PASSWORD`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY` and `HF_TOKEN`) | The OS keychain on a desktop: Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux. A server has no keychain, so they go into the settings file beside everything else, which keeps its permissions (and is readable by its owner alone if the page creates it). Either way they're never shown again once saved. You can replace or clear them |
 
 Two rules hold everywhere:
 

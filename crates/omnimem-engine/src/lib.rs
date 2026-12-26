@@ -149,6 +149,12 @@ impl Engine {
         self.llm.as_ref()
     }
 
+    /// The language model, when there is one that can answer `model` (a
+    /// model setting naming a provider with no key has none).
+    pub fn llm_for(&self, model: &str) -> Option<&Arc<dyn LanguageModel>> {
+        self.llm.as_ref().filter(|llm| llm.serves(model))
+    }
+
     /// Unit vectors for `texts`, in order, from the engine's embedder.
     pub fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         self.embed_many(texts)

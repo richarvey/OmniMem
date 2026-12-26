@@ -2,6 +2,11 @@
 All notable changes to omnimem are documented here.
 Format: [version] - date - description
 
+## [7.3.2] - unreleased
+
+### Added
+- **Mistral as well as Claude, for any of the model features.** Fact extraction, query expansion, contradiction checks and RSS summaries each have a model setting, and each now takes a Mistral model written with `mistral:` in front, such as `FACT_EXTRACTION_MODEL=mistral:mistral-small-latest`, with `MISTRAL_API_KEY` set (and `MISTRAL_BASE_URL` for a proxy). Each setting is read on its own, so facts can come from Mistral while contradictions stay with Claude. A bare name, or one starting `anthropic:`, goes to Anthropic as before, so nothing changes for a setting you haven't touched. The client sends Mistral's chat completions the same single message the Anthropic one sends, retries rate limits, overloads and dropped connections the same way, and reads only the text of a reasoning model's reply. A setting whose provider has no key leaves that feature off rather than failing on every call, and the log says which at start. Both keys are secrets on the settings panel's Configuration page (now **Language models** rather than **Claude**), kept in the keychain on the desktop, and the scrubber knows the Mistral key as it knows Anthropic's. Daydream's rewording, with `DAYDREAM_LLM` on, follows `FACT_EXTRACTION_MODEL`. Embeddings stay local. See [language models](docs/configuration.md#language-models)
+
 ## [7.3.1] - unreleased
 
 The next feature line, branched from 7.2.0-rc2. It was 7.3.0 while in development; that number was never released, so the first 7.3 is 7.3.1. Its plan is telepathy, syncing each person's OmniMems through OmniMem Cloud: `docs/telepathy-spec.md`.

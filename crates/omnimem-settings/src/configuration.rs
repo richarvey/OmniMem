@@ -310,28 +310,42 @@ const GROUPS: &[(&str, &[Setting])] = &[
         ],
     ),
     (
-        "Claude",
+        "Language models",
         &[
             setting(
                 "ANTHROPIC_API_KEY",
                 "Anthropic API key",
                 Kind::Secret,
                 "",
-                "Turns on fact extraction, query expansion, contradiction checks and RSS summaries.",
+                "Turns on fact extraction, query expansion, contradiction checks and RSS summaries with Claude, the default for each.",
             ),
             setting(
                 "ANTHROPIC_BASE_URL",
-                "API endpoint",
+                "Anthropic API endpoint",
                 Kind::Text,
                 "https://api.anthropic.com",
                 "A different Messages API endpoint, such as a proxy.",
+            ),
+            setting(
+                "MISTRAL_API_KEY",
+                "Mistral API key",
+                Kind::Secret,
+                "",
+                "For any model below written with mistral: in front, such as mistral:mistral-small-latest.",
+            ),
+            setting(
+                "MISTRAL_BASE_URL",
+                "Mistral API endpoint",
+                Kind::Text,
+                "https://api.mistral.ai",
+                "A different chat completions endpoint, such as a proxy.",
             ),
             setting(
                 "FACT_EXTRACTION_MODEL",
                 "Fact extraction model",
                 Kind::Text,
                 HAIKU,
-                "",
+                "Pulls facts and preferences out of what is stored. Put mistral: in front of a Mistral model's name to use Mistral, here or in any model setting.",
             ),
             setting(
                 "QUERY_EXPANSION_MODEL",
@@ -1280,6 +1294,7 @@ mod tests {
                 "MCP_AUTH_TOKEN",
                 "OAUTH_ADMIN_PASSWORD",
                 "ANTHROPIC_API_KEY",
+                "MISTRAL_API_KEY",
                 "HF_TOKEN"
             ]
         );

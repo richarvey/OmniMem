@@ -98,6 +98,7 @@ impl Scratch {
             "SCRUB_PII",
             "CLAUDE_CONFIG_DIR",
             "ANTHROPIC_API_KEY",
+            "MISTRAL_API_KEY",
             "MCP_AUTH_TOKEN",
         ] {
             command.env_remove(name);

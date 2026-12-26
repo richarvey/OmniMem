@@ -58,7 +58,7 @@ There's no `/metrics` any more, and no web UI on a port of its own. Everything t
 ```
 … INFO omnimem_embed::engine: loading ONNX embedding model repo="sentence-transformers/all-MiniLM-L6-v2" file=onnx/model.onnx
 … INFO omnimem_embed::engine: ONNX embedding model loaded dimension=384 pooling=Mean max_seq_length=256 …
-… INFO omnimem_app::services: ANTHROPIC_API_KEY not set: Claude Haiku features are off and RSS summaries fall back to truncation
+… INFO omnimem_app::services: no ANTHROPIC_API_KEY or MISTRAL_API_KEY: fact extraction, query expansion and contradiction checks are off, and RSS summaries fall back to truncation
 … INFO omnimem_engine::llm: enrichment worker started
 … INFO omnimem_mcp::http: settings panel at /admin address=127.0.0.1:8765
 ```

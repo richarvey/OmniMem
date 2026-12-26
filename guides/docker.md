@@ -85,11 +85,12 @@ HF_HOME=/data/hf-cache
 MCP_HOST=0.0.0.0
 MCP_AUTH_TOKEN=paste-a-long-random-token-here
 # ANTHROPIC_API_KEY=sk-ant-...   # fact extraction, query expansion, contradiction checks, RSS summaries
+# MISTRAL_API_KEY=...             # or Mistral, for any model setting written mistral:<model>
 ```
 
 Generate the token with `openssl rand -hex 32`, then `docker compose up -d`.
 
-Without `ANTHROPIC_API_KEY` everything still works: RSS summaries fall back to truncation and the Claude-powered extras switch off. The [configuration reference](../docs/configuration.md) has every other setting.
+To run a feature on Mistral rather than Claude, set its model with a `mistral:` prefix, such as `FACT_EXTRACTION_MODEL=mistral:mistral-small-latest`. Without either key everything still works: RSS summaries fall back to truncation and the model-powered extras switch off. The [configuration reference](../docs/configuration.md) has every other setting.
 
 ## Connect your AI client
 
@@ -147,7 +148,7 @@ To edit it from the host, bind mount a folder instead of using a named volume, o
 
 ## HTTPS with Let's Encrypt
 
-The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.3.1`, a **local** image. Build it from this checkout on the Linux Docker host first:
+The 7.2 development checkout can serve HTTPS and fetch its own certificate. Images older than 7.2 don't understand these settings. Both HTTPS Compose files pin `omnimem-server:7.3.2`, a **local** image. Build it from this checkout on the Linux Docker host first:
 
 ```bash
 scripts/linux-package.sh

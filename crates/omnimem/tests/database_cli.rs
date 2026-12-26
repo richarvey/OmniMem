@@ -50,6 +50,7 @@ impl Scratch {
             "MCP_ACME_DOMAIN",
             "OAUTH_ENABLED",
             "ANTHROPIC_API_KEY",
+            "MISTRAL_API_KEY",
         ] {
             command.env_remove(name);
         }

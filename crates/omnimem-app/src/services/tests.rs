@@ -1015,6 +1015,29 @@ fn a_claude_key_starts_the_llm_client_alongside_the_engine() {
 }
 
 #[test]
+fn a_mistral_key_alone_starts_the_llm_client_for_mistral_models_only() {
+    let _env = crate::TestEnv::set(&[
+        ("ANTHROPIC_API_KEY", None),
+        ("MISTRAL_API_KEY", Some("a-mistral-key".as_ref())),
+    ]);
+    if !services_can_start_offline() {
+        eprintln!("skipping: the embedding model is not in the Hugging Face cache");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("omnimem-mistral-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = open_engine(&dir.join("omnimem.db")).expect("the engine opens");
+    assert!(engine.llm().is_some(), "MISTRAL_API_KEY starts the client");
+    assert!(engine.llm_for("mistral:mistral-small-latest").is_some());
+    assert!(
+        engine.llm_for("claude-haiku-5-5").is_none(),
+        "with no Anthropic key the default models are off"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_engine_opens_a_database_with_no_folder_of_its_own() {
     let _env = crate::TestEnv::set(&[("ANTHROPIC_API_KEY", None)]);
     if !services_can_start_offline() {

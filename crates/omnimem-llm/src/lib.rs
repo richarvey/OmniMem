@@ -1,6 +1,8 @@
-//! The Anthropic Messages API, for the features that ask Claude Haiku one
-//! question: fact extraction, query expansion, contradiction tier 2 and, in
-//! the RSS port, article summaries.
+//! The language models behind the features that ask one question: fact
+//! extraction, query expansion, contradiction tier 2 and RSS summaries.
+//! Anthropic's Messages API is the default; Mistral's chat completions
+//! (`mistral.rs`) is the alternative, and [`Models`] (`router.rs`) sends
+//! each request to whichever a model name asks for.
 //!
 //! 6.x used the Anthropic Python SDK. This keeps the parts of its behaviour
 //! the features relied on: two retries on connection failures, 408, 409, 429
@@ -14,6 +16,12 @@ use omnimem_core::{LanguageModel, LlmError};
 use serde_json::{Value, json};
 use thiserror::Error;
 use tracing::{debug, warn};
+
+mod mistral;
+mod router;
+
+pub use mistral::{MistralClient, MistralConfig, MistralError};
+pub use router::{Models, Provider};
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const API_VERSION: &str = "2023-06-01";
@@ -88,13 +96,51 @@ pub struct AnthropicClient {
 }
 
 /// One attempt's failure, and whether the SDK would have retried it.
-struct Attempt {
-    error: AnthropicError,
-    retryable: bool,
-    retry_after: Option<Duration>,
+pub(crate) struct Attempt<E> {
+    pub(crate) error: E,
+    pub(crate) retryable: bool,
+    pub(crate) retry_after: Option<Duration>,
 }
 
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+/// Run `once` until it succeeds, fails for good, or has been retried
+/// `max_retries` times, backing off as the API asks or exponentially from
+/// half a second capped at eight.
+pub(crate) fn with_retries<E>(
+    provider: &str,
+    model: &str,
+    max_retries: u32,
+    mut once: impl FnMut() -> Result<String, Attempt<E>>,
+) -> Result<String, LlmError>
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let mut attempt = 0;
+    loop {
+        match once() {
+            Ok(text) => return Ok(text),
+            Err(failed) if failed.retryable && attempt < max_retries => {
+                let backoff = failed.retry_after.unwrap_or_else(|| {
+                    Duration::from_secs_f64((0.5 * 2f64.powi(attempt as i32)).min(8.0))
+                });
+                debug!(provider, attempt, error = %failed.error, ?backoff, "retrying model request");
+                std::thread::sleep(backoff);
+                attempt += 1;
+            }
+            Err(failed) => {
+                warn!(provider, model, error = %failed.error, "model request failed");
+                return Err(Box::new(failed.error));
+            }
+        }
+    }
+}
+
+/// Whether a status is worth asking again: a timeout, a conflict, a rate
+/// limit or anything on the server's side.
+pub(crate) fn retryable_status(code: u16) -> bool {
+    matches!(code, 408 | 409 | 429) || code >= 500
+}
+
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let millis = headers
         .get("retry-after-ms")
         .and_then(|v| v.to_str().ok())
@@ -121,7 +167,7 @@ impl AnthropicClient {
         Ok(Self { config, http })
     }
 
-    fn attempt(&self, body: &Value) -> Result<String, Attempt> {
+    fn attempt(&self, body: &Value) -> Result<String, Attempt<AnthropicError>> {
         let response = self
             .http
             .post(format!("{}/v1/messages", self.config.base_url))
@@ -153,7 +199,7 @@ impl AnthropicClient {
                 .map(|v| v == "true");
             let code = status.as_u16();
             return Err(Attempt {
-                retryable: should_retry.unwrap_or(matches!(code, 408 | 409 | 429) || code >= 500),
+                retryable: should_retry.unwrap_or(retryable_status(code)),
                 error: AnthropicError::Status {
                     status: code,
                     message,
@@ -190,23 +236,8 @@ impl LanguageModel for AnthropicClient {
             "max_tokens": max_tokens,
             "messages": [{"role": "user", "content": prompt}],
         });
-        let mut attempt = 0;
-        loop {
-            match self.attempt(&body) {
-                Ok(text) => return Ok(text),
-                Err(failed) if failed.retryable && attempt < self.config.max_retries => {
-                    let backoff = failed.retry_after.unwrap_or_else(|| {
-                        Duration::from_secs_f64((0.5 * 2f64.powi(attempt as i32)).min(8.0))
-                    });
-                    debug!(attempt, error = %failed.error, ?backoff, "retrying Anthropic request");
-                    std::thread::sleep(backoff);
-                    attempt += 1;
-                }
-                Err(failed) => {
-                    warn!(model, error = %failed.error, "Anthropic request failed");
-                    return Err(Box::new(failed.error));
-                }
-            }
-        }
+        with_retries("anthropic", model, self.config.max_retries, || {
+            self.attempt(&body)
+        })
     }
 }

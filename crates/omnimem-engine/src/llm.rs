@@ -221,14 +221,23 @@ fn inherited_classification(declared: Option<&Value>, source: Option<&Fields>) -
     fields
 }
 
+/// Whether a model setting names Mistral (`mistral:` in front), so a message
+/// about a missing key can name the right one. `omnimem-llm` does the routing.
+fn is_mistral_model(model: &str) -> bool {
+    model
+        .trim()
+        .get(..8)
+        .is_some_and(|head| head.eq_ignore_ascii_case("mistral:"))
+}
+
 impl Engine {
     /// Discrete facts from `content`, or nothing on any failure.
     pub fn extract_facts(&self, content: &str) -> Vec<ExtractedFact> {
         if content.trim().is_empty() {
             return Vec::new();
         }
-        let Some(llm) = &self.llm else {
-            debug!("fact extraction disabled: no ANTHROPIC_API_KEY");
+        let Some(llm) = self.llm_for(&self.config.fact_extraction_model) else {
+            debug!(model = %self.config.fact_extraction_model, "fact extraction disabled: no API key for its model");
             return Vec::new();
         };
         let prompt = EXTRACTION_PROMPT.replace("{content}", &take_chars(content, 12_000));
@@ -307,13 +316,15 @@ impl Engine {
             debug!(variants = cached.len(), "query expansion cache hit");
             return cached.iter().filter(|v| py_truthy(v)).map(py_str).collect();
         }
-        let Some(llm) = &self.llm else {
+        let Some(llm) = self.llm_for(&self.config.query_expansion_model) else {
             // 6.x skipped expansion without a word, so `expand_queries=true`
             // looked like expansion changing nothing rather than never
             // running. Said once per process, not on every recall.
             if !EXPANSION_UNAVAILABLE_SAID.swap(true, Ordering::Relaxed) {
                 warn!(
-                    "query expansion was asked for but ANTHROPIC_API_KEY isn't set, so recall \
+                    model = %self.config.query_expansion_model,
+                    "query expansion was asked for but there's no API key for its model \
+                     (ANTHROPIC_API_KEY, or MISTRAL_API_KEY for a mistral: model), so recall \
                      searches the original query alone"
                 );
             }
@@ -367,10 +378,15 @@ impl Engine {
     /// Tier 2: ask Claude whether two memories contradict each other.
     pub(crate) fn check_contradiction_api(&self, content_a: &str, content_b: &str) -> Value {
         let unconfirmed = |explanation: String| json!({"is_contradiction": false, "confidence": 0.0, "explanation": explanation});
-        let Some(llm) = &self.llm else {
-            return unconfirmed(
-                "ANTHROPIC_API_KEY not configured for API-based contradiction check.".to_owned(),
-            );
+        let Some(llm) = self.llm_for(&self.config.contradiction_model) else {
+            let key = if is_mistral_model(&self.config.contradiction_model) {
+                "MISTRAL_API_KEY"
+            } else {
+                "ANTHROPIC_API_KEY"
+            };
+            return unconfirmed(format!(
+                "{key} not configured for API-based contradiction check."
+            ));
         };
         let prompt = format!(
             "You are analysing two memories from a knowledge base for contradictions.\n\n\
