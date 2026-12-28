@@ -58,7 +58,7 @@ omnimem-settings = { path = "crates/omnimem-settings" }
 omnimem-transcripts = { path = "crates/omnimem-transcripts" }
 
 # Storage: SQLite compiled in, so the binary needs no system library.
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # HTTP (model download now; Anthropic API and RSS later). rustls, not the
 # platform TLS stack, so every installer behaves the same.
